@@ -1,0 +1,126 @@
+diff --git a/src/ggml-backend.cpp b/src/ggml-backend.cpp
+index 8c348734..cc8088c4 100644
+--- a/src/ggml-backend.cpp
++++ b/src/ggml-backend.cpp
+@@ -1643,7 +1643,67 @@ static bool ggml_backend_sched_alloc_splits(ggml_backend_sched_t sched) {
+     return true;
+ }
+ 
++// llamadart#780 spike instrumentation: per-backend split, copy and op accounting.
++#include <chrono>
++#include <map>
++#include <string>
++static bool g_spike_stats_enabled = false;
++struct ggml_spike_backend_stat {
++    int64_t splits = 0;
++    int64_t nodes = 0;
++    double compute_ms = 0;
++    std::map<std::string, int64_t> ops;
++};
++struct ggml_spike_copy_stat {
++    int64_t count = 0;
++    int64_t bytes = 0;
++    double ms = 0;
++};
++static std::map<std::string, ggml_spike_backend_stat> g_spike_backends;
++static std::map<std::string, ggml_spike_copy_stat> g_spike_copies;
++static int64_t g_spike_graphs = 0;
++static std::string g_spike_json;
++static double ggml_spike_now_ms() {
++    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
++}
++extern "C" void ggml_spike_sched_stats_enable(int enabled) { g_spike_stats_enabled = enabled != 0; }
++extern "C" void ggml_spike_sched_stats_reset(void) {
++    g_spike_backends.clear();
++    g_spike_copies.clear();
++    g_spike_graphs = 0;
++}
++extern "C" const char * ggml_spike_sched_stats_json(void) {
++    std::string out = "{\"enabled\":" + std::string(g_spike_stats_enabled ? "true" : "false") +
++                      ",\"graphs\":" + std::to_string(g_spike_graphs) + ",\"backends\":{";
++    bool first = true;
++    for (const auto & [name, st] : g_spike_backends) {
++        out += first ? "" : ",";
++        first = false;
++        out += "\"" + name + "\":{\"splits\":" + std::to_string(st.splits) + ",\"nodes\":" + std::to_string(st.nodes) +
++               ",\"compute_ms\":" + std::to_string(st.compute_ms) + ",\"ops\":{";
++        bool first_op = true;
++        for (const auto & [op, n] : st.ops) {
++            out += first_op ? "" : ",";
++            first_op = false;
++            out += "\"" + op + "\":" + std::to_string(n);
++        }
++        out += "}}";
++    }
++    out += "},\"copies\":{";
++    first = true;
++    for (const auto & [name, st] : g_spike_copies) {
++        out += first ? "" : ",";
++        first = false;
++        out += "\"" + name + "\":{\"count\":" + std::to_string(st.count) + ",\"bytes\":" + std::to_string(st.bytes) +
++               ",\"ms\":" + std::to_string(st.ms) + "}";
++    }
++    out += "}}";
++    g_spike_json = out;
++    return g_spike_json.c_str();
++}
++
+ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t sched) {
++    if (g_spike_stats_enabled) { g_spike_graphs++; }
+     GGML_ASSERT(sched);
+     struct ggml_backend_sched_split * splits = sched->splits;
+ 
+@@ -1673,6 +1733,31 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
+             ggml_backend_t input_backend = ggml_backend_sched_get_tensor_backend(sched, split->inputs[input_id]);
+             struct ggml_tensor * input = split->inputs[input_id];
+             struct ggml_tensor * input_cpy = tensor_copy(input, split_backend_id, sched->cur_copy);
++            struct ggml_spike_copy_timer {
++                double t0;
++                std::string key;
++                size_t bytes;
++                ggml_backend_t src, dst;
++                ~ggml_spike_copy_timer() {
++                    if (!g_spike_stats_enabled) { return; }
++                    if (src) { ggml_backend_synchronize(src); }
++                    ggml_backend_synchronize(dst);
++                    auto & st = g_spike_copies[key];
++                    st.count++;
++                    st.bytes += (int64_t) bytes;
++                    st.ms += ggml_spike_now_ms() - t0;
++                }
++            } spike_copy_timer{ 0, "", ggml_nbytes(input), input_backend, split_backend };
++            if (g_spike_stats_enabled) {
++                // drain pending work first so the copy time is only the copy
++                if (input_backend) { ggml_backend_synchronize(input_backend); }
++                ggml_backend_synchronize(split_backend);
++                spike_copy_timer.t0 = ggml_spike_now_ms();
++                spike_copy_timer.key = std::string(input_backend ? ggml_backend_name(input_backend) : "none") + "->" +
++                                       ggml_backend_name(split_backend) +
++                                       ((input->flags & GGML_TENSOR_FLAG_INPUT) ? ":user_input" :
++                                        (input->op == GGML_OP_NONE ? ":leaf" : ":activation"));
++            }
+ 
+             if (input->flags & GGML_TENSOR_FLAG_INPUT) {
+                 // inputs from the user must be copied immediately to prevent the user overwriting the data before the copy is done
+@@ -1796,10 +1881,21 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
+         }
+ 
+         if (!sched->callback_eval) {
++            const double spike_t0 = g_spike_stats_enabled ? ggml_spike_now_ms() : 0;
+             enum ggml_status ec = ggml_backend_graph_compute_async(split_backend, &split->graph);
+             if (ec != GGML_STATUS_SUCCESS) {
+                 return ec;
+             }
++            if (g_spike_stats_enabled) {
++                ggml_backend_synchronize(split_backend);
++                auto & st = g_spike_backends[ggml_backend_name(split_backend)];
++                st.splits++;
++                st.nodes += split->graph.n_nodes;
++                st.compute_ms += ggml_spike_now_ms() - spike_t0;
++                for (int i = 0; i < split->graph.n_nodes; i++) {
++                    st.ops[ggml_op_desc(split->graph.nodes[i])]++;
++                }
++            }
+         } else {
+             // similar to ggml_backend_compare_graph_backend
+             for (int j0 = 0; j0 < split->graph.n_nodes; j0++) {

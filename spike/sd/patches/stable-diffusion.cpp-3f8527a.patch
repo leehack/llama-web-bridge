@@ -1,0 +1,131 @@
+diff --git a/src/core/ggml_extend.cpp b/src/core/ggml_extend.cpp
+index d87353d..b3a1603 100644
+--- a/src/core/ggml_extend.cpp
++++ b/src/core/ggml_extend.cpp
+@@ -152,10 +152,28 @@ ggml_tensor* ggml_ext_silu_act(ggml_context* ctx, ggml_tensor* x, bool gate_firs
+     return x;
+ }
+ 
++// llamadart#780 spike: 0 = GGML_OP_GROUP_NORM, 1 = the same maths as reshape + GGML_OP_NORM,
++// which ggml-webgpu implements.
++static int sd_spike_group_norm_mode = 0;
++extern "C" void sd_spike_set_group_norm_mode(int mode) {
++    sd_spike_group_norm_mode = mode;
++}
++
++static ggml_tensor* sd_spike_group_norm(ggml_context* ctx, ggml_tensor* x, int num_groups, float eps) {
++    if (sd_spike_group_norm_mode == 0) {
++        return ggml_group_norm(ctx, x, num_groups, eps);
++    }
++    // [W, H, C, N] -> rows of one group each: [W*H*C/G, G*N]
++    const int64_t w = x->ne[0], h = x->ne[1], c = x->ne[2], n = x->ne[3];
++    ggml_tensor* rows = ggml_reshape_2d(ctx, ggml_cont(ctx, x), w * h * (c / num_groups), num_groups * n);
++    rows              = ggml_norm(ctx, rows, eps);
++    return ggml_reshape_4d(ctx, rows, w, h, c, n);
++}
++
+ ggml_tensor* ggml_ext_group_norm_32(ggml_context* ctx,
+                                     ggml_tensor* a) {
+     const float eps = 1e-6f;  // default eps parameter
+-    return ggml_group_norm(ctx, a, 32, eps);
++    return sd_spike_group_norm(ctx, a, 32, eps);
+ }
+ 
+ static bool ggml_ext_is_padded_1d(const ggml_tensor* x) {
+@@ -842,7 +860,7 @@ ggml_tensor* ggml_ext_group_norm(ggml_context* ctx,
+         b = ggml_reshape_4d(ctx, b, 1, 1, b->ne[0], 1);
+     }
+ 
+-    x = ggml_group_norm(ctx, x, num_groups, eps);
++    x = sd_spike_group_norm(ctx, x, num_groups, eps);
+     if (w != nullptr && b != nullptr) {
+         x = ggml_mul_inplace(ctx, x, w);
+         x = ggml_add_inplace(ctx, x, b);
+diff --git a/src/core/ggml_runner.cpp b/src/core/ggml_runner.cpp
+index 4c156ed..0fafd3a 100644
+--- a/src/core/ggml_runner.cpp
++++ b/src/core/ggml_runner.cpp
+@@ -230,6 +230,17 @@ void GGMLRunner::pin_multi_device_nodes(ggml_backend_sched_t sched, ggml_cgraph*
+             node->op == GGML_OP_PERMUTE || node->op == GGML_OP_TRANSPOSE) {
+             continue;
+         }
++        // llamadart#780 spike: an in-place op is a view into its source's buffer, so it
++        // has to run where the source does. Pinning it to `current` after a source that
++        // fell back to the CPU hands the GPU backend a host buffer.
++        if (node->view_src != nullptr && node->view_src->op != GGML_OP_NONE &&
++            !ggml_backend_supports_op(current, node->view_src)) {
++            ggml_backend_t fallback = ggml_backend_sched_get_backend(sched, ggml_backend_sched_get_n_backends(sched) - 1);
++            if (fallback != current && ggml_backend_supports_op(fallback, node)) {
++                ggml_backend_sched_set_tensor_backend(sched, node, fallback);
++                continue;
++            }
++        }
+         if (ggml_backend_supports_op(current, node)) {
+             ggml_backend_sched_set_tensor_backend(sched, node, current);
+         }
+diff --git a/src/model_io/gguf_reader_ext.h b/src/model_io/gguf_reader_ext.h
+index b55d49f..67ff231 100644
+--- a/src/model_io/gguf_reader_ext.h
++++ b/src/model_io/gguf_reader_ext.h
+@@ -13,7 +13,13 @@ struct GGUFTensorInfo {
+     std::string name;
+     ggml_type type;
+     std::vector<int64_t> shape;
++#ifdef SD_SPIKE_KEEP_GGUF_OFFSET_BUG
+     size_t offset;
++#else
++    // llamadart#780 spike: GGUF stores a 64-bit offset; size_t reads 4 bytes on wasm32
++    // and the probe then throws on the next tensor name.
++    uint64_t offset;
++#endif
+ };
+ 
+ enum class GGUFMetadataType : uint32_t {
+diff --git a/src/model_loader.cpp b/src/model_loader.cpp
+index bcab0ac..a0b19a7 100644
+--- a/src/model_loader.cpp
++++ b/src/model_loader.cpp
+@@ -1126,8 +1126,13 @@ bool ModelLoader::load_tensors(on_new_tensor_cb_t on_new_tensor_cb,
+         std::vector<std::thread> workers;
+         std::mutex backend_tensor_set_mutex;
+ 
++#ifdef __EMSCRIPTEN__
++        // llamadart#780 spike: WebGPU handles belong to the thread that created the
++        // device, so tensors are read and uploaded on the calling thread.
++        n_threads = 1;
++#endif
+         for (int i = 0; i < n_threads; ++i) {
+-            workers.emplace_back([&, file_path, is_zip]() {
++            auto load_worker = [&, file_path, is_zip]() {
+                 std::ifstream file;
+                 zip_t* zip = nullptr;
+                 if (is_zip) {
+@@ -1138,6 +1143,14 @@ bool ModelLoader::load_tensors(on_new_tensor_cb_t on_new_tensor_cb,
+                         return;
+                     }
+                 } else if (!mmapped) {
++#ifdef __EMSCRIPTEN__
++                    // llamadart#780 spike: libc++ reads through a 4 KiB buffer, and each
++                    // refill of an OPFS-backed file is a cross-thread call.
++                    static thread_local std::vector<char> io_buffer(8u << 20);
++                    if (getenv("SDSPIKE_SMALL_IO_BUFFER") == nullptr) {
++                        file.rdbuf()->pubsetbuf(io_buffer.data(), static_cast<std::streamsize>(io_buffer.size()));
++                    }
++#endif
+                     file.open(file_path, std::ios::binary);
+                     if (!file.is_open()) {
+                         LOG_ERROR("failed to open '%s'", file_path.c_str());
+@@ -1334,7 +1347,12 @@ bool ModelLoader::load_tensors(on_new_tensor_cb_t on_new_tensor_cb,
+                 if (zip != nullptr) {
+                     zip_close(zip);
+                 }
+-            });
++            };
++#ifdef __EMSCRIPTEN__
++            load_worker();
++#else
++            workers.emplace_back(load_worker);
++#endif
+         }
+ 
+         while (true) {

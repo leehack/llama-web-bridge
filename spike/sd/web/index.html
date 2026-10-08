@@ -1,0 +1,68 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>sd webgpu spike</title>
+<canvas id="out" width="512" height="512"></canvas>
+<pre id="log"></pre>
+<script type="module">
+const params = Object.fromEntries(new URLSearchParams(location.search));
+const log = (line) => { console.log(`[sdspike] ${line}`); document.getElementById('log').textContent += line + '\n'; };
+window.__smokeStage = 'starting';
+
+async function adapterInfo() {
+  if (!navigator.gpu) return { available: false };
+  const adapter = await navigator.gpu.requestAdapter();
+  if (!adapter) return { available: false, reason: 'no adapter' };
+  const info = adapter.info ?? {};
+  return {
+    available: true,
+    vendor: info.vendor, architecture: info.architecture, device: info.device, description: info.description,
+    isFallbackAdapter: info.isFallbackAdapter ?? adapter.isFallbackAdapter,
+    features: [...adapter.features].sort(),
+    maxBufferSize: adapter.limits.maxBufferSize,
+    maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize,
+  };
+}
+
+function run(target) {
+  return new Promise((resolve, reject) => {
+    target.onmessage = (event) => {
+      const message = event.data;
+      if (message.type === 'log') log(message.line);
+      else if (message.type === 'stage') { window.__smokeStage = message.stage; log(`stage: ${message.stage}`); }
+      else if (message.type === 'done') resolve(message.result);
+      else if (message.type === 'error') reject(new Error(message.error));
+    };
+    target.onerror = (event) => reject(new Error(`worker error: ${event.message}`));
+    target.postMessage({ type: 'run', params });
+  });
+}
+
+try {
+  const gpu = await adapterInfo();
+  log(`adapter: ${JSON.stringify(gpu)}`);
+  let result;
+  if (params.runtime === 'direct') {
+    const { runSpike } = await import('./spike_runner.js');
+    result = await runSpike(params, (message) => {
+      if (message.type === 'log') log(message.line);
+      if (message.type === 'stage') { window.__smokeStage = message.stage; log(`stage: ${message.stage}`); }
+    });
+  } else {
+    result = await run(new Worker('./worker.js', { type: 'module' }));
+  }
+  if (result.rgb) {
+    const ctx = document.getElementById('out').getContext('2d');
+    const image = ctx.createImageData(result.width, result.height);
+    for (let i = 0, j = 0; i < result.rgb.length; i += result.channels, j += 4) {
+      image.data[j] = result.rgb[i]; image.data[j + 1] = result.rgb[i + 1]; image.data[j + 2] = result.rgb[i + 2]; image.data[j + 3] = 255;
+    }
+    ctx.putImageData(image, 0, 0);
+    window.__rgb = result.rgb;
+    delete result.rgb;
+  }
+  window.__smokeResult = { ok: true, gpu, crossOriginIsolated, userAgent: navigator.userAgent, hardwareConcurrency: navigator.hardwareConcurrency, ...result };
+} catch (error) {
+  log(`failed: ${error?.stack ?? error}`);
+  window.__smokeResult = { ok: false, error: String(error?.stack ?? error) };
+}
+</script>
