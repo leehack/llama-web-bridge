@@ -8,7 +8,15 @@ const sourcePath = /^(?:[a-zA-Z0-9_-][a-zA-Z0-9_.+-]*\/)*[a-zA-Z0-9_-][a-zA-Z0-9
 const keys = new Set(['file', 'target', 'tracking', 'upstream', 'wasm_marker', 'upstream_fix']);
 const trackingLink = /^https:\/\/github\.com\/leehack\/llama-web-bridge\/issues\/(?:[1-9]\d*|TRACKING-ISSUE-PENDING)$/;
 const upstreamIssueLink = /^https:\/\/github\.com\/ggml-org\/llama\.cpp\/(?:issues\/(?:[1-9]\d*|UPSTREAM-ISSUE-PENDING)|pull\/[1-9]\d*)$/;
-const upstreamSourceLink = /^https:\/\/github\.com\/ggml-org\/llama\.cpp\/blob\/[0-9a-f]{40}\/[^?#\s]+#L[1-9]\d*(?:-L[1-9]\d*)?$/;
+const upstreamSourceLink = /^https:\/\/github\.com\/ggml-org\/llama\.cpp\/blob\/[0-9a-f]{40}\/([^?#\s\\]+)#L([1-9]\d*)(?:-L([1-9]\d*))?$/;
+
+function isUpstreamSourceLink(url) {
+  const match = upstreamSourceLink.exec(url);
+  if (!match) return false;
+  const [, sourceFile, start, end] = match;
+  return sourceFile.split('/').every((segment) => segment !== '' && segment !== '.' && segment !== '..')
+    && (end === undefined || Number(end) >= Number(start));
+}
 
 const readText = (file) => readFileSync(file, 'utf8').replaceAll('\r\n', '\n');
 const nonempty = (value) => typeof value === 'string' && value.trim() !== '' && !value.includes('\0');
@@ -29,7 +37,7 @@ export function loadSeries(patches = patchDir) {
           || typeof entry.target !== 'string' || !/^[A-Za-z0-9_-]+$/.test(entry.target)
           || typeof entry.tracking !== 'string' || !trackingLink.test(entry.tracking)
           || typeof entry.upstream !== 'string'
-          || !(upstreamIssueLink.test(entry.upstream) || upstreamSourceLink.test(entry.upstream))
+          || !(upstreamIssueLink.test(entry.upstream) || isUpstreamSourceLink(entry.upstream))
           || !nonempty(entry.wasm_marker) || markers.has(entry.wasm_marker)
           || (Object.hasOwn(entry, 'upstream_fix') && (!nonempty(entry.upstream_fix)
             || entry.upstream_fix.includes(entry.wasm_marker)))) {
