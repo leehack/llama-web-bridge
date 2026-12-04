@@ -56,8 +56,9 @@ if (documentBase) {
   document.head.prepend(base);
 }
 const result = { isolated: crossOriginIsolated };
-const bridge = new LlamaWebGpuBridge({ logLevel: 0, ...options });
+let bridge;
 try {
+  bridge = new LlamaWebGpuBridge({ logLevel: 0, ...options });
   await bridge.loadModelFromUrl(modelUrl, { nCtx: 128, nThreads: 4, nGpuLayers: 0, useCache: false });
   await bridge.createCompletion('The capital of France is', {
     nPredict: 4, temp: 0, seed: 1,
@@ -72,7 +73,7 @@ try {
 } catch (error) {
   result.error = String(error);
 } finally {
-  await bridge.dispose();
+  await bridge?.dispose();
   globalThis.smokeResult = result;
 }
 `;
@@ -204,6 +205,7 @@ async function buildWebpack(app, installed) {
   assert.ok(workerAsset, 'webpack did not emit the standalone worker');
   await Promise.all([
     fsp.writeFile(path.join(output, 'index.html'), html('/app.js')),
+    fsp.writeFile(path.join(output, 'worker-test.html'), '<!doctype html>'),
     exposeDist(output, 'stock', installed),
     exposeDist(output, 'document/stock', installed),
   ]);
@@ -286,6 +288,49 @@ async function exercise(browser, requests, server, modelUrl, timeout, name, conf
   }
 }
 
+async function exerciseWebpackBlobWorker(browser, server, modelUrl, timeout) {
+  const page = await browser.newPage();
+  const fileRequests = [];
+  page.on('request', (request) => {
+    if (request.url().startsWith('file:')) fileRequests.push(request.url());
+  });
+  try {
+    await page.goto(`${server.origin}/worker-test.html`, { timeout });
+    const runWorker = (assetBaseUrl) => page.evaluate(async ({ assetBaseUrl, modelUrl, timeout }) => {
+      const input = { options: { assetBaseUrl, disableWorker: true }, modelUrl };
+      const url = URL.createObjectURL(new Blob([`
+        globalThis.smokeInput = ${JSON.stringify(input)};
+        await import(${JSON.stringify(new URL('/app.js', location.href).href)});
+        while (!globalThis.smokeResult) await new Promise((resolve) => setTimeout(resolve, 10));
+        postMessage(globalThis.smokeResult);
+      `], { type: 'text/javascript' }));
+      const worker = new Worker(url, { type: 'module' });
+      let timer;
+      try {
+        return await new Promise((resolve, reject) => {
+          timer = setTimeout(() => reject(new Error('webpack blob worker timed out')), timeout);
+          worker.onmessage = ({ data }) => resolve(data);
+          worker.onerror = ({ message }) => reject(new Error(message));
+        });
+      } finally {
+        clearTimeout(timer);
+        worker.terminate();
+        URL.revokeObjectURL(url);
+      }
+    }, { assetBaseUrl, modelUrl, timeout });
+
+    const rejected = await runWorker('./stock');
+    assert.match(rejected.error, /^TypeError: assetBaseUrl .*absolute URL/);
+    const accepted = await runWorker(`${server.origin}/stock/`);
+    assert.equal(accepted.error, undefined, accepted.error);
+    assert.ok(accepted.tokens > 0, 'no completion tokens in webpack blob worker');
+    assert.equal(fileRequests.length, 0, 'webpack blob worker requested a file URL');
+    console.log('PASS webpack blob worker rejects a relative base and generates with an absolute base');
+  } finally {
+    await page.close();
+  }
+}
+
 async function withStatic(root, requests, options, callback) {
   const server = await staticServer(root, requests, options);
   try {
@@ -332,9 +377,10 @@ async function runVite(app, installed, requests, testCase) {
   }
 }
 
-async function runWebpack(app, installed, cdnBase, requests, testCase) {
+async function runWebpack(app, installed, cdnBase, requests, testCase, testBlobWorker) {
   const { output, workerPath } = await buildWebpack(app, installed);
   await withStatic(output, requests, {}, async (server) => {
+    await testBlobWorker(server);
     for (const disableWorker of [false, true]) {
       const route = disableWorker ? 'direct' : 'worker';
       await testCase(server, `webpack zero-config ${route}`, { hashed: true, workerPath, options: { disableWorker } });
@@ -426,7 +472,10 @@ async function main() {
         const testCase = (server, name, config) => exercise(browser, requests, server, modelUrl, args.timeoutMs, name,
           { ...config, browserName: args.browser });
         if (!args.suite || args.suite === 'vite') await runVite(app, installed, requests, testCase);
-        if (!args.suite || args.suite === 'webpack') await runWebpack(app, installed, cdnBase, requests, testCase);
+        if (!args.suite || args.suite === 'webpack') {
+          await runWebpack(app, installed, cdnBase, requests, testCase,
+            (server) => exerciseWebpackBlobWorker(browser, server, modelUrl, args.timeoutMs));
+        }
         if (!args.suite || args.suite === 'esbuild') await runEsbuild(app, installed, cdnBase, requests, testCase);
         if (!args.suite || args.suite === 'cdn') await runCdn(app, cdnBase, requests, testCase);
       });

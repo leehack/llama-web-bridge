@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Keep log-level updates working while a retired bridge worker is being replaced.
+- Require an absolute `assetBaseUrl` in blob workers so webpack does not resolve relative asset paths against build-machine files.
 
 ## v0.1.96 - 2026-11-27
 
