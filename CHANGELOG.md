@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Require an absolute `assetBaseUrl` in blob workers so webpack does not resolve relative asset paths against build-machine files.
+
 ## v0.1.96 - 2026-11-27
 
 - Update the runtime to llama.cpp v1.1.0 and retain bounded WebGPU weight uploads. Text-to-speech uses the model's normal speaking speed and respects the context's prompt batch limit.

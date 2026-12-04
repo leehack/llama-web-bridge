@@ -25,14 +25,19 @@ const singleThreadAssets = [
   ['llama_webgpu_core_mem64_st.wasm', () => new URL('./llama_webgpu_core_mem64_st.wasm', import.meta.url).href],
 ] as const;
 
-function assetBase(config: LlamaWebGpuBridgeConfig): URL | undefined {
+export function resolveAssetBaseUrl(config: LlamaWebGpuBridgeConfig): URL | undefined {
   const value = config.assetBaseUrl?.trim();
   if (!value) return undefined;
-  // Bundlers treat a direct import.meta.url argument as an asset reference.
-  const moduleUrl = import.meta.url;
-  const url = new URL(normalizeAbsoluteUrl(value), moduleUrl);
-  if (!url.pathname.endsWith('/')) url.pathname += '/';
-  return url;
+  try {
+    const url = new URL(normalizeAbsoluteUrl(value));
+    if (!url.pathname.endsWith('/')) url.pathname += '/';
+    new URL('llama_webgpu_core.js', url);
+    return url;
+  } catch (_) {
+    throw new TypeError(
+      'assetBaseUrl could not be resolved against the current document or worker URL; pass an absolute URL (required in blob: workers).',
+    );
+  }
 }
 
 function explicitWorkerUrl(config: LlamaWebGpuBridgeConfig): string | undefined {
@@ -56,7 +61,7 @@ function resolveAsset(
 
 export function resolveWorkerAsset(config: LlamaWebGpuBridgeConfig): ResolvedAsset {
   const explicitUrl = explicitWorkerUrl(config);
-  return resolveAsset(workerAsset, explicitUrl, explicitUrl ? undefined : assetBase(config), import.meta.url);
+  return resolveAsset(workerAsset, explicitUrl, explicitUrl ? undefined : resolveAssetBaseUrl(config), import.meta.url);
 }
 
 export function isBridgeResolvedAsset(source: AssetSource | undefined): boolean {
@@ -77,7 +82,7 @@ export function resolveCoreAssets(
   if (config._coreAssetSources) return { ...provided, _coreAssetSources: config._coreAssetSources };
   if (config.coreModuleFactory) return { ...provided, _coreAssetSources: sources };
 
-  const base = assetBase(config);
+  const base = resolveAssetBaseUrl(config);
   if (!base && (!useDefaults || coreModuleUrl != null || coreModuleUrlMem64 != null)) {
     return { ...provided, _coreAssetSources: sources };
   }
