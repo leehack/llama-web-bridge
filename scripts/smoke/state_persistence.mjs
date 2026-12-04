@@ -57,17 +57,18 @@ const MODES = Object.freeze(['direct runtime', 'worker runtime']);
 const MODEL_FILENAME = 'state-smoke-model.gguf';
 const LLAMA2_MODEL_SHA256 = '81f226c62d28ed4a1a9b9fa080fcd9f0cc40e0f9d5680036583ff98fbcd035cb';
 const METADATA_FIXTURE = 'tokenizer_metadata.gguf';
-const METADATA_FIXTURE_SHA256 = '949d405bdec86980d21ae9211afde156805497e758b31a5444a274cac9d613e5';
+const METADATA_FIXTURE_SHA256 = '6ad349a21a7bfec9807a230b97f25fb8f8edbaaa82f8e9cf4c13eaf9e472f79f';
 // Inline the fixture so the release harness digest covers its bytes.
 const METADATA_FIXTURE_GZIP_BASE64 = [
-  'H4sIAAAAAAAA/+2US27bMBCG5UecGGmLpGmKpA/Ai6JdRfCum8JwN80Biq4ZWhxLgihSpajY7q6X6Cl6jV6kJyllkQllS9aq',
-  'O/4AQWn8f8PRaOTb229fBp7nnXqVLvT+Qu8hMBCY+lgEUSwhkIWAExU/0r9TilP8ZMfMcLo1vdPxrxsmI5BxMJE8ARb/ADFJ',
-  'QWKCJZ4s43WZ9L2d0MdSApMxZz7FGxCIcZEikeYIsjymnI2U8/efDx9NmQ95/TBMqZ9yAnSvzMtm8/Y2H6sfTvTyLPJTwZLZ',
-  'U3Oji71Z8Hz2bDd4Cio60NG/v3729CU2FwtzEYwMO11PP89aCssDLmBb2MgqrEvXB54SyU0GY/10JmFfrYFevZ1VHnzVnFC1',
-  'AG1DZR4zNgKvyt7cZBQHEHFKQLTg0IZDHX/TjGNC0EMFx6XBjEI1QAFnEtYSUWChjIYqPlfrZc0D6QIIiVloucpqzmuuBeVB',
-  'ggJeMDnUXbmuGZYABC25WGFBrExnar2qGR+HOgJM6infdjpRcm/M9bSCZ+CTOFVDrIjHtOWjvO54dygmJmmLFXasfatBVVy1',
-  'kfgriMNI9q2xaprX53rnhcwKuf2qNdnbJfSnYt7Ygib+tOwLO0RNNHWxT33vKHHejiZdaL8Vve9C9d/F1T5a9aiLH1b7ZY1f',
-  'Lg92aX7UBoVYQsOJZxZ81woTvmIWbCD75Lvjpk6VcJF1nTv2nJycnJycnJycnJz+r/4BDCTgXyASAAA=',
+  'H4sIAAAAAAAA/+1UzXLTMBB2fhpSaJlCKdPyM5MDA6d6cuPCBHOhD8BwVhVrY3ssS0aRm4QTvARPwWvwIjwJciK1cuIfZsIN',
+  'fzM7slbft7tar3119fljz3GcI2eDJ1trAAwEpi4WfhhJ8GUmYKj8B/qcUpzgoy0yw8ma9Er7P62YDEFG/kjyGFj0FcQoAYkJ',
+  'lng0i5Z50Nd2QBdLCUxGnLkUr0AgxkWCRDJHkM4jytlAMX/+evPWlHkb1w2ChLoJJ0B3yjwrJ6+380N1MNTmWMp3GYsnx2aj',
+  'i72c8vnk4bbzAShvT3t///je0Y94Rw5cTsypPzCn4+X4w6SiyLnPBayLHFhFNuGi5sZIrlI41Dc1AbvKeto62sxznvi8PKBq',
+  'B1q78jinmiPwIu/TZUqxDyGnBESFHKrkUJS/KJdjQtBtBfdyghmLzTD5nElYSkSBBTLsK7+n7GmBA8kUCIlYYLHyah4VWFPK',
+  '/Rj5PGOyr7tyUSDMAAiacbHAgliRTpQ9KxDvBjwETIohXzYyUXxjyMWwgqfgkihRA60Ud2HzqzxveHcoIiZoBRW2qN06qixQ',
+  'D6xebvyq48RdQBSEsmtNYNloP9Yrz2SayfXPQCs72wr9VR0XFA1pRlpkJmJKY3ec953VpRp1N+vprupLQ0KvWho3SXuV0psm',
+  'aX+znu9K/6pNnv4lnhX0s1ltl7xBlSjAEkoynlji60ox4QtmiY3Iznw9LOtULs7Sprz3rc23904t/ofzOtsXnrefvrGGPeO3',
+  'aNGiRYsWLVq0aPHv8AdNEDG5gBMAAA==',
 ].join('');
 
 export function renderHarness(
@@ -561,10 +562,16 @@ ${isolationCheck}
       };
     };
 
-    const verifyUniqueTokenizerMetadata = async (bridge) => {
-      await bridge.loadModelFromUrl('/${METADATA_FIXTURE}', {
-        nCtx: 64, nThreads: 1, nGpuLayers: 0, useCache: false, forceRemoteFetchBackend: false,
-      });
+    const verifyIgnoreEos = async (bridge, mode) => {
+      const options = { nPredict: 3, temp: 0, topK: 1, penalty: 1, seed: 1 };
+      assert(await bridge.createCompletion('a', options) === '', mode + ' did not stop at EOS');
+      const continued = await bridge.createCompletion('a', { ...options, ignoreEos: true });
+      assert(continued === 'aaa', mode + ' did not suppress both EOS and EOT: ' + JSON.stringify(continued));
+      assert((await bridge.getCompletionCapabilities()).ignoreEos === true, mode + ' lacked ignoreEos capability');
+      assert(await bridge.createCompletion('a', options) === '', mode + ' kept suppressing EOG after opt-in');
+    };
+
+    const verifyUniqueTokenizerMetadata = (bridge) => {
       const core = bridge._runtime?._core;
       assert(core && typeof core.ccall === 'function', 'direct core unavailable for raw metadata check');
       const raw = core.ccall('llamadart_webgpu_model_meta_json', 'string', [], []);
@@ -586,8 +593,17 @@ ${isolationCheck}
         const modeResult = { mode, preload: true };
         if (modelUrl) {
           Object.assign(modeResult, await verifyModelRoundTrip(bridge, mode));
-          if (${pyJson(checkTokenizerMetadata)} && mode === 'direct runtime') {
-            await verifyUniqueTokenizerMetadata(bridge);
+          if (${pyJson(checkTokenizerMetadata)}) {
+            await bridge.loadModelFromUrl('/${METADATA_FIXTURE}', {
+              nCtx: 64, nThreads: 1, nGpuLayers: 0, useCache: false, forceRemoteFetchBackend: false,
+            });
+            if (mode === 'direct runtime') verifyUniqueTokenizerMetadata(bridge);
+            await verifyIgnoreEos(bridge, mode);
+            const metadata = bridge.getModelMetadata();
+            assert(metadata['llamadart.webgpu.execution'] === (mode === 'worker runtime' ? 'worker' : 'main-thread'),
+              mode + ' changed execution path for the ignoreEos fixture');
+            assert(metadata['llamadart.webgpu.core_variant'] === ${pyJson(memoryMode)},
+              mode + ' changed core variant for the ignoreEos fixture');
           }
         }
         modeResults.push(modeResult);

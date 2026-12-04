@@ -83,6 +83,7 @@ llama_sampler * create_sampler(
     const float repeat_penalty,
     const float presence_penalty,
     const uint32_t seed,
+    const bool ignore_eos,
     llama_sampler * reasoning_budget,
     const std::vector<llama_token> & penalty_prompt_tokens) {
   llama_sampler_ptr owned_reasoning_budget(reasoning_budget);
@@ -90,6 +91,20 @@ llama_sampler * create_sampler(
   llama_sampler * sampler = llama_sampler_chain_init(sparams);
   if (sampler == nullptr) {
     return nullptr;
+  }
+
+  if (ignore_eos) {
+    const int32_t vocab_size = llama_vocab_n_tokens(g_state.vocab);
+    std::vector<llama_logit_bias> bias;
+    for (llama_token token = 0; token < vocab_size; ++token) {
+      if (llama_vocab_is_eog(g_state.vocab, token)) {
+        bias.push_back({token, -INFINITY});
+      }
+    }
+    if (!bias.empty()) {
+      llama_sampler_chain_add(sampler, llama_sampler_init_logit_bias(
+          vocab_size, bias.size(), bias.data()));
+    }
   }
 
   if (repeat_penalty != 1.0f || presence_penalty != 0.0f) {
@@ -233,6 +248,10 @@ llama_token sample_next_token(const int32_t batch_index = -1) {
   const bool use_grammar = grammar_is_active();
   llama_token_data_array cur_p = {};
   if (!apply_generation_samplers(false, cur_p, batch_index)) {
+    return LLAMA_TOKEN_NULL;
+  }
+  if (g_active_ignore_eos && !std::isfinite(cur_p.data[cur_p.selected].logit)) {
+    set_error("No finite candidate remains with ignoreEos");
     return LLAMA_TOKEN_NULL;
   }
   llama_token token = cur_p.data[cur_p.selected].id;
@@ -525,6 +544,8 @@ int32_t begin_generation_impl(
   g_next_speculative = speculative_request();
   const grammar_request grammar_options = std::move(g_next_grammar);
   g_next_grammar = grammar_request();
+  const bool ignore_eos = g_next_ignore_eos;
+  g_next_ignore_eos = false;
   if (g_generation_active) {
     return -7;
   }
@@ -583,6 +604,11 @@ int32_t begin_generation_impl(
       (prompt_penalty_mode == 2 &&
        (grammar == nullptr || !g_pending_media.empty()))) {
     set_error("Invalid prompt penalty mode or non-text grammar opt-in");
+    return -2;
+  }
+
+  if (ignore_eos && grammar != nullptr && grammar[0] != '\0') {
+    set_error("ignoreEos cannot be combined with a nonempty grammar");
     return -2;
   }
 
@@ -768,6 +794,7 @@ int32_t begin_generation_impl(
       repeat_penalty,
       presence_penalty,
       seed,
+      ignore_eos,
       reasoning_budget_sampler.release(),
       penalty_prompt_tokens);
   if (g_active_sampler == nullptr) {
@@ -781,6 +808,7 @@ int32_t begin_generation_impl(
   g_active_grammar = grammar_sampler.release();
   g_active_grammar_lazy = g_active_grammar != nullptr && grammar_options.lazy;
   g_active_grammar_pauses_while_reasoning = grammar_options.pause_while_reasoning;
+  g_active_ignore_eos = ignore_eos;
   g_generation_active = true;
   return 0;
 }

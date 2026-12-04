@@ -13,6 +13,7 @@ const coreSource = readNativeCoreSource();
 const NO_SPECULATIVE = NO_COMPLETION_CAPABILITIES.speculativeDecoding;
 const SUPPORTED = {
   presencePenalty: true,
+  ignoreEos: true,
   minP: true,
   thinkingBudget: true,
   thinkingBudgetPauseGrammar: true,
@@ -24,6 +25,7 @@ const SUPPORTED = {
 };
 const NONE = {
   presencePenalty: false,
+  ignoreEos: false,
   minP: false,
   thinkingBudget: false,
   thinkingBudgetPauseGrammar: false,
@@ -69,6 +71,7 @@ function coreCapabilityJson() {
   assert.deepEqual(strategies.map(([, name]) => name), SPECULATIVE_DECODING_STRATEGIES);
   return JSON.stringify({
     presencePenalty: true,
+    ignoreEos: body.includes(String.raw`\"ignoreEos\":true`),
     minP: true,
     thinkingBudget: true,
     thinkingBudgetPauseGrammar: true,
@@ -454,6 +457,7 @@ const CASES = [
     assert.deepEqual(completionCapabilitiesFrom(coreCapabilityJson()), expected);
     const { bridge, core } = directBridge(coreCapabilityJson());
     core._llamadart_webgpu_begin_generation_multi_end_bytes = () => 0;
+    core._llamadart_webgpu_set_next_ignore_eos = () => {};
     assert.deepEqual(await bridge.getCompletionCapabilities(), expected);
   }],
 

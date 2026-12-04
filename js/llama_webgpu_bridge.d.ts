@@ -242,6 +242,8 @@ export interface CompletionOptions {
   penalty?: number;
   /** Subtracted once from the logit of each token in the same 64-token window as `penalty`. 0, the default, disables it. A value that is not finite as a 32-bit float rejects. */
   presencePenalty?: number;
+  /** Suppresses every end-of-generation token in target sampling. Omitted, null or false preserves normal stopping. Requires the loaded core's `ignoreEos` capability and rejects a nonempty grammar. Draft samplers may still propose suppressed tokens, which the target rejects. */
+  ignoreEos?: boolean | null;
   /** `false` keeps a text prompt out of the `penalty` and `presencePenalty` window, as a `grammar` does. For a caller that drops a grammar native llamadart would keep, such as llamadart dropping a lazy tool-call grammar on a core without `lazyGrammar`, so its output matches native, which does not count the prompt with a lazy grammar. Omitted or null means true; any other non-boolean rejects. */
   penaltyPromptTokens?: boolean | null;
   /** Explicitly seeds a text prompt into only the penalties sampler while a grammar string is attached. Grammar and reasoning samplers never accept these prompt tokens. Defaults to false; needs the loaded core's matching capability. Rejects media parts, a missing grammar, or penaltyPromptTokens: false. */
@@ -301,6 +303,8 @@ export interface ThinkingBudgetOptions {
 export interface CompletionCapabilities {
   /** `CompletionOptions.presencePenalty` is applied. */
   presencePenalty: boolean;
+  /** The loaded runtime supports `CompletionOptions.ignoreEos`. */
+  ignoreEos: boolean;
   /** `CompletionOptions.minP` is applied. */
   minP: boolean;
   /** `CompletionOptions.thinkingBudget` is applied. */

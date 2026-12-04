@@ -12,6 +12,7 @@ import { withoutNul } from './text.ts';
 export interface CompletionSamplingOptions {
   minP: number;
   presencePenalty: number;
+  ignoreEos: boolean;
   thinkingBudget: ResolvedThinkingBudget | null;
   penaltyPromptTokens: boolean;
   penaltyPromptTokensWithGrammar: boolean;
@@ -88,6 +89,7 @@ function speculativeFlags(isSupported: (strategy: SpeculativeDecodingStrategy) =
 
 export const NO_COMPLETION_CAPABILITIES: Readonly<CompletionCapabilities> = Object.freeze({
   presencePenalty: false,
+  ignoreEos: false,
   minP: false,
   thinkingBudget: false,
   thinkingBudgetPauseGrammar: false,
@@ -410,7 +412,7 @@ function grammarOptions(options: {
 }
 
 /**
- * Resolves `minP`, `presencePenalty`, `thinkingBudget`, `penaltyPromptTokens`, `speculativeDecoding` and the lazy grammar
+ * Resolves `minP`, `presencePenalty`, `ignoreEos`, `thinkingBudget`, `penaltyPromptTokens`, `speculativeDecoding` and the lazy grammar
  * options. Throws a RangeError or TypeError for an invalid value, including a number that is not finite as
  * the core's 32-bit float and a grammar, grammar trigger, grammar root or thinking tag holding U+0000, and an
  * Error for a thinking budget with media parts, a speculative configuration
@@ -420,6 +422,7 @@ export function resolveCompletionSamplingOptions(
   options: {
     minP?: unknown;
     presencePenalty?: unknown;
+    ignoreEos?: unknown;
     thinkingBudget?: unknown;
     penaltyPromptTokens?: unknown;
     penaltyPromptTokensWithGrammar?: unknown;
@@ -432,8 +435,17 @@ export function resolveCompletionSamplingOptions(
   } | null | undefined,
 ): CompletionSamplingOptions {
   const hasMediaParts = Array.isArray(options?.parts) && options.parts.length > 0;
-  if (typeof options?.grammar === 'string') {
-    withoutNul(options.grammar, 'CompletionOptions.grammar');
+  const grammar = options?.grammar;
+  const hasGrammar = typeof grammar === 'string' && grammar.length > 0;
+  if (typeof grammar === 'string') {
+    withoutNul(grammar, 'CompletionOptions.grammar');
+  }
+  const ignoreEos = options?.ignoreEos ?? false;
+  if (typeof ignoreEos !== 'boolean') {
+    throw new TypeError('CompletionOptions.ignoreEos must be a boolean.');
+  }
+  if (ignoreEos && hasGrammar) {
+    throw new Error('CompletionOptions.ignoreEos cannot be combined with a nonempty grammar.');
   }
   const budget = thinkingBudget(options?.thinkingBudget, hasMediaParts);
   const promptTokens = penaltyPromptTokens(options?.penaltyPromptTokens);
@@ -455,12 +467,13 @@ export function resolveCompletionSamplingOptions(
   return {
     minP: optionalNumber(options?.minP, 'minP', (value) => value >= 0 && value <= 1, ' from 0 to 1') ?? 0,
     presencePenalty: optionalNumber(options?.presencePenalty, 'presencePenalty', () => true, '') ?? 0,
+    ignoreEos,
     thinkingBudget: budget,
     penaltyPromptTokens: promptTokens,
     penaltyPromptTokensWithGrammar: withGrammar,
     speculative: speculativeDecoding(options?.speculativeDecoding, {
       hasMediaParts,
-      hasGrammar: typeof options?.grammar === 'string' && options.grammar.length > 0,
+      hasGrammar,
       hasThinkingBudget: budget != null,
     }),
     grammarOptions: grammarOptions(options),
@@ -478,6 +491,7 @@ export function completionCapabilitiesFrom(raw: string | null): CompletionCapabi
   const speculative = parsed?.speculativeDecoding as Record<string, unknown> | null | undefined;
   return {
     presencePenalty: parsed?.presencePenalty === true,
+    ignoreEos: parsed?.ignoreEos === true,
     minP: parsed?.minP === true,
     thinkingBudget: parsed?.thinkingBudget === true,
     thinkingBudgetPauseGrammar: parsed?.thinkingBudgetPauseGrammar === true,
@@ -495,6 +509,7 @@ export function requireCompletionCapabilities(
   capabilities: CompletionCapabilities,
 ): void {
   const missing = [
+    sampling.ignoreEos && !capabilities.ignoreEos ? 'ignoreEos' : null,
     sampling.penaltyPromptTokensWithGrammar && capabilities.penaltyPromptTokensWithGrammar !== true
       ? 'penaltyPromptTokensWithGrammar' : null,
     sampling.minP !== 0 && !capabilities.minP ? 'minP' : null,

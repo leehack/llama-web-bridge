@@ -204,10 +204,12 @@ and candidate qualification require both runs.
 The pinned tiny model also checks the vocabulary's BOS and EOS text and
 effective automatic BOS setting in both runtimes. The direct runtime then
 checks that the raw JSON has one copy of each key and preserves a vertical tab
-in the EOS token text. The 4,640-byte GGUF v3 fixture contains one Llama
-layer with zero-filled FP32 weights and eight synthetic tokens. Its raw GGUF
-metadata uses placeholder BOS and EOS strings and explicitly disables
-automatic BOS.
+in the EOS token text. The 4,992-byte GGUF v3 fixture contains one Llama
+layer and eight synthetic tokens. Its raw GGUF metadata uses placeholder BOS
+and EOS strings and explicitly disables automatic BOS. The fixture ranks EOS
+first, EOT second, and a text token third. Both runtimes must stop immediately
+by default, produce three text tokens with `ignoreEos: true`, and stop
+immediately again on the next default completion.
 
 Regenerate the GGUF with the standalone Python standard-library script:
 
