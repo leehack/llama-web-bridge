@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep log-level updates working while a retired bridge worker is being replaced.
+
 ## v0.1.96 - 2026-11-27
 
 - Update the runtime to llama.cpp v1.1.0 and retain bounded WebGPU weight uploads. Text-to-speech uses the model's normal speaking speed and respects the context's prompt batch limit.

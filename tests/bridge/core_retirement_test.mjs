@@ -752,6 +752,46 @@ test('setLogLevel leaves an already-retired worker to the pending tokenize', asy
   await bridge.dispose();
 });
 
+for (const fallback of [false, true]) {
+  test(`setLogLevel during retirement reaches the ${fallback ? 'direct runtime' : 'replacement worker'}`, async (t) => {
+    const disposeStarted = Promise.withResolvers();
+    const disposal = Promise.withResolvers();
+    const first = createProxy('first', healthyImpl);
+    first.coreRetired = true;
+    t.mock.method(first, 'dispose', () => {
+      disposeStarted.resolve();
+      return disposal.promise;
+    });
+    let replacementLogLevel;
+    const { bridge } = createBridge({
+      proxy: first,
+      nextProxy: () => {
+        if (fallback) throw new DOMException('Worker blocked by CSP', 'SecurityError');
+        replacementLogLevel = bridge._workerConfig().logLevel;
+        return createProxy('replacement', healthyImpl);
+      },
+      overrides: { _createRuntime: LlamaWebGpuBridge.prototype._createRuntime },
+    });
+    t.after(() => bridge.dispose());
+    const pending = outcome(bridge.tokenize('hi'));
+    await disposeStarted.promise;
+    try {
+      assert.equal(bridge._workerProxy, null);
+      assert.equal(bridge._runtime, null);
+      bridge.setLogLevel(1);
+    } finally {
+      disposal.resolve();
+    }
+    const result = await pending;
+    if (fallback) {
+      assert.equal(bridge._runtime._logLevel, 1);
+    } else {
+      assert.deepEqual(result.value, [1, 2, 3]);
+      assert.equal(replacementLogLevel, 1);
+    }
+  });
+}
+
 test('a pending setLogLevel reply cannot replace a worker that just retired', async (t) => {
   const reply = Promise.withResolvers();
   const first = createProxy('first', healthyImpl);

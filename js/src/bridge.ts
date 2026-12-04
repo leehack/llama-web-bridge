@@ -3898,18 +3898,14 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
       this._config.logLevel = Math.max(0, Math.min(4, Math.trunc(level as number)));
     }
 
-    if (this._workerProxy) {
+    if (this._workerProxy && this._workerProxy.coreRetired !== true) {
       // Log-level delivery runs outside the queue. Leave retirement to queued
       // operations, and use the stored level when they create a worker.
-      if (this._workerProxy.coreRetired !== true) {
-        this._callWorker('setLogLevel', [level]).catch(() => {});
-      }
-      if (this._runtime) {
-        this._runtime.setLogLevel(level);
-      }
-      return;
+      this._callWorker('setLogLevel', [level]).catch(() => {});
     }
-    this._runtime!.setLogLevel(level);
+    if (this._runtime) {
+      this._runtime.setLogLevel(level);
+    }
   }
 
   cancel() {
