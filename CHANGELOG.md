@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep a model on CPU after generation recovery when a replacement worker or the main-thread fallback reloads it, instead of reloading it on the GPU and failing again.
+
 ## v0.1.97 - 2026-12-04
 
 - Update the runtime to llama.cpp v1.1.1, which brings upstream WebGPU weight scales for matrix multiplication, faster flash-attention prefill and `CONV_TRANSPOSE_1D`. The bounded weight-upload and chunked tensor-read carries still apply.

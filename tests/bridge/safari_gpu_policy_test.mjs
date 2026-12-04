@@ -346,30 +346,81 @@ test('worker replay and main-thread fallback keep CPU after generation recovery'
   }
 });
 
-test('completion recovers to CPU again after replay of an omitted Safari count', async (t) => {
-  for (const execution of ['worker', 'main-thread']) {
-    await t.test(execution, () => withSafariBridge({
-      userAgent: safari('26.2'), preferMemory64: true,
-    }, async ({ bridge, trace, workers }) => {
-      await loadModel(bridge, withoutProbe);
-      assert.equal(await bridge.createCompletion(PROMPT, { nPredict: 5 }), COMPLETION);
-      assert.deepEqual(trace, [1, 0]);
-      assert.equal(metadata(bridge, 'n_gpu_layers'), '0');
-      if (execution === 'worker') {
-        await restartWorker(bridge, workers);
-      } else {
-        workers[0].crashOnResult = true;
-        await bridge.getCompletionCapabilities();
-      }
-      assert.equal(metadata(bridge, 'execution'), execution);
-      assert.deepEqual(trace, [1, 0, 1]);
-      assert.equal(await bridge.createCompletion(PROMPT, { nPredict: 5 }), COMPLETION);
-      assert.deepEqual(trace, [1, 0, 1, 0]);
-      assert.equal(metadata(bridge, 'n_gpu_layers'), '0');
-      assert.match(metadata(bridge, 'runtime_notes'), /generation_recovery_cpu_applied/);
-    }, { failGpuDecodeAt: 1 }));
+async function replaceExecution(bridge, workers, execution) {
+  if (execution === 'worker') {
+    await restartWorker(bridge, workers);
+  } else {
+    workers[0].crashOnResult = true;
+    await bridge.getCompletionCapabilities();
+  }
+  assert.equal(metadata(bridge, 'execution'), execution);
+}
+
+test('replay after generation recovery keeps the model on CPU', async (t) => {
+  for (const [name, options, layers] of [
+    ['omitted Safari count', {}, 1],
+    ['explicit count', { nGpuLayers: 7, safariMaxGpuLayers: Infinity }, 7],
+  ]) {
+    for (const execution of ['worker', 'main-thread']) {
+      await t.test(`${name}, ${execution}`, () => withSafariBridge({
+        userAgent: safari('26.2'), preferMemory64: true,
+      }, async ({ bridge, trace, workers }) => {
+        await loadModel(bridge, { ...withoutProbe, ...options });
+        assert.equal(await bridge.createCompletion(PROMPT, { nPredict: 5 }), COMPLETION);
+        assert.deepEqual(trace, [layers, 0]);
+        assert.equal(metadata(bridge, 'n_gpu_layers'), '0');
+        await replaceExecution(bridge, workers, execution);
+        assert.deepEqual(trace, [layers, 0, 0]);
+        assert.equal(metadata(bridge, 'n_gpu_layers'), '0');
+        assert.equal(bridge.isGpuActive(), false);
+        assert.equal(await bridge.createCompletion(PROMPT, { nPredict: 5 }), COMPLETION);
+        assert.deepEqual(trace, [layers, 0, 0]);
+        await loadModel(bridge, { ...withoutProbe, nGpuLayers: 7, safariMaxGpuLayers: Infinity }, 'next');
+        assert.deepEqual(trace, [layers, 0, 0, 7]);
+        assert.equal(bridge.isGpuActive(), true);
+        if (execution === 'worker') {
+          await restartWorker(bridge, workers.slice(-1));
+          assert.deepEqual(trace, [layers, 0, 0, 7, 7]);
+        }
+      }, { failGpuDecodeAt: 1 }));
+    }
   }
 });
+
+test('only an applied CPU recovery at zero layers moves the remembered model to CPU', async (t) => {
+  for (const [notes, layers, replayed] of [
+    ['safari_gpu_probe_passed;generation_recovery_cpu_applied', '0', 0],
+    ['generation_recovery_cpu_failed', '0', 1],
+    ['generation_recovery_cpu_skipped_lora', '0', 1],
+    ['generation_recovery_cpu_attempt', '0', 1],
+    ['generation_recovery_cpu_applied_later', '0', 1],
+    ['generation_recovery_cpu_applied', '1', 1],
+  ]) {
+    await t.test(`${notes} at ${layers}`, () => withSafariBridge({ userAgent: safari('26.2') }, async ({ bridge, trace, workers }) => {
+      await loadModel(bridge, withoutProbe);
+      bridge._applyShadowState({
+        metadata: {
+          ...bridge.getModelMetadata(),
+          'llamadart.webgpu.n_gpu_layers': layers,
+          'llamadart.webgpu.runtime_notes': notes,
+        },
+      });
+      await restartWorker(bridge, workers);
+      assert.deepEqual(trace, [1, replayed]);
+    }));
+  }
+});
+
+test('a direct load after generation recovery keeps its requested GPU placement', () => withSafariBridge({
+  userAgent: safari('26.2'), disableWorker: true, preferMemory64: true,
+}, async ({ bridge, trace }) => {
+  await loadModel(bridge, withoutProbe, 'a');
+  assert.equal(await bridge.createCompletion(PROMPT, { nPredict: 5 }), COMPLETION);
+  assert.match(metadata(bridge, 'runtime_notes'), /generation_recovery_cpu_applied/);
+  await loadModel(bridge, { ...withoutProbe, nGpuLayers: 7, safariMaxGpuLayers: Infinity }, 'b');
+  assert.deepEqual(trace, [1, 0, 7]);
+  assert.equal(bridge._isCpuModelMode(), false);
+}, { failGpuDecodeAt: 1 }));
 
 test('an omitted Safari count enables wasm64 CPU recovery and subsequent omitted loads inherit CPU', () => withSafariBridge({
   userAgent: safari('26.2'), disableWorker: true, preferMemory64: true,
@@ -394,7 +445,7 @@ test('the Safari probe keeps wasm64 generation recovery outside Apple Safari JS 
   ]) {
     await t.test(name, () => withSafariBridge({
       userAgent, preferMemory64: true, jsBackedModelStaging: false,
-    }, async ({ bridge, trace, loadSources }) => {
+    }, async ({ bridge, trace, loadSources, workers }) => {
       await loadModel(bridge, {
         ...(remote ? { nGpuLayers: 1 } : { nGpuLayers: 8, safariMaxGpuLayers: 4 }),
         forceRemoteFetchBackend: remote,
@@ -406,8 +457,11 @@ test('the Safari probe keeps wasm64 generation recovery outside Apple Safari JS 
       assert.equal(metadata(bridge, 'n_gpu_layers'), '0');
       assert.match(metadata(bridge, 'runtime_notes'), /generation_recovery_cpu_applied/);
       assert.ok(safariNotes(bridge).includes('safari_gpu_probe_passed'));
+      await replaceExecution(bridge, workers, 'worker');
+      assert.deepEqual(trace, [remote ? 1 : 4, 0, 0]);
+      assert.equal(metadata(bridge, 'n_gpu_layers'), '0');
       assert.equal(await bridge.createCompletion(PROMPT, { nPredict: 5 }), COMPLETION);
-      assert.equal(trace.length, 2);
+      assert.equal(trace.length, 3);
     }, { failGpuDecodeAt: remote ? 1 : 2, failNativeFetchRetry: remote }));
   }
 });
