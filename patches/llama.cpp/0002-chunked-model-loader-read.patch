@@ -8,7 +8,7 @@
  #include <regex>
  #include <unordered_set>
  
-@@ -1897,6 +1898,40 @@
+@@ -1983,6 +1984,40 @@
                          buffer_idx %= n_buffers;
                      }
                  } else {
@@ -49,7 +49,7 @@
                      // with direct IO read the aligned range around the tensor and use the data inside it, so no bounce buffer is needed
                      const size_t align          = file->read_alignment();
                      const size_t aligned_offset = weight->offs & ~(align - 1);
-@@ -1923,6 +1958,7 @@
+@@ -2009,6 +2044,7 @@
                      if (check_tensors && !ggml_validate_row_data(cur->type, data, n_size)) {
                          throw std::runtime_error(format("tensor '%s' has invalid data", ggml_get_name(cur)));
                      }
