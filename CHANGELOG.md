@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Keep mmap disabled when Safari reloads a model backed by an external reader after a failed GPU probe. If the reader fails during the reload, replace a damaged cache entry once or report `MODEL_READ_FAILED`.
 - Expose the loaded JavaScript release tag as `LlamaWebGpuBridge.version`. Builds from a checkout without release metadata return `undefined`.
 - Add `ignoreEos` to completion options and capabilities. It suppresses all end-of-generation tokens in target sampling and rejects a nonempty grammar.
 - Keep log-level updates working while a retired bridge worker is being replaced.

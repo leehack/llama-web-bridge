@@ -13,7 +13,7 @@ const coreSource = readNativeCoreSource();
 const bridgeSources = ['js/src/runtime.ts', 'js/llama_webgpu_bridge.js'];
 
 const expectedSites = {
-  llamadart_webgpu_load_model: 2,
+  llamadart_webgpu_load_model: 1,
   llamadart_webgpu_load_model_from_url: 2,
 };
 const typesSpread = '...this._nativeLoadOptionTypes()';
@@ -43,7 +43,7 @@ const leadingValueTokens = {
   n_threads_batch: ['this._threadsBatch'],
   n_batch: ['this._nBatch'],
   n_ubatch: ['this._nUbatch'],
-  n_gpu_layers: ['this._effectiveGpuLayers', 'candidateLayers'],
+  n_gpu_layers: ['this._effectiveGpuLayers', 'gpuLayers', 'candidateLayers'],
   chunk_size: ['chunkBytes', 'remoteFetchReloadChunkBytes'],
 };
 

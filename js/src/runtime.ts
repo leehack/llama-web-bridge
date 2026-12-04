@@ -3017,7 +3017,45 @@ export class LlamaWebGpuBridgeRuntime {
     let useJsBackedStaging = false;
     let assertMountOwned: (() => void) | undefined;
     try {
-      if (!loadedViaRemoteFetch) {
+      if (loadedViaRemoteFetch) {
+        await this._runSafariGpuProbe(core, options, { jsBacked: false, remoteFetch: true }, async (candidateLayers) => {
+          const reloadUrl = remoteFetchReloadUrl || modelUrls[0] || null;
+          if (!reloadUrl) {
+            return -1;
+          }
+
+          this._runtimeNotes.push(`safari_probe_remote_fetch_retry:${candidateLayers}`);
+          return Number(
+            await core.ccall(
+              'llamadart_webgpu_load_model_from_url',
+              'number',
+              [
+                'string',
+                'number',
+                'number',
+                'number',
+                'number',
+                'number',
+                'number',
+                'number',
+                ...this._nativeLoadOptionTypes(),
+              ],
+              [
+                reloadUrl,
+                this._nCtx,
+                this._threads,
+                this._threadsBatch,
+                this._nBatch,
+                this._nUbatch,
+                candidateLayers,
+                remoteFetchReloadChunkBytes,
+                ...this._nativeLoadOptionValues(),
+              ],
+              { async: true },
+            ),
+          );
+        });
+      } else {
       useJsBackedStaging = callerSource ? true : this._usesJsBackedStaging(core);
       let modelDir = '/models';
       let stagingMountId = 0;
@@ -3084,7 +3122,72 @@ export class LlamaWebGpuBridgeRuntime {
         90000,
       );
 
+      const loadStagedModel = async (gpuLayers: number) => {
+        this._externalModelLoad = externalReaders.length > 0;
+        try {
+          return Number(
+            await core.ccall(
+              'llamadart_webgpu_load_model',
+              'number',
+              [
+                'string',
+                'number',
+                'number',
+                'number',
+                'number',
+                'number',
+                'number',
+                ...this._nativeLoadOptionTypes(),
+              ],
+              [
+                this._modelPath,
+                this._nCtx,
+                this._threads,
+                this._threadsBatch,
+                this._nBatch,
+                this._nUbatch,
+                gpuLayers,
+                ...this._nativeLoadOptionValues(),
+              ],
+              { async: true },
+            ),
+          );
+        } finally {
+          this._externalModelLoad = false;
+        }
+      };
+
+      const checkStagedModelRead = async (rc: number, loadAttempt: number) => {
+        const readFailure = externalReadFailure(externalReaders);
+        if (readFailure) {
+          if (rc === 0) {
+            // Discard the model if the native load returned success after a failed read.
+            await core.ccall('llamadart_webgpu_free_model', 'number', [], [], { async: true });
+          }
+          this._pushRuntimeNote('model_read_failed');
+          if (loadAttempt === 0 && [...cachedReaders].some((reader) => reader.failure)) {
+            this._pushRuntimeNote('model_cache_entry_invalid');
+            throw new ExternalReadRetry();
+          }
+          const prefix = 'Failed to load GGUF model';
+          const errorMessage = rc === 0 ? prefix : this._coreErrorMessage(prefix, rc);
+          const reason = readFailure.error instanceof Error ? readFailure.error.message : String(readFailure.error);
+          throw new ModelStagingError('MODEL_READ_FAILED', `${errorMessage} (model read failed: ${reason})`);
+        }
+        if (rc === 0 && verifyCallerSource) {
+          try {
+            await verifyCallerSource();
+          } catch (error) {
+            await core.ccall('llamadart_webgpu_free_model', 'number', [], [], { async: true });
+            this._pushRuntimeNote('model_source_changed_during_load');
+            throw error;
+          }
+        }
+      };
+      const resolvedGpuLayers = this._nGpuLayers;
+      const initialGpuLayers = this._effectiveGpuLayers;
       for (let loadAttempt = 0; ; loadAttempt += 1) {
+      let initialModelLoaded = false;
       try {
         for (let shardIndex = 0; shardIndex < modelUrls.length; shardIndex += 1) {
           const shardUrl = modelUrls[shardIndex];
@@ -3500,38 +3603,11 @@ export class LlamaWebGpuBridgeRuntime {
         let rc = 0;
         let nativeLoadStarted = false;
         let nativeAbortCleanupDone = false;
-        this._externalModelLoad = externalReaders.length > 0;
         try {
           throwIfAborted(operationSignal, abortMessage);
           assertMountOwned?.();
           nativeLoadStarted = true;
-          rc = Number(
-            await core.ccall(
-              'llamadart_webgpu_load_model',
-              'number',
-              [
-                'string',
-                'number',
-                'number',
-                'number',
-                'number',
-                'number',
-                'number',
-                ...this._nativeLoadOptionTypes(),
-              ],
-              [
-                this._modelPath,
-                this._nCtx,
-                this._threads,
-                this._threadsBatch,
-                this._nBatch,
-                this._nUbatch,
-                this._effectiveGpuLayers,
-                ...this._nativeLoadOptionValues(),
-              ],
-              { async: true },
-            ),
-          );
+          rc = await loadStagedModel(this._effectiveGpuLayers);
           if (operationSignal?.aborted) {
             try {
               await core.ccall('llamadart_webgpu_shutdown', null, [], [], { async: true });
@@ -3560,38 +3636,11 @@ export class LlamaWebGpuBridgeRuntime {
             this._runtimeNotes.push('model_load_ccall_failed');
           }
           throw error;
-        } finally {
-          this._externalModelLoad = false;
         }
 
-        const readFailure = externalReadFailure(externalReaders);
-        if (rc === 0 && readFailure) {
-          // A memory-mapped load can finish over bytes a failed read left zeroed.
-          await core.ccall('llamadart_webgpu_free_model', 'number', [], [], { async: true });
-        }
-        if (rc === 0 && !readFailure && verifyCallerSource) {
-          try {
-            await verifyCallerSource();
-          } catch (error) {
-            await core.ccall('llamadart_webgpu_free_model', 'number', [], [], { async: true });
-            this._pushRuntimeNote('model_source_changed_during_load');
-            throw error;
-          }
-        }
-        if (rc !== 0 || readFailure) {
-          const errorMessage = rc === 0
-            ? 'Failed to load GGUF model'
-            : this._coreErrorMessage('Failed to load GGUF model', rc);
-          if (readFailure) {
-            this._pushRuntimeNote('model_read_failed');
-            const cachedFailure = [...cachedReaders].some((reader) => reader.failure);
-            if (cachedFailure && loadAttempt === 0) {
-              this._pushRuntimeNote('model_cache_entry_invalid');
-              throw new ExternalReadRetry();
-            }
-            const reason = readFailure.error instanceof Error ? readFailure.error.message : String(readFailure.error);
-            throw new ModelStagingError('MODEL_READ_FAILED', `${errorMessage} (model read failed: ${reason})`);
-          }
+        await checkStagedModelRead(rc, loadAttempt);
+        if (rc !== 0) {
+          const errorMessage = this._coreErrorMessage('Failed to load GGUF model', rc);
           if (useJsBackedStaging) {
             const combined = `${errorMessage} ${this._lastCoreErrorHint} ${this._lastCoreErrorText}`;
             if (rc === -4 || isWasm32TensorLimitText(combined)) {
@@ -3604,6 +3653,14 @@ export class LlamaWebGpuBridgeRuntime {
         if (modelUrls.length > 1) {
           this._runtimeNotes.push(`model_split_loaded:${modelUrls.length}`);
         }
+        initialModelLoaded = true;
+        assertMountOwned?.();
+        await this._runSafariGpuProbe(core, options, { jsBacked: useJsBackedStaging, remoteFetch: false }, async (candidateLayers) => {
+          assertMountOwned?.();
+          const retryRc = await loadStagedModel(candidateLayers);
+          await checkStagedModelRead(retryRc, loadAttempt);
+          return retryRc;
+        });
         break;
       } catch (error) {
         if (error instanceof ExternalReadRetry) {
@@ -3616,6 +3673,8 @@ export class LlamaWebGpuBridgeRuntime {
           shardLoaded.fill(0);
           shardTotals.fill(0);
           totalModelBytes = 0;
+          this._nGpuLayers = resolvedGpuLayers;
+          this._effectiveGpuLayers = initialGpuLayers;
           this._ownedModelPaths = ownedPaths;
           this._ownedModelMount = { mountPath: stagingMountPath!, mountId: stagingMountId };
           this._modelFilesUseJsStaging = true;
@@ -3625,6 +3684,9 @@ export class LlamaWebGpuBridgeRuntime {
           useCachedReaders = false;
           emitAggregateProgress();
           continue;
+        }
+        if (initialModelLoaded && error instanceof ModelStagingError && error.code === 'MODEL_STAGING_MOUNT_FAILED') {
+          throw error;
         }
         this._modelBytes = 0;
         this._modelPath = null;
@@ -3651,187 +3713,6 @@ export class LlamaWebGpuBridgeRuntime {
         }
         throw error;
       }
-      }
-    }
-
-    assertMountOwned?.();
-    const shouldProbeSafariGpu = this._isSafari
-      && effectiveOffloadedGpuLayers(this._effectiveGpuLayers) > 0
-      && options.safariGpuProbe !== false;
-
-    if (shouldProbeSafariGpu) {
-      if (loadedViaRemoteFetch) {
-        this._runtimeNotes.push('safari_probe_on_fetch_backend');
-      }
-
-      const defaultProbePrompts = [
-        'user: hi\nassistant:',
-        'user: say hello in one short sentence\nassistant:',
-      ];
-
-      const probePrompts = Array.isArray(options.safariProbePrompts)
-        ? options.safariProbePrompts
-          .map((v) => String(v || '').trim())
-          .filter((v) => v.length > 0)
-        : (typeof options.safariProbePrompt === 'string' && options.safariProbePrompt.trim().length > 0
-            ? [options.safariProbePrompt.trim()]
-            : defaultProbePrompts);
-
-      const probeTokensRaw = Number(options.safariProbeTokens);
-      const probeTokens = Number.isFinite(probeTokensRaw) && probeTokensRaw > 0
-        ? Math.min(Math.trunc(probeTokensRaw), 96)
-        : 48;
-
-      // Pooled embedding models can return empty text or repeated `<pad>` tokens
-      // in a completion, so the completion probe cannot validate them.
-      let probesEmbedding = false;
-      if (this._isAppleSafari) {
-        try {
-          probesEmbedding = (await this.getEmbeddingCapabilities()).text === true;
-        } catch (_) {
-          // A core without the embedding exports keeps the completion probe.
-        }
-      }
-      if (probesEmbedding) {
-        this._runtimeNotes.push('safari_gpu_probe_embedding');
-      }
-
-      const runProbe = async (seedOffset: number): Promise<SafariGpuProbeResult> => {
-        try {
-          if (probesEmbedding) {
-            return await this._probeSafariEmbeddings();
-          }
-          for (const [index, prompt] of probePrompts.entries()) {
-            const probeOutput = await this.createCompletion(prompt, {
-              nPredict: probeTokens,
-              temp: 0,
-              topK: 1,
-              topP: 1,
-              penalty: 1,
-              seed: index + seedOffset,
-              // The probe retries with the current staging mount. Generation recovery would release it.
-              ...(this._isAppleSafari && useJsBackedStaging
-                ? { _llamadartGenerationRecoveryAttempted: true }
-                : {}),
-            });
-            if (looksLikeCorruptedGeneration(probeOutput)) return 'failed';
-          }
-          return 'passed';
-        } catch (_) {
-          return 'failed';
-        }
-      };
-
-      const probeResult = await runProbe(1);
-      if (probeResult === 'failed') {
-        this._runtimeNotes.push('safari_gpu_probe_failed');
-
-        const retryCandidates = [];
-        if (effectiveOffloadedGpuLayers(this._effectiveGpuLayers) > 1) {
-          retryCandidates.push(1);
-        }
-        retryCandidates.push(0);
-
-        let stabilized = false;
-        for (const candidateLayers of retryCandidates) {
-          try {
-            await core.ccall('llamadart_webgpu_shutdown', null, [], [], { async: true });
-          } catch (_) {
-            // ignore shutdown retries
-          }
-
-          let retryRc = 0;
-          if (loadedViaRemoteFetch) {
-            const reloadUrl = remoteFetchReloadUrl || modelUrls[0] || null;
-            if (!reloadUrl) {
-              continue;
-            }
-
-            this._runtimeNotes.push(`safari_probe_remote_fetch_retry:${candidateLayers}`);
-            retryRc = Number(
-              await core.ccall(
-                'llamadart_webgpu_load_model_from_url',
-                'number',
-                [
-                  'string',
-                  'number',
-                  'number',
-                  'number',
-                  'number',
-                  'number',
-                  'number',
-                  'number',
-                  ...this._nativeLoadOptionTypes(),
-                ],
-                [
-                  reloadUrl,
-                  this._nCtx,
-                  this._threads,
-                  this._threadsBatch,
-                  this._nBatch,
-                  this._nUbatch,
-                  candidateLayers,
-                  remoteFetchReloadChunkBytes,
-                  ...this._nativeLoadOptionValues(),
-                ],
-                { async: true },
-              ),
-            );
-          } else {
-            assertMountOwned?.();
-            retryRc = Number(
-              await core.ccall(
-                'llamadart_webgpu_load_model',
-                'number',
-                [
-                  'string',
-                  'number',
-                  'number',
-                  'number',
-                  'number',
-                  'number',
-                  'number',
-                  ...this._nativeLoadOptionTypes(),
-                ],
-                [
-                  this._modelPath,
-                  this._nCtx,
-                  this._threads,
-                  this._threadsBatch,
-                  this._nBatch,
-                  this._nUbatch,
-                  candidateLayers,
-                  ...this._nativeLoadOptionValues(),
-                ],
-                { async: true },
-              ),
-            );
-          }
-
-          if (retryRc !== 0) {
-            continue;
-          }
-
-          this._nGpuLayers = candidateLayers;
-          this._effectiveGpuLayers = candidateLayers;
-          if (candidateLayers === 0) {
-            this._runtimeNotes.push('safari_fallback_cpu');
-            stabilized = true;
-            break;
-          }
-
-          if (await runProbe(11) !== 'failed') {
-            this._runtimeNotes.push(`safari_gpu_layers_capped:${candidateLayers}`);
-            stabilized = true;
-            break;
-          }
-        }
-
-        if (!stabilized) {
-          throw new Error('Safari GPU probe failed and fallback attempts were unsuccessful.');
-        }
-      } else if (probeResult === 'passed') {
-        this._runtimeNotes.push('safari_gpu_probe_passed');
       }
     }
 
@@ -3878,6 +3759,126 @@ export class LlamaWebGpuBridgeRuntime {
     this._emitSuppressedWarmupWarningSummaryIfNeeded();
 
     return 1;
+  }
+
+  async _runSafariGpuProbe(
+    core: LlamaCoreModule,
+    options: RuntimeLoadModelOptions,
+    staging: { jsBacked: boolean; remoteFetch: boolean },
+    reload: (gpuLayers: number) => Promise<number>,
+  ) {
+    const shouldProbeSafariGpu = this._isSafari
+      && effectiveOffloadedGpuLayers(this._effectiveGpuLayers) > 0
+      && options.safariGpuProbe !== false;
+
+    if (!shouldProbeSafariGpu) return;
+    if (staging.remoteFetch) {
+      this._runtimeNotes.push('safari_probe_on_fetch_backend');
+    }
+
+    const defaultProbePrompts = [
+      'user: hi\nassistant:',
+      'user: say hello in one short sentence\nassistant:',
+    ];
+
+    const probePrompts = Array.isArray(options.safariProbePrompts)
+      ? options.safariProbePrompts
+        .map((v) => String(v || '').trim())
+        .filter((v) => v.length > 0)
+      : (typeof options.safariProbePrompt === 'string' && options.safariProbePrompt.trim().length > 0
+          ? [options.safariProbePrompt.trim()]
+          : defaultProbePrompts);
+
+    const probeTokensRaw = Number(options.safariProbeTokens);
+    const probeTokens = Number.isFinite(probeTokensRaw) && probeTokensRaw > 0
+      ? Math.min(Math.trunc(probeTokensRaw), 96)
+      : 48;
+
+    // Pooled embedding models can return empty text or repeated `<pad>` tokens
+    // in a completion, so the completion probe cannot validate them.
+    let probesEmbedding = false;
+    if (this._isAppleSafari) {
+      try {
+        probesEmbedding = (await this.getEmbeddingCapabilities()).text === true;
+      } catch (_) {
+        // A core without the embedding exports keeps the completion probe.
+      }
+    }
+    if (probesEmbedding) {
+      this._runtimeNotes.push('safari_gpu_probe_embedding');
+    }
+
+    const runProbe = async (seedOffset: number): Promise<SafariGpuProbeResult> => {
+      try {
+        if (probesEmbedding) {
+          return await this._probeSafariEmbeddings();
+        }
+        for (const [index, prompt] of probePrompts.entries()) {
+          const probeOutput = await this.createCompletion(prompt, {
+            nPredict: probeTokens,
+            temp: 0,
+            topK: 1,
+            topP: 1,
+            penalty: 1,
+            seed: index + seedOffset,
+            // The probe retries with the current staging mount. Generation recovery would release it.
+            ...(this._isAppleSafari && staging.jsBacked
+              ? { _llamadartGenerationRecoveryAttempted: true }
+              : {}),
+          });
+          if (looksLikeCorruptedGeneration(probeOutput)) return 'failed';
+        }
+        return 'passed';
+      } catch (_) {
+        return 'failed';
+      }
+    };
+
+    const probeResult = await runProbe(1);
+    if (probeResult === 'failed') {
+      this._pushRuntimeNote('safari_gpu_probe_failed');
+
+      const retryCandidates = [];
+      if (effectiveOffloadedGpuLayers(this._effectiveGpuLayers) > 1) {
+        retryCandidates.push(1);
+      }
+      retryCandidates.push(0);
+
+      let stabilized = false;
+      for (const candidateLayers of retryCandidates) {
+        try {
+          await core.ccall('llamadart_webgpu_shutdown', null, [], [], { async: true });
+        } catch (_) {
+          // ignore shutdown retries
+        }
+
+        const retryRc = await reload(candidateLayers);
+
+        if (retryRc !== 0) {
+          continue;
+        }
+
+        this._nGpuLayers = candidateLayers;
+        this._effectiveGpuLayers = candidateLayers;
+        if (candidateLayers === 0) {
+          this._runtimeNotes.push('safari_fallback_cpu');
+          stabilized = true;
+          break;
+        }
+
+        if (await runProbe(11) !== 'failed') {
+          this._runtimeNotes.push(`safari_gpu_layers_capped:${candidateLayers}`);
+          stabilized = true;
+          break;
+        }
+      }
+
+      if (!stabilized) {
+        throw new Error('Safari GPU probe failed and fallback attempts were unsuccessful.');
+      }
+    } else if (probeResult === 'passed') {
+      this._runtimeNotes.push('safari_gpu_probe_passed');
+    }
   }
 
   async loadMultimodalProjector(url: string, options: MultimodalProjectorLoadOptions = {}) {
