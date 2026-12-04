@@ -2967,6 +2967,95 @@ test('a model read through an external reader is never mapped into the heap', as
   assert.ok(!staged.runtime._runtimeNotes.includes('model_mmap_disabled:external_reader'));
 });
 
+const SAFARI_EXTERNAL_LOAD_OPTIONS = {
+  ...EXTERNAL_LOAD_OPTIONS, nGpuLayers: 1, safariGpuProbe: true, useMmap: true,
+};
+
+test('Safari GPU probe fallback keeps mmap disabled for a cached reader', async (t) => {
+  t.after(stubCachedModel(new Uint8Array(64).fill(3)));
+  const { runtime, ccalls, externalBinds } = createStagingHarness({ apiVersion: 5 });
+  runtime._isSafari = true;
+  runtime.createCompletion = async () => { throw new Error('injected Safari GPU probe failure'); };
+
+  await runtime.loadModelFromUrl('https://models.test/model.gguf', SAFARI_EXTERNAL_LOAD_OPTIONS);
+
+  assert.equal(externalBinds.length, 1);
+  const loads = ccalls.filter(([name]) => name === 'llamadart_webgpu_load_model');
+  assert.deepEqual(loads.map((call) => [call[7], call[9]]), [[1, 0], [0, 0]]);
+  assert.ok(runtime._runtimeNotes.includes('safari_fallback_cpu'));
+});
+
+for (const fallbackRc of [0, -2]) {
+  test(`Safari GPU probe fallback restages a damaged cached reader (native rc ${fallbackRc})`, async (t) => {
+    t.after(stubCachedModel(new Uint8Array(64).fill(3)));
+    const nGpuLayers = fallbackRc === 0 ? 1 : 2;
+    const expectedAttempt = nGpuLayers === 1 ? [1, 0] : [2, 1, 0];
+    const failOnLoad = expectedAttempt.length;
+    const loads = [];
+    const harness = createStagingHarness({
+      apiVersion: 5,
+      onLoadModel: ({ args }) => {
+        loads.push(args[6]);
+        if (loads.length !== failOnLoad) return 0;
+        harness.externalBinds[0].reader.failure = { code: 5, error: new Error('Blob is damaged') };
+        return fallbackRc;
+      },
+    });
+    const { runtime, ccalls, externalBinds } = harness;
+    runtime._isSafari = true;
+    runtime.createCompletion = async () => { throw new Error('injected Safari GPU probe failure'); };
+    let requests = 0;
+    const fetchModel = runtime._getCachedModelResponse;
+    runtime._getCachedModelResponse = (...args) => {
+      requests += 1;
+      return fetchModel(...args);
+    };
+
+    await runtime.loadModelFromUrl('https://models.test/model.gguf', {
+      ...SAFARI_EXTERNAL_LOAD_OPTIONS, nGpuLayers, safariMaxGpuLayers: nGpuLayers,
+    });
+
+    assert.deepEqual(loads, [...expectedAttempt, ...expectedAttempt]);
+    assert.equal(requests, 1);
+    assert.equal(externalBinds.length, 1);
+    assert.equal(runtime._modelBytes, 4);
+    const nativeLoads = ccalls.map(([name]) => name).filter((name) => /load_model|free_model/.test(name));
+    const load = 'llamadart_webgpu_load_model';
+    assert.deepEqual(nativeLoads, fallbackRc === 0
+      ? [load, load, 'llamadart_webgpu_free_model', load, load]
+      : [load, load, load, load, load, load]);
+    for (const note of ['model_read_failed', 'model_cache_entry_invalid', 'model_stream_restart:cache', 'safari_fallback_cpu']) {
+      assert.ok(runtime._runtimeNotes.includes(note), note);
+    }
+  });
+}
+
+test('Safari GPU probe fallback rejects a failed read from a caller source', async () => {
+  let loads = 0;
+  const harness = createStagingHarness({
+    apiVersion: 5,
+    userAgent: SAFARI_26,
+    onLoadModel: () => {
+      if (++loads === 2) {
+        harness.externalBinds[0].reader.failure = { code: 5, error: new Error('Blob is damaged') };
+      }
+      return 0;
+    },
+  });
+  const { runtime, ccalls } = harness;
+  runtime.createCompletion = async () => { throw new Error('injected Safari GPU probe failure'); };
+
+  const options = await callerLoadOptions(new Blob([callerGguf()]), SAFARI_EXTERNAL_LOAD_OPTIONS);
+  await assert.rejects(runtime.loadModelFromUrl(CALLER_MODEL_SOURCE_URL, options),
+    { name: 'ModelStagingError', code: 'MODEL_READ_FAILED' });
+
+  assert.equal(loads, 2);
+  assert.equal(runtime._modelBytes, 0);
+  assert.equal(runtime._jsBackedStagingMounted, false);
+  assert.equal(ccalls.filter(([name]) => name === 'llamadart_webgpu_free_model').length, 1);
+  assert.ok(runtime._runtimeNotes.includes('model_read_failed'));
+});
+
 test('a second failed load after the retry is reported instead of retried again', async (t) => {
   t.after(stubCachedModel(new Uint8Array(64).fill(3)));
   let loads = 0;
