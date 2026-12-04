@@ -72,7 +72,7 @@ const METADATA_FIXTURE_GZIP_BASE64 = [
 ].join('');
 
 export function renderHarness(
-  modelFilename, memoryMode = 'wasm32', threading = 'pthreads', checkTokenizerMetadata = false,
+  modelFilename, memoryMode = 'wasm32', threading = 'pthreads', checkTokenizerMetadata = false, bridgeVersion = null,
 ) {
   const methodsJson = pyJson(REQUIRED_METHODS);
   const modelUrlJson = pyJson(modelFilename ? `/${modelFilename}` : null);
@@ -155,6 +155,11 @@ ${isolationCheck}
     const LlamaWebGpuBridge = module.LlamaWebGpuBridge || window.LlamaWebGpuBridge;
     if (typeof LlamaWebGpuBridge !== 'function') {
       throw new Error('LlamaWebGpuBridge export was not registered');
+    }
+    const expectedVersion = ${pyJson(bridgeVersion)};
+    if (expectedVersion !== null) {
+      assert(module.LlamaWebGpuBridge?.version === expectedVersion, 'ESM bridge version does not match the release tag');
+      assert(window.LlamaWebGpuBridge === module.LlamaWebGpuBridge, 'window and ESM bridge constructors differ');
     }
     const methods = ${methodsJson};
     const modelUrl = ${modelUrlJson};
@@ -674,6 +679,12 @@ export function parseArgs(argv) {
         help: 'Directory containing built bridge artifacts.',
       },
       {
+        flag: '--bridge-version',
+        type: 'string',
+        default: () => env.string('BRIDGE_EXPECTED_VERSION', null),
+        help: 'Expected JavaScript release tag, checked before constructing a bridge.',
+      },
+      {
         flag: '--memory-mode',
         type: 'string',
         default: () => 'wasm32',
@@ -788,7 +799,9 @@ export async function main(argv = process.argv.slice(2)) {
       await fsp.writeFile(fixturePath, gunzipSync(Buffer.from(METADATA_FIXTURE_GZIP_BASE64, 'base64')));
       await validateHash(fixturePath, METADATA_FIXTURE_SHA256);
     }
-    const harness = renderHarness(modelFilename, args.memoryMode, args.threading, checkTokenizerMetadata);
+    const harness = renderHarness(
+      modelFilename, args.memoryMode, args.threading, checkTokenizerMetadata, args.bridgeVersion,
+    );
     await fsp.writeFile(path.join(webRoot, 'index.html'), harness, 'utf8');
     if (artifactsDir !== null) {
       await fsp.mkdir(artifactsDir, { recursive: true });

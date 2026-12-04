@@ -3,11 +3,37 @@ import { build } from 'esbuild';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
 import ts from 'typescript';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const sourceDir = resolve(root, 'js/src');
-const outputDir = resolve(root, 'js');
+const { values } = parseArgs({
+  options: {
+    'out-dir': { type: 'string' },
+    'release-tag': { type: 'string' },
+  },
+});
+const outputDir = resolve(values['out-dir'] ?? resolve(root, 'js'));
+const releaseTag = values['release-tag'];
+
+function buildVersion(tag) {
+  if (tag === undefined) return undefined;
+  const match = /^(?:v([0-9]{1,16})\.([0-9]{1,16})\.([0-9]{1,16})|b([0-9]{1,16}))$/.exec(tag);
+  if (match?.[0] === tag && match.slice(1).every((part) => {
+    if (part === undefined) return true;
+    const value = Number(part);
+    return Number.isSafeInteger(value) && String(value) === part;
+  })) {
+    return tag;
+  }
+  throw new Error('Expected an unsuffixed canonical bridge release tag with safe integer components.');
+}
+
+const version = buildVersion(releaseTag);
+if (version !== undefined && outputDir === resolve(root, 'js')) {
+  throw new Error('A versioned bridge build needs an --out-dir outside the checked-in wrappers.');
+}
 
 const declarationSource = resolve(sourceDir, 'llama_webgpu_bridge.d.ts');
 const declarationOutput = resolve(outputDir, 'llama_webgpu_bridge.d.ts');
@@ -45,6 +71,7 @@ await Promise.all(['llama_webgpu_bridge.js', 'llama_webgpu_bridge_worker.js'].ma
     outfile,
     write: false,
     bundle: true,
+    define: { __BRIDGE_RELEASE_TAG__: JSON.stringify(version) ?? 'undefined' },
     format: 'esm',
     platform: 'browser',
     target: ['es2022'],

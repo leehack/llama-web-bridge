@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Expose the loaded JavaScript release tag as `LlamaWebGpuBridge.version`. Builds from a checkout without release metadata return `undefined`.
 - Add `ignoreEos` to completion options and capabilities. It suppresses all end-of-generation tokens in target sampling and rejects a nonempty grammar.
 - Keep log-level updates working while a retired bridge worker is being replaced.
 - Require an absolute `assetBaseUrl` in blob workers so webpack does not resolve relative asset paths against build-machine files.

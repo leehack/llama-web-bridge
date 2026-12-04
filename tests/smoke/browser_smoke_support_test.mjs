@@ -230,6 +230,7 @@ assert.deepEqual(webGpuLaunchArgs('linux'), [
     process.env.LLAMA_WEBGPU_GRAMMAR_ARTIFACTS_DIR = '/a/grammar';
     process.env.LLAMA_WEBGPU_NEXT_TOKEN_SCORES_ARTIFACTS_DIR = '/a/nts';
     process.env.LLAMA_WEBGPU_GRAMMAR_TIMEOUT_MS = '7';
+    delete process.env.BRIDGE_EXPECTED_VERSION;
     delete process.env.LLAMA_WEBGPU_SMOKE_MODEL_PATH;
     delete process.env.LLAMA_WEBGPU_SMOKE_TIMEOUT_MS;
     delete process.env.LLAMA_WEBGPU_NEXT_TOKEN_SCORES_TIMEOUT_MS;
@@ -238,15 +239,19 @@ assert.deepEqual(webGpuLaunchArgs('linux'), [
       modelCacheDir: '~/.cache/llama-web-bridge/state-smoke-models',
     };
     assert.deepEqual(stateSmoke.parseArgs([]), {
-      ...shared, memoryMode: 'wasm32', threading: 'pthreads', timeoutMs: 120000, artifactsDir: '/a/state',
+      ...shared, bridgeVersion: null, memoryMode: 'wasm32', threading: 'pthreads', timeoutMs: 120000, artifactsDir: '/a/state',
     });
     assert.deepEqual(stateSmoke.parseArgs(['--threading', 'single', '--memory-mode', 'wasm64']), {
-      ...shared, memoryMode: 'wasm64', threading: 'single', timeoutMs: 120000, artifactsDir: '/a/state',
+      ...shared, bridgeVersion: null, memoryMode: 'wasm64', threading: 'single', timeoutMs: 120000, artifactsDir: '/a/state',
     });
     assert.throws(
       () => stateSmoke.parseArgs(['--threading', 'bogus']),
       (error) => error instanceof UsageError && /argument --threading: invalid choice: 'bogus'/.test(error.message),
     );
+    process.env.BRIDGE_EXPECTED_VERSION = 'v3.18.42';
+    assert.equal(stateSmoke.parseArgs([]).bridgeVersion, 'v3.18.42');
+    assert.equal(stateSmoke.parseArgs(['--bridge-version', 'v3.18.43']).bridgeVersion, 'v3.18.43');
+    delete process.env.BRIDGE_EXPECTED_VERSION;
     const grammarArgs = grammarSmoke.parseArgs([]);
     assert.deepEqual(grammarArgs, {
       ...shared, timeoutMs: 7, memoryMode: 'all', runtimeMode: 'all', nCtx: 1024, artifactsDir: '/a/grammar',
