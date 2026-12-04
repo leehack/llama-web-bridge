@@ -44,9 +44,37 @@ allow `'self'`, `blob:`, and the asset origin in `worker-src`. See
 [deployment requirements](docs/api.md#browser-and-asset-requirements) for
 cross-origin assets and the other CSP directives.
 
-For instruction-tuned models, format the prompt with the loaded model's chat
-template before calling `createCompletion()`. The JS/TS API accepts formatted
-prompt text and leaves chat templating to the caller.
+### Chat templates
+
+For instruction-tuned models, pass pre-formatted prompt text to
+`createCompletion()`. `applyChatTemplate()` only joins plain `role: content`
+lines and ignores `customTemplate`.
+
+Read the loaded model's template and token strings with `getModelMetadata()`.
+Install a renderer that supports the model's template, such as
+[`@huggingface/jinja`](https://github.com/huggingface/huggingface.js/tree/main/packages/jinja).
+
+```js
+import { Template } from '@huggingface/jinja';
+
+// After loading the model into bridge.
+const metadata = bridge.getModelMetadata();
+const source = metadata?.['tokenizer.chat_template'];
+if (typeof source !== 'string' || !source.trim()) {
+  throw new Error('Supply a chat template for this model.');
+}
+
+const prompt = new Template(source).render({
+  messages: [{ role: 'user', content: 'Why is the sky blue?' }],
+  bos_token: metadata?.['tokenizer.ggml.bos_token'] ?? '',
+  eos_token: metadata?.['tokenizer.ggml.eos_token'] ?? '',
+  add_generation_prompt: true,
+});
+const reply = await bridge.createCompletion(prompt);
+```
+
+See [chat template metadata and rendering](docs/api.md#rendering-a-models-chat-template)
+for model-specific inputs and automatic BOS handling.
 
 ### Bundler configuration
 
