@@ -10,7 +10,7 @@ import {
   stageFile, webGpuLaunchArgs, withServer, withTempDir,
 } from './support.mjs';
 
-const CASES = ['dispose', 'abort'];
+const CASES = ['dispose', 'abort', 'init-timeout', 'dispose-during-init'];
 const DECISION_CASE = 'decision-abort';
 const MODEL = 'release-smoke.gguf';
 const DECISION_MODEL = 'decision-encoder.gguf';
@@ -45,6 +45,9 @@ globalThis.__trackedCores ??= [];
 export default async (options) => {
   const core = await createCore(options);
   globalThis.__trackedCores.push(new WeakRef(core));
+  const waitForRelease = globalThis.__holdTrackedCore;
+  globalThis.__holdTrackedCore = undefined;
+  await waitForRelease?.();
   return core;
 };
 `;
@@ -86,6 +89,88 @@ async function runBrowserCase(settings) {
     const options = { nCtx: 128, nThreads, nThreadsBatch: nThreads, nGpuLayers: 0, useCache: false };
     const load = (url = modelUrl) => bridge.loadModelFromUrl(url, options);
     const complete = () => bridge.createCompletion('hello', { nPredict: 8, temp: 0, seed: 1 });
+
+    if (scenario === 'init-timeout' || scenario === 'dispose-during-init') {
+      window.__smokeStage = scenario + ':initialize';
+      const workers = { created: 0, terminated: 0 };
+      globalThis.Worker = class extends Worker {
+        #terminated = false;
+        constructor(url, options) {
+          super(url, options);
+          workers.created += 1;
+        }
+        terminate() {
+          super.terminate();
+          if (!this.#terminated) workers.terminated += 1;
+          this.#terminated = true;
+        }
+      };
+
+      const gate = Promise.withResolvers();
+      const ready = Promise.withResolvers();
+      globalThis.__holdTrackedCore = () => {
+        ready.resolve();
+        return gate.promise;
+      };
+      const timingOut = scenario === 'init-timeout';
+      const initConfig = { ...config, coreInitTimeoutMs: 10_000 };
+      if (timingOut && memory64) {
+        const fallback = single ? '/llama_webgpu_core_st' : '/llama_webgpu_core';
+        initConfig.coreModuleUrl = fallback + '.js';
+        initConfig.wasmUrl = fallback + '.wasm';
+      }
+      bridge = new LlamaWebGpuBridge(initConfig);
+      const runtime = bridge._runtime;
+      // The facade serializes disposal with preflight. Exercise the runtime race directly.
+      const pending = runtime.preflightCore().then((info) => ({ info }), (error) => ({ error }));
+      try {
+        await Promise.race([
+          ready.promise,
+          pending.then(({ error }) => { throw error || new Error('Core initialized before the gate'); }),
+        ]);
+        window.__smokeStage = scenario + ':abandon';
+        const poolSize = workers.created;
+        if (!timingOut) await bridge.dispose();
+        const outcome = timingOut ? await pending : null;
+        result.workersCreated = poolSize;
+        result.workersTerminatedAtAbandonment = workers.terminated;
+        gate.resolve();
+        const { info, error } = outcome ?? await pending;
+        result.adopted = runtime._core !== null;
+        result.initError = error?.message ?? null;
+        result.fallbackReason = info?.fallbackReason ?? null;
+
+        window.__smokeStage = scenario + ':collect';
+        result.firstCoreCollected = await collected(cores()[0]);
+        result.workersTerminatedAfterResolution = workers.terminated;
+        assert(single ? poolSize === 0 : poolSize > 0, 'Unexpected startup worker count');
+        assert(result.workersTerminatedAtAbandonment === poolSize, 'Abandonment did not stop the startup workers');
+        if (timingOut && memory64) {
+          assert(info?.variant === 'wasm32' && info.fallbackReason === 'timeout', 'Expected wasm32 fallback after the memory64 timeout');
+          await bridge.dispose();
+        } else {
+          assert((timingOut ? /Bridge core init timeout/ : /Bridge core initialization was abandoned/).test(result.initError),
+            `Unexpected initialization outcome: ${result.initError}`);
+          assert(!result.adopted, 'The abandoned runtime adopted the candidate');
+          if (timingOut) await bridge.dispose();
+        }
+        assert(result.firstCoreCollected, 'The abandoned core is still reachable after garbage collection');
+      } finally {
+        gate.resolve();
+      }
+
+      window.__smokeStage = scenario + ':replace';
+      bridge = new LlamaWebGpuBridge(config);
+      await load();
+      assert(cores().length === 2, `Expected a replacement core, found ${cores().length}`);
+      result.liveCoreCollected = await collected(cores()[1]);
+      assert(!result.liveCoreCollected, 'The core in use was collected');
+      assert(bridge.getModelMetadata()['llamadart.webgpu.core_variant'] === (memory64 ? 'wasm64' : 'wasm32'),
+        'The selected Wasm core did not match the requested memory mode');
+      assert((await complete()).length > 0, 'The replacement core generated nothing');
+      result.ok = true;
+      return;
+    }
 
     window.__smokeStage = scenario + ':first-core';
     bridge = new LlamaWebGpuBridge(config);
@@ -196,7 +281,8 @@ async function main() {
           stageMarker: 'CORE_RELEASE_SMOKE',
           stagePrefix: key,
         });
-        assert.equal(payload.ok, true, `${key}: ${payload.error || payload.disposeError}`);
+        const { console: _, ...diagnostics } = payload;
+        assert.equal(payload.ok, true, `${key}: ${JSON.stringify(diagnostics)}`);
         collected[key] = payload.firstCoreCollected;
       }
       return collected;

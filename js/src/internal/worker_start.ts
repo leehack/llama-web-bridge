@@ -148,17 +148,17 @@ export function createPthreadWorkerStart(
   let refusalTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
   let classifier: AbortController | undefined;
   let classifiedError: BlobWorkerBlockedError | undefined;
-  const blobWorkers: Worker[] = [];
+  const startupWorkers: Array<{ worker: Worker; watched: boolean }> = [];
   let fail!: (error: BlobWorkerBlockedError) => void;
   const failed = new Promise<never>((_, reject) => { fail = reject; });
   failed.catch(() => {});
 
   const stopWatchingPool = (terminate: boolean) => {
-    for (const worker of blobWorkers) {
-      worker.removeEventListener('error', onWorkerError);
+    for (const { worker, watched } of startupWorkers) {
+      if (watched) worker.removeEventListener('error', onWorkerError);
       if (terminate) worker.terminate();
     }
-    blobWorkers.length = 0;
+    startupWorkers.length = 0;
   };
 
   const recordFailure = (reason: BlobWorkerBlockReason) => {
@@ -199,6 +199,7 @@ export function createPthreadWorkerStart(
   };
 
   const PthreadWorker = function (url: string | URL, options?: WorkerOptions): Worker {
+    checkNotAbandoned();
     let scriptUrl = String(url);
     if (pthreadScriptUrl && scriptUrl !== pthreadScriptUrl) {
       const stockName = /\/llama_webgpu_core(?:_mem64)?\.js$/.exec(scriptUrl)?.[0];
@@ -208,9 +209,10 @@ export function createPthreadWorkerStart(
       }
     }
     if (!isCrossOriginScriptUrl(scriptUrl)) {
-      return new Worker(url, options);
+      const worker = new Worker(url, options);
+      if (!settled) startupWorkers.push({ worker, watched: false });
+      return worker;
     }
-    checkNotAbandoned();
     mode = 'blob';
     if (!settled) stopCspWatch ??= watchBlobWorkerCsp();
     let worker: Worker;
@@ -222,7 +224,7 @@ export function createPthreadWorkerStart(
     }
     if (!settled) {
       worker.addEventListener('error', onWorkerError, { once: true });
-      blobWorkers.push(worker);
+      startupWorkers.push({ worker, watched: true });
     }
     return worker;
   } as unknown as PthreadWorkerStart['Worker'];

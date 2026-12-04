@@ -210,24 +210,26 @@ test('a completed classification wins against a pending factory and init timer',
   await started;
 });
 
-test('disposing a runtime abandons a pending blob pool and prevents late worker creation', async (t) => {
-  const scriptUrl = 'https://cdn.test/disposed-pool/core.js';
-  const state = fakeCore(t, { scriptUrl, ready: 'manual' });
-  const runtime = runtimeFor();
-  const failure = new Error('factory stopped');
-  const start = assert.rejects(runtime._ensureCore(), (error) => error === failure);
-  await setImmediate();
-  assert.equal(state.workers.length, 4);
-  assert.ok(state.workers.every((worker) => !worker.terminated));
-  await runtime.dispose();
+for (const [mode, origin] of [['blob', 'https://cdn.test'], ['direct', 'https://app.test']]) {
+  test(`disposing a runtime abandons a pending ${mode} pool and prevents late worker creation`, async (t) => {
+    const scriptUrl = `${origin}/disposed-pool/core.js`;
+    const state = fakeCore(t, { scriptUrl, ready: 'manual' });
+    const runtime = runtimeFor();
+    const failure = new Error('factory stopped');
+    const start = assert.rejects(runtime._ensureCore(), (error) => error === failure);
+    await setImmediate();
+    assert.equal(state.workers.length, 4);
+    assert.ok(state.workers.every((worker) => !worker.terminated));
+    await runtime.dispose();
 
-  assert.ok(state.workers.every((worker) => worker.terminated));
-  assert.throws(() => new state.Worker(new URL(scriptUrl), { type: 'module', name: 'em-pthread' }),
-    /core initialization was abandoned/);
-  assert.equal(state.workers.length, 4);
-  state.rejectFactory(failure);
-  await start;
-});
+    assert.ok(state.workers.every((worker) => worker.terminated));
+    assert.throws(() => new state.Worker(new URL(scriptUrl), { type: 'module', name: 'em-pthread' }),
+      /core initialization was abandoned/);
+    assert.equal(state.workers.length, 4);
+    state.rejectFactory(failure);
+    await start;
+  });
+}
 
 test('a refused memory64 start falls back to the wasm32 core like any other init error', async (t) => {
   const state = fakeCore(t, { scriptUrl: 'https://cdn.test/mem64/core.js', ready: 'error' });

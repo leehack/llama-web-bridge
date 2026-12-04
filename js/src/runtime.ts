@@ -2542,12 +2542,45 @@ export class LlamaWebGpuBridgeRuntime {
           pthreadStart.settle(false);
         }
       }
+      // A factory that settles after its candidate was abandoned still owns a
+      // running core and pthread pool; the bridge retires the ones it loaded.
+      const ownsCandidate = candidate.variant !== 'custom';
+      let abandoned = false;
+      let resolvedRawCore: LlamaCoreModule | null = null;
+      const retireAbandonedRawCore = (rawCore: LlamaCoreModule | null) => {
+        if (!ownsCandidate || !rawCore) return;
+        try {
+          (rawCore as { llamadartRetire?: () => unknown }).llamadartRetire?.();
+        } catch (_) {
+          // Best-effort cleanup of a core nothing uses.
+        }
+      };
+      const retireIfAbandonedLate = (pending: Promise<unknown>) => {
+        pending.then(
+          (rawCore) => {
+            if (abandoned) {
+              retireAbandonedRawCore(rawCore as LlamaCoreModule);
+            } else {
+              resolvedRawCore = rawCore as LlamaCoreModule;
+            }
+          },
+          () => {},
+        );
+        return pending;
+      };
+      const checkNotAbandoned = () => {
+        if (pthreadStartGeneration !== this._pthreadStartGeneration) {
+          throw new Error('Bridge core initialization was abandoned');
+        }
+        pthreadStart?.checkNotAbandoned();
+      };
       try {
         const moduleFactory = await candidate.loadFactory();
         factoryLoaded = true;
+        checkNotAbandoned();
         const initTimeoutMs = this._resolveCoreInitTimeoutMs();
         candidateCore = guardCore(await Promise.race([
-          moduleFactory({
+          retireIfAbandonedLate(Promise.resolve(moduleFactory({
           ...(pthreadStart ? { [PTHREAD_WORKER_HOOK]: pthreadStart.Worker } : {}),
           locateFile: (path: string, prefix: string) => {
             const isWasm = path.endsWith('.wasm');
@@ -2627,7 +2660,7 @@ export class LlamaWebGpuBridgeRuntime {
             }
             retireCore(candidateCore, text);
           },
-          }),
+          }))),
           new Promise((_, reject) => {
             initTimer = globalThis.setTimeout(() => {
               initTimeoutError = new Error(`Bridge core init timeout (${initTimeoutMs}ms)`);
@@ -2636,7 +2669,7 @@ export class LlamaWebGpuBridgeRuntime {
           }),
           ...(pthreadStart ? [pthreadStart.failed] : []),
         ]) as LlamaCoreModule, (cause, stats) => this._handleCoreRetired(cause, stats));
-        if (pthreadStart?.mode() === 'blob') pthreadStart.checkNotAbandoned();
+        checkNotAbandoned();
         this._core = candidateCore;
         this._ownsCore = candidate.variant !== 'custom';
         this._pthreadStart = pthreadStart?.mode() ?? 'direct';
@@ -2677,10 +2710,26 @@ export class LlamaWebGpuBridgeRuntime {
           continue;
         }
       } finally {
+        const adopted = candidateCore !== null && this._core === candidateCore && !isCoreRetired(candidateCore);
+        if (!adopted) {
+          abandoned = true;
+          if (candidateCore !== null) {
+            if (ownsCandidate) {
+              try {
+                releaseCore(candidateCore);
+              } catch (_) {
+                // Best-effort cleanup of a core nothing uses.
+              }
+            }
+          } else {
+            retireAbandonedRawCore(resolvedRawCore);
+          }
+        }
+        resolvedRawCore = null;
         // The pending timer would keep the core reachable after disposal or retirement.
         if (initTimer !== undefined) globalThis.clearTimeout(initTimer);
         if (pthreadStart) {
-          pthreadStart.settle(candidateCore !== null && this._core === candidateCore && !isCoreRetired(candidateCore));
+          pthreadStart.settle(adopted);
           this._pendingPthreadStarts.delete(pthreadStart);
         }
       }
