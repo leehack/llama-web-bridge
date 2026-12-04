@@ -1121,7 +1121,7 @@ the active runtime. An unloaded model returns all false. Probe again after
 projector load/unload; completion vision/audio support alone does not enable
 media embeddings. Pooled embedding models support text; mixed media requires
 a noncausal decoder with MEAN pooling and the extended batch API. Audio also
-requires a 16 kHz projector. The v1.1.0 source pin exposes the mixed-batch API.
+requires a 16 kHz projector. The v1.1.1 source pin exposes the mixed-batch API.
 Use this probe to check the loaded assets and models. The local BF16 CPU
 results use v0.7.0. [Qualification record](multimodal_embeddings.md)
 
