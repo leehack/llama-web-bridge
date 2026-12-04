@@ -212,6 +212,8 @@ const MODEL_OPERATION_KINDS: ReadonlySet<string> = new Set([
   'state-load-bytes', 'embedding', 'embedding-batch', 'next-token-scoring',
 ]);
 
+declare const __BRIDGE_RELEASE_TAG__: string | undefined;
+
 export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
   declare _config: BridgeConfig;
   declare _runtime: LlamaWebGpuBridgeRuntime | null;
@@ -255,6 +257,10 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
   declare _loraAdapters: Map<number, LoraAdapterEntry>;
   declare _activeLoraScales: Map<number, number>;
   declare _nextLoraHandle: number;
+
+  static get version(): string | undefined {
+    return typeof __BRIDGE_RELEASE_TAG__ === 'string' ? __BRIDGE_RELEASE_TAG__ : undefined;
+  }
 
   static supportsSafariAdaptiveGpu =
     LlamaWebGpuBridgeRuntime.supportsSafariAdaptiveGpu === true;

@@ -606,6 +606,8 @@ export class CoreAssetError extends Error {
 }
 
 export class LlamaWebGpuBridge {
+  /** Release tag of the loaded JavaScript, `vMAJOR.MINOR.PATCH` or `bNNNN`. Development builds without a release tag return undefined. Available before constructing a bridge. */
+  static readonly version: string | undefined;
   static supportsSafariAdaptiveGpu: boolean;
   /** `true` when `createCompletion` accepts `onUsage`. Bridges before v0.1.54 lack it; through v0.1.52 their worker mode rejects a function option with a `DataCloneError`. */
   static supportsCompletionUsage: boolean;

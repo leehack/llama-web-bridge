@@ -58,6 +58,10 @@ if (documentBase) {
 const result = { isolated: crossOriginIsolated };
 let bridge;
 try {
+  if (LlamaWebGpuBridge.version !== ${JSON.stringify(FIXTURE_RELEASE_TAG)}
+      || (typeof window !== 'undefined' && window.LlamaWebGpuBridge !== LlamaWebGpuBridge)) {
+    throw new Error('Loaded JavaScript version does not match the package fixture tag');
+  }
   bridge = new LlamaWebGpuBridge({ logLevel: 0, ...options });
   await bridge.loadModelFromUrl(modelUrl, { nCtx: 128, nThreads: 4, nGpuLayers: 0, useCache: false });
   await bridge.createCompletion('The capital of France is', {
@@ -126,9 +130,14 @@ export function verifyScenario(scenario, result, requests, errors) {
 async function preparePackage(temp, distDir) {
   const fixtureDist = path.join(temp, 'fixture');
   await fsp.mkdir(fixtureDist);
+  await run('npm', ['run', 'build:js', '--', '--release-tag', FIXTURE_RELEASE_TAG, '--out-dir', fixtureDist], {
+    cwd: ROOT,
+  });
   const records = await Promise.all(ARTIFACTS.map(async (name) => {
     const target = path.join(fixtureDist, name);
-    await fsp.copyFile(path.join(distDir, name), target);
+    if (name.startsWith('llama_webgpu_core')) {
+      await fsp.copyFile(path.join(distDir, name), target);
+    }
     return [name, { sha256: await sha256File(target), size_bytes: (await fsp.stat(target)).size }];
   }));
   const manifest = {

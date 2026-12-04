@@ -638,6 +638,9 @@ jobs:
             fi
           done
 
+      - name: Install release smoke dependencies
+        run: npm ci --ignore-scripts
+
       - name: Assemble the candidate distribution
         env:
           OUT_DIR: ${{ runner.temp }}/webgpu_bridge_dist
@@ -648,18 +651,13 @@ jobs:
           for suffix in "" _mem64 _st _mem64_st; do
             expected+=("llama_webgpu_core${suffix}.js" "llama_webgpu_core${suffix}.wasm")
           done
-          for wrapper in "${wrappers[@]}"; do
-            cp "js/${wrapper}" "${OUT_DIR}/"
-          done
+          npm run build:js -- --release-tag "${RELEASE_TAG}" --out-dir "${OUT_DIR}"
           diff -u <(printf '%s\n' "${expected[@]}" | sort) \
             <(find "${OUT_DIR}" -mindepth 1 -maxdepth 1 -printf '%y %f\n' | sed -n 's/^f //p' | sort)
           if find "${OUT_DIR}" -mindepth 1 -maxdepth 1 ! -type f -print -quit | grep -q .; then
             echo "error: candidate distribution includes a non-file entry"
             exit 1
           fi
-
-      - name: Install release smoke dependencies
-        run: npm ci --ignore-scripts
 
       - name: Cache release smoke models
         uses: actions/cache@v4
@@ -677,6 +675,7 @@ jobs:
         id: state_gate
         env:
           BRIDGE_DIST_DIR: ${{ runner.temp }}/webgpu_bridge_dist
+          BRIDGE_EXPECTED_VERSION: ${{ env.RELEASE_TAG }}
         run: node scripts/smoke/state_persistence.mjs
 
       - name: Run memory64 extraction and state regression smoke

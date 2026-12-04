@@ -95,6 +95,16 @@ try {
 }
 ```
 
+## Loaded JavaScript version
+
+Read `LlamaWebGpuBridge.version` from the ESM export or from the constructor on
+`window` before creating an instance. The value is the asset release tag, such
+as `v0.1.97`. It uses `vMAJOR.MINOR.PATCH` for stable releases or `bNNNN` for
+published development releases. Each numeric component is a decimal safe
+integer without leading zeros. An ordinary build from a checkout returns
+`undefined`. This identifies the JavaScript wrapper. Core and worker
+compatibility are checked separately.
+
 ## Runtime model
 
 `LlamaWebGpuBridge` is a facade over two execution modes:

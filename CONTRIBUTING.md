@@ -627,6 +627,11 @@ PR that moves the changelog entries under `## Unreleased` to
 `## Unreleased` at the top. Set the candidate's `bridge_source_sha` to a
 commit on `main` that includes the changelog update.
 
+The candidate builds its JavaScript wrappers with the selected release tag and
+checks `LlamaWebGpuBridge.version` in Chromium before loading a core. Asset and
+npm publication carry those same candidate bytes. Normal development builds
+leave the version undefined.
+
 Gather the inputs. Use the newest stable `llamadart-native` release: the
 candidate and publish workflows reject a development (`bNNNN`) native tag, but
 nothing checks that native releases are published in order. Substitute the

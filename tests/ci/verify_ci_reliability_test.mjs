@@ -1032,6 +1032,17 @@ for (const [workflow, jobs, attempt] of [
   }
 }
 
+test('candidate contract requires stamped wrappers and checks their tag in Chromium', () => {
+  checkReleaseWorkflowMutation(CANDIDATE_PATH, (jobs) => {
+    const assemble = jobs['gate-and-package'].steps.find((step) => step.name === 'Assemble the candidate distribution');
+    assemble.run = assemble.run.replace(' --release-tag "${RELEASE_TAG}"', '');
+  }, 'build the candidate JavaScript with the release tag');
+  checkReleaseWorkflowMutation(CANDIDATE_PATH, (jobs) => {
+    const state = jobs['gate-and-package'].steps.find((step) => step.id === 'state_gate');
+    delete state.env.BRIDGE_EXPECTED_VERSION;
+  }, 'build the candidate JavaScript with the release tag and verify it in Chromium');
+});
+
 test('candidate contract rejects an optional release gate', () => {
   for (const id of ['state_gate', 'state_mem64_gate', 'state_st_gate', 'state_mem64_st_gate', 'multimodal_gate']) {
     for (const gate of [{ if: false }, { 'continue-on-error': true }]) {

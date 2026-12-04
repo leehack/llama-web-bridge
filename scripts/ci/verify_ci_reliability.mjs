@@ -1790,6 +1790,18 @@ function checkCandidateAndQualification({ candidate, qualification, publish }, e
       && sameList(sorted(candidate.needs('gate-and-package')), sorted(candidateJobs.slice(0, 3))),
     `${candidate.path} gate-and-package must depend on validate-inputs, validate-js and build-core`,
   );
+  const assemble = candidate.step('gate-and-package', 'Assemble the candidate distribution');
+  const install = candidate.step('gate-and-package', 'Install release smoke dependencies');
+  const stateGate = packagingSteps.find((step) => step.id === 'state_gate');
+  check.require(
+    isRequiredStep(assemble) && isRequiredStep(install) && install.index < assemble.index
+      && install.run.trim() === 'npm ci --ignore-scripts'
+      && assemble.env.OUT_DIR === '${{ runner.temp }}/webgpu_bridge_dist'
+      && shellCommands(assemble.run).includes('npm run build:js -- --release-tag "${RELEASE_TAG}" --out-dir "${OUT_DIR}"')
+      && stateGate?.env.BRIDGE_EXPECTED_VERSION === '${{ env.RELEASE_TAG }}'
+      && assemble.index < stateGate.index,
+    `${candidate.path} must build the candidate JavaScript with the release tag and verify it in Chromium`,
+  );
   const stateSmoke = 'node scripts/smoke/state_persistence.mjs';
   const gates = {
     state_gate: stateSmoke,
