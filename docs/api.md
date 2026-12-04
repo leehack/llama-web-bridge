@@ -117,7 +117,8 @@ Most methods require a model loaded by `loadModelFromUrl()` and reject with
 
 If llama.cpp rejects a model, cannot read its GGUF, or reports an allocation
 failure during load, `loadModelFromUrl()` rejects and the core stays usable for
-another load. A successful replacement load is required before inference.
+another load. If the failed load released the previous model, load a model
+again before running inference.
 
 The bridge retires a core after its native abort callback or a
 `WebAssembly.RuntimeError`. It stops calling that core, ends its pthread
@@ -127,11 +128,16 @@ runtime when available, and releases its JS-backed staging data.
   unloaded. Calls that need a model reject with `ModelUnloadedError` (code
   `MODEL_UNLOADED_AFTER_CORE_ABORT`) until `loadModelFromUrl()` succeeds again.
   LoRA handles from the retired core are stale.
-- In worker mode, the bridge replaces the worker and restores the remembered
-  model on the next call that needs it. If a new load aborts, the previous
-  model remains the one to restore. LoRA handles with a retained source remain
-  valid. Media completion and speech synthesis on a GPU-loaded model can retry
-  once on the replacement worker with a CPU-only restore.
+- In worker mode, the bridge attempts to replace the worker. A call that needs
+  a model can restore a source the bridge still remembers. An abort during a
+  model switch can leave the previous source remembered, but a failed
+  replacement or a load retry that already discarded it can leave no model to
+  restore. LoRA handles can be restored from retained sources for the
+  remembered model. A regular media completion or speech synthesis can retry
+  once with a CPU-only restore if a replacement worker and a remembered model
+  are available and the model is classified as non-CPU. Speech also requires
+  that no PCM chunk has been delivered. See [draft restoration](#loaddraftmodelurl-options)
+  for an abort during an empty-response retry.
 
 Decision heads stay tied to their original core and report `head-lost` after
 retirement. State file paths also belong to that core. Applications can keep
@@ -166,7 +172,7 @@ These methods are deliberately **not** queued:
 
 | Method | Observable guarantee |
 | --- | --- |
-| `cancel()` | Out-of-band control signal that reaches the running operation immediately, scoped to the worker generation and runtime that operation captured. |
+| `cancel()` | Out-of-band control signal that reaches the running operation immediately, scoped to the active operation, including any worker generation or runtime it acquires during recovery. |
 | `setLogLevel(level)` | Synchronous, best-effort control signal. Finite numeric values are truncated and clamped to `0..4`. Delivery failures are absorbed without switching execution modes. After disposal, it throws `Bridge has been disposed.` |
 | `prefetchModelToCache()`, `evictModelFromCache()`, `isModelCached()` | Cache and network operations that do not enter the model runtime. |
 | `getModelMetadata()`, `getContextSize()`, `isGpuActive()`, `getBackendName()`, `supportsVision()`, `supportsAudio()` | Synchronous accessors served from the current bridge snapshot. |
@@ -180,12 +186,12 @@ with an `AbortError` `DOMException`. The bridge skips the call's slot when its
 turn arrives, leaving the active operation unaffected.
 
 Once an operation has started, cancellation is scoped to that operation.
-Aborting its `signal`, or calling `cancel()` while it owns the runtime, reaches
-the worker generation and runtime the operation captured when it started, so a
-cancel issued after an internal worker restart or main-thread fallback still
-targets the owner of the request being cancelled rather than the replacement. A
-queued successor is unaffected and dispatches normally once the cancelled
-operation reaches a terminal state.
+Aborting its `signal`, or calling `cancel()` while it owns the runtime,
+targets the worker generations and direct runtimes associated with that
+operation, including a replacement it has acquired during recovery. If it
+dispatches another worker call after cancellation, the bridge sends that call
+a cancellation request too. A queued successor dispatches normally once the
+cancelled operation settles.
 
 Cancellation remains cooperative, not preemptive. A direct model transfer is
 checked before each stream read/write and immediately before native model-load
@@ -237,7 +243,7 @@ it.
 | `workerMmprojLoadTimeoutMs` | `number` | Worker `loadMultimodalProjector()` request timeout. Defaults to 8 minutes. |
 | `workerCompletionTimeoutMs` | `number` | Worker `createCompletion()` request timeout. Defaults to 6 minutes. |
 | `workerTextToSpeechTimeoutMs` | `number` | Timeout for a worker text-to-speech request. Defaults to 20 minutes and is refreshed by progress events. |
-| `workerGenerationStallTimeoutMs` | `number` | Worker generation timeout without token events. Explicit positive values are clamped to 5 seconds–5 minutes. Without an override, the timeout is 90 seconds for text, 180 seconds for GPU media, and disabled for CPU media. |
+| `workerGenerationStallTimeoutMs` | `number` | Worker generation timeout without token events. Explicit positive values are clamped to 5 seconds–5 minutes. Without an override, the timeout is 90 seconds for text and 180 seconds for media. The media timer is disabled when the remembered `nGpuLayers` request is zero, or when the request is absent and metadata reports zero GPU layers. |
 | `coreInitTimeoutMs` | `number` | Timeout while initializing the Emscripten core module. |
 | `cacheName` | `string` | Cache Storage name used by model prefetch/load helpers. Defaults to `llamadart-webgpu-model-cache-v1`. |
 | `threads` | `number` | Requested llama.cpp thread count. The bridge caps this to the compiled pthread pool, and to one thread for a single-thread core on a page that is not isolated. |
@@ -267,13 +273,13 @@ default), and core initialization uses 10 seconds–10 minutes (90-second defaul
 `embedBatch` restarts its budget after each finished input, so the budget bounds
 one input rather than the batch.
 
-When a worker request times out, crashes or aborts the core, most operations
-move to the main-thread runtime and run the request again there; CPU-mode media
-completions reject instead. A fallback logs a `falling back to main thread`
-warning at the `warn` log level and sets `llamadart.webgpu.execution` to
-`main-thread` and `llamadart.webgpu.worker_fallback_reason` in
-`getModelMetadata()`. A result returned after a fallback did not run in the
-worker.
+Some operations, including text completion and embeddings, replay on the main
+thread when they classify a worker failure as unusable. A native core
+retirement follows the [core abort path](#native-core-aborts). CPU-mode media
+completion, synthesis, and decision calls have their own recovery rules.
+A switch to the main thread logs a `falling back to main thread` warning and
+sets `llamadart.webgpu.execution` to `main-thread` and
+`llamadart.webgpu.worker_fallback_reason` in `getModelMetadata()`.
 Firefox falls back to the page thread when a CDN bridge worker fails to start.
 With cross-origin isolation, a supported CDN pthread core can still run there.
 
@@ -493,9 +499,11 @@ Calling it again replaces the loaded model in the same runtime, in both direct
 and worker modes. The bridge first frees the current model, its multimodal
 projector and any remaining filesystem copies, then downloads the new model, so both
 never occupy the WASM heap at once. If the download or native load then
-fails, no model stays loaded; call `loadModelFromUrl()` again. The core refuses
-the release while a generation or speech synthesis is active, and the current
-model stays loaded. Load a projector, LoRA adapters and a draft model again
+fails after release, that runtime has no loaded model. In worker mode, see
+[native core aborts](#native-core-aborts) for when the previous source can
+still be restored. If no source remains, call `loadModelFromUrl()` again.
+The core refuses the release while a generation or speech synthesis is
+active, and the current model stays loaded. Load a projector, LoRA adapters and a draft model again
 after switching models.
 
 ### `loadModelFromSource(source, options?)`
@@ -669,9 +677,9 @@ Common `options` keys:
 | `grammarTriggers` | Array of `{ type: 'word' \| 'pattern' \| 'pattern-full', value }` or `{ type: 'token', token }` that fire a lazy grammar. Always validated; applied only when `grammarLazy` is `true`. |
 | `seed` | Integer seed; random when omitted. |
 | `thinkingBudget` | `{ maxTokens, startTag, endTag, forcedMessage?, pauseGrammar? }`: llama.cpp's reasoning budget. After `maxTokens` tokens inside a block opened by `startTag`, plus any that finish a UTF-8 character, the sampler forces `forcedMessage` (default empty) and `endTag`. A block the prompt leaves open counts from the start of generation, so `maxTokens: 0` forces the end at once. Each new `startTag` gets a fresh budget. A grammar constrains `startTag` like any other text, then pauses until a natural end or the forced close completes, unless `pauseGrammar` is `false`: that keeps the grammar applied inside the block, for one that takes the block and `endTag` itself (such as one written for a prompt that ends inside the block; paused, it resumes at its start and takes the reply as reasoning) and so accepts `forcedMessage` and `endTag` wherever the budget can run out; a kept grammar that rejects the forced end tag fails the generation with `Grammar rejected every candidate token`. Omitted, `null` or `true` pauses it; `false` needs the `thinkingBudgetPauseGrammar` capability. `maxTokens` is an integer from `0` to `2147483647`; the tags must be non-empty. Each tag is tokenized on its own, as native llamadart does: with a vocabulary that adds a leading space to text, such as Llama 2's SentencePiece, a tag in the prompt matches only after a space, and the forced end tag starts with one. Text-only prompts: with `parts` it rejects. |
-| `onUsage(usage)` | Called at most once, with the `CompletionUsage` of the last attempt whose generation returned, before the promise resolves or rejects with an `AbortError`. Not called when no generation returned: other rejections, a skipped multimodal warmup, or a worker failure after a cancel. |
+| `onUsage(usage)` | Called at most once, before the promise resolves or rejects with `AbortError`, if an attempt reported `CompletionUsage`. See [Completion usage](#completion-usage). |
 | `onToken(piece, currentText)` | Token callback. By default `piece` is a `Uint8Array` containing complete UTF-8 characters; see [Streamed text](#streamed-text). `currentText` is the text streamed so far. Direct runtime mode provides it by default; worker mode provides `''` unless `emitCurrentTextOnToken: true` is set. |
-| `signal` | `AbortSignal`; aborting cancels this operation and rejects with `AbortError`. |
+| `signal` | `AbortSignal` for this operation. An abort before dispatch or during worker generation rejects with `AbortError`. An abort during active direct generation can resolve with partial text. |
 | `warmup` | Marks a warmup generation. Some multimodal worker setup failures return an empty string instead of failing warmup. |
 | `emitCurrentTextOnToken` | Direct runtime defaults to current text and uses `null` when set to `false`; worker mode sends current text only when this is `true` and otherwise sends `''`. |
 | `tokenEventEncoding` | `'bytes'` (default) sends `Uint8Array` pieces; `'text'` sends string pieces. Worker events may already provide text pieces. |
@@ -699,6 +707,9 @@ tool grammar must accept when the reasoning block closes. Supply an index in
 `naturalEndTags`. Omit the index or set it to `-1` to disable replay.
 
 Call `cancel()` or abort the supplied signal to request a best-effort stop.
+A bare `cancel()` can resolve with partial or empty text if generation
+returns normally. If a worker call fails after cancellation, it can reject
+with `AbortError`.
 
 #### Streamed text
 
@@ -765,7 +776,7 @@ prompt, and a `thinkingBudget` block pauses a lazy grammar (unless `pauseGrammar
 block fires no trigger. The bridge streams every special token's text, so
 llama.cpp's `preserved_tokens` has no equivalent here.
 
-`CompletionUsage` fields:
+#### Completion usage
 
 | Field | Description |
 | --- | --- |
@@ -774,16 +785,19 @@ llama.cpp's `preserved_tokens` has no equivalent here.
 | `completionTokens` | Generated tokens in the returned text. The end-of-generation token is not counted. |
 | `timeToFirstTokenMs` | Milliseconds from the runtime starting the completion to its first streamed text, or `null` when it streamed none. |
 | `durationMs` | Milliseconds from the runtime starting the completion to its end. |
-| `finishReason` | `stop` at an end-of-generation token, `length` at `nPredict` or the context limit, `cancelled` after `cancel()` or an abort during generation. In worker mode an abort that reaches the worker only after generation ended still rejects with an `AbortError`, but the usage keeps that generation's `stop` or `length`. |
+| `finishReason` | `stop` at an end-of-generation token, `length` at `nPredict` or the context limit, `cancelled` when generation observes cancellation before it finishes. In worker mode an abort that reaches the worker only after generation ended still rejects with an `AbortError`, but the usage keeps that generation's `stop` or `length`. |
 | `speculative` | Present only for a `speculativeDecoding` completion: `{ draftTokens, acceptedDraftTokens, draftAttempts, verifyTokens, replayTokens }`, the drafted and accepted tokens, draft steps (including those that drafted nothing), target tokens decoded to verify drafts, and target tokens decoded again after restoring a recurrent-state checkpoint. |
 
 Both times are measured by the runtime that generates, inside the worker in
 worker mode. They include staging media and evaluating the prompt, and exclude
 time queued behind another operation. After an internal retry or main-thread
-fallback, the usage is that of the last attempt whose generation returned. In
-worker mode an abort during generation rejects the promise, while the direct
-runtime resolves it with the partial text; in both, `onUsage` reports the
-cancelled generation once it returns.
+fallback, the bridge uses the latest usage it received. If no attempt reports
+usage, the callback is skipped, including a warmup skipped before generation
+or a worker failure before the usage event. Rejections other than `AbortError`
+also skip the callback. An aborted signal rejects worker generation even if
+the worker returns text. In active direct generation, it can resolve with
+partial text. When either runtime reports usage for a generation that stopped
+on cancellation, the callback receives `finishReason: 'cancelled'`.
 
 ### `getCompletionCapabilities()`
 
@@ -874,11 +888,22 @@ a diagnostic naming the unsupported variant. An EAGLE3 or DFlash draft built
 for a different hidden size than the loaded model's rejects, naming both sizes.
 Loading a new target model unloads the draft. When the bridge restores the
 remembered target on a replacement worker or during main-thread fallback, it
-tries to reload the remembered draft. A draft reload failure makes the bridge
-warn and forget the draft unless it is treated as cancellation. Cancellation
-preserves the draft while the target remains remembered. The runtime also tries
-to reload its draft during wasm64 generation CPU recovery and records
-`generation_recovery_draft_reload_failed` if that reload fails.
+tries to reload the remembered draft. A draft reload failure logs a warning
+and drops the remembered draft. A failure classified as cancellation preserves
+it while the target remains remembered.
+
+If a draft reload retires the core during initial media setup, a regular
+completion can retry on CPU under the [core abort rules](#native-core-aborts).
+CPU mode is determined from the remembered `nGpuLayers` request if set,
+otherwise from the reported GPU layers. During setup for a retry after empty
+media output, the bridge logs the draft abort and continues on a replacement
+with the same model load options and without the failed draft. If that setup
+is cancelled, the operation remains cancelled. An aborted caller signal
+rejects a worker completion with `AbortError`. A bare `cancel()` can still
+return text if the retried worker call completes normally.
+
+The runtime also tries to reload its draft during wasm64 generation CPU
+recovery and records `generation_recovery_draft_reload_failed` if it fails.
 
 The draft is staged in the WASM heap before it loads. When the server reports
 the draft's size and it would not fit in the memory left, the call rejects
@@ -953,9 +978,44 @@ applyChatTemplate(
 ): Promise<string>
 ```
 
-Builds a prompt from chat messages. The current JavaScript bridge uses its
-built-in fallback formatter and ignores `customTemplate`; higher-level SDKs may
-supply their own template logic before calling `createCompletion()`.
+Formats plain text without a loaded model. It converts each message to a
+`role: content` line, with `user` and an empty string as the defaults for a
+missing role or content. It joins lines with `\n` and appends `assistant: `
+(with a trailing space) as the final line when `addAssistant` is true.
+It ignores `customTemplate`. It never reads model metadata or executes Jinja.
+
+#### Rendering a model's chat template
+
+`createCompletion()` accepts pre-formatted prompt text. For an instruction-tuned
+model, load it, get its template and tokenizer strings from
+[`getModelMetadata()`](#getmodelmetadata), and render the prompt before calling
+`createCompletion()`. This example uses
+[`@huggingface/jinja`](https://github.com/huggingface/huggingface.js/tree/main/packages/jinja).
+
+```js
+import { Template } from '@huggingface/jinja';
+
+// After loading the model into bridge.
+const metadata = bridge.getModelMetadata();
+const source = metadata?.['tokenizer.chat_template'];
+if (typeof source !== 'string' || !source.trim()) {
+  throw new Error('Supply a chat template for this model.');
+}
+
+const prompt = new Template(source).render({
+  messages: [{ role: 'user', content: 'Why is the sky blue?' }],
+  bos_token: metadata?.['tokenizer.ggml.bos_token'] ?? '',
+  eos_token: metadata?.['tokenizer.ggml.eos_token'] ?? '',
+  add_generation_prompt: true,
+});
+const reply = await bridge.createCompletion(prompt);
+```
+
+If the GGUF lacks the template, use the model's published template or documented
+prompt format. Choose a renderer that supports that template's syntax and pass
+any model-specific inputs it expects, such as tool definitions. The metadata
+key `tokenizer.ggml.add_bos_token` describes the tokenizer's automatic BOS
+behavior. Account for it when deciding which special tokens your prompt needs.
 
 ## State persistence
 
@@ -1055,9 +1115,10 @@ embeddings remain available through their existing route.
 
 After an unusable worker, embedding operations reload the model on the main
 thread with the same options and GPU policy as existing string embeddings.
-A remembered projector is restored eagerly for string, parts, batch and probe
-fallbacks. Restoration is best effort: failure logs a payload-free warning and
-keeps the model loaded and projector URL remembered. Capabilities report actual
+After the model restore succeeds, the bridge attempts to restore a remembered
+projector before replaying string, parts, batch and probe calls. A projector
+restore failure that is neither cancellation nor disposal logs a payload-free
+warning and keeps the model loaded and projector URL remembered. Capabilities report actual
 loaded support, so image/audio remain false after failure. Each subsequent media
 embedding or capability probe makes one further restoration attempt if the
 projector is still unloaded. A failed media attempt rejects with
@@ -1207,8 +1268,11 @@ for `loadModelFromUrl()`. Once loaded, the downloaded file is freed from the
 core filesystem, so it does not occupy the WASM heap. Multimodal generation uses `createCompletion(prompt,
 { parts })` after this succeeds. The bridge may restart or switch worker/direct
 execution modes to satisfy projector constraints. In worker mode,
-`ModelTransferLengthError` and `ModelStagingError` reject the load without either
-form of recovery.
+`ModelTransferLengthError` bypasses recovery in every staging mode.
+`ModelStagingError` bypasses it when JS-backed staging is enabled or automatic.
+This applies to errors from restoring a remembered projector as well as the
+requested load. If the error also retires the core, the bridge still attempts
+to replace the worker and surfaces the typed error.
 
 | Option | Behavior |
 | --- | --- |
@@ -1273,32 +1337,32 @@ Older bridge assets may omit this capability.
 synthesizeSpeech(options: TextToSpeechOptions): Promise<TextToSpeechResult>
 ```
 
-A failed worker-mode synthesis request gets at most one main-thread retry, and
-only when the model was not already loaded CPU-only and the error text matches
-one of these existing recovery classifiers:
+Worker synthesis gets at most one main-thread retry, before delivering any
+PCM chunk, if the model was not already loaded CPU-only and the error matches
+one of these classifiers:
 
 - WebGPU failure: `dispatch workgroup count`, `max compute workgroups per
   dimension`, `invalid commandbuffer`, or `ggml_webgpu: device error`.
 - Worker timeout: `worker request timeout`, `worker init timeout`, or `worker
   timed out`.
 
-The bridge disposes the worker, reloads the cached model and projector in the
-main-thread runtime, and reruns the request there. WebGPU-classified failures
-reload CPU-only and emit a CPU-fallback warning. The generic `worker timed out`
-form also selects that CPU-only path. The exact `worker request timeout` and
-`worker init timeout` forms preserve the original GPU offload settings and emit
-no CPU-fallback warning. The retry itself is never recovered a second time.
+The bridge disposes the worker and reloads the remembered model and projector
+before retrying. WebGPU failures and timeouts recognized by the CPU fallback
+check reload CPU-only and emit a warning. The plain `worker request timeout`
+and `worker init timeout` messages alone qualify for replay and preserve the
+original GPU offload settings. A request timeout can dispose the worker even
+when no replay runs.
 
-Every other worker failure is rejected as-is. A timeout-classified failure
-disposes the worker even when the model was already CPU-only and no retry runs.
+A retired core follows the [core abort rules](#native-core-aborts). The CPU
+retry uses a replacement worker and requires a retained model source, a
+non-CPU configuration and no delivered PCM. Other failures surface to the
+caller.
 
-If the core aborts during synthesis on a GPU-loaded model, the bridge
-replaces the worker, restores the model CPU-only, and reruns synthesis once
-on that worker. An abort on a CPU-only model surfaces to the caller.
-
-Cancellation is classified before recovery. An aborted `signal`, `cancel()`, an
-`AbortError`, or a worker error containing `cancel` rejects with an `AbortError`
-`DOMException` and runs no main-thread retry.
+Cancellation is classified before recovery. An aborted caller signal rejects
+with `AbortError`. A non-retirement worker error containing `cancel` also
+rejects with `AbortError`. A bare `cancel()` can still resolve if non-streamed
+worker synthesis completes before observing it.
+Streamed synthesis checks for cancellation before returning the result.
 
 Synthesizes speech and returns mono `Float32Array` PCM plus its sample rate,
 sample count, generated-frame count, and truncation flag. The bridge does not
@@ -1318,9 +1382,7 @@ from the returned PCM.
 | `onProgress` | Receives task state, remaining prompt tokens, generated frames, and truncation state. When streamed PCM is available, the event also carries `pcm`, `sampleOffset`, `sampleRate`, and `channels`. |
 
 Direct and worker modes use the same API, and worker mode transfers the output
-PCM buffer to the caller. Apart from the single eligible main-thread retry
-described above, a failed request is surfaced to the caller, who may retry
-explicitly. Streamed synthesis follows the rules below.
+PCM buffer to the caller. Streamed synthesis follows the rules below.
 
 A second synthesis is not rejected. It — and any other shared-runtime operation
 issued while synthesis is running — waits in the FIFO queue and runs in call
@@ -1420,8 +1482,8 @@ and a question type from 0 to 2. One invalid sequence rejects the whole call.
 it to finish. In worker mode, if a decision RPC fails after a cancel request,
 the bridge reports an `AbortError` with code `cancelled`. A worker run defaults
 to a timeout of 10 minutes plus 1 minute per sequence. `workerRequestTimeoutMs`
-overrides that budget. On timeout, the bridge falls back to the main-thread
-runtime as described below.
+overrides that budget. A timeout that matches the worker fallback classifier
+can move the session to the main thread as described below.
 
 ### `freeDecisionHead(handle)`
 
@@ -1435,9 +1497,12 @@ Handles are not durable. `dispose()`, a worker restart, a fallback to the
 main-thread runtime, and any model load that reaches the core, even one that
 then fails, free every head, and a later
 `runDecision()` with such a handle rejects with code `head-lost`. When the
-worker fails during `runDecision()`, the bridge reloads the model on the main
-thread and rejects the run with `head-lost`; heads must then be loaded again.
-Handles are never reused within one bridge instance.
+worker fails during `runDecision()` and the error qualifies for main-thread
+fallback, the bridge attempts to reload the model there for later calls. On
+successful restore, the original run rejects with `head-lost`. A failed
+restore surfaces its error. A core retirement replaces the worker and can
+surface the original run error. In either case, reload the head before
+running it again. Handles are never reused within one bridge instance.
 
 ### Decision errors
 
@@ -1452,7 +1517,7 @@ a plain `Error`. Branch on `code`; messages may change.
 | `head-lost` | The handle's head was freed, its model was unloaded, or the runtime that held it restarted or failed. Load the head again. |
 | `no-model` | No model is loaded. |
 | `disposed` | The bridge was disposed. |
-| `cancelled` | `cancel()` stopped the operation. |
+| `cancelled` | The bridge classified a decision error as cancellation, for example a worker RPC failure after `cancel()`. A successful native decision run can still return its result. |
 | `busy` | Generation or text-to-speech synthesis holds the runtime. |
 | `context` | The head's private encoder context cannot be created, or its pooling or batch size cannot serve the head. |
 | `invalid-argument` | A malformed handle, source, `configJson` or sequence, such as a non-integer token id. |
@@ -1546,13 +1611,15 @@ such a handle rejects and asks for the adapter to be loaded again. There is no
 per-adapter free. Handles are never reused within one bridge instance.
 
 When the bridge reloads the model itself, after a worker restart, a fallback
-to the main-thread runtime or a switch to multimodal CPU mode, it then reloads
-the applied adapters and applies them at their scales; the others reload when
-next set. If this fails in the worker, the call rejects and the next call
-tries again. With the worker enabled, the bridge keeps a copy of byte sources
-for this. While an adapter is loaded, a generation that fails on
-WebGPU is not retried by reloading the model on the CPU, since the reload would
-free the adapters; the generation error is returned instead.
+to the main-thread runtime or during multimodal recovery, it restores applied
+adapters at their previous scales. Inactive adapters reload when next set.
+Worker restore failures go through the calling operation's recovery rules.
+A later call can try again if the model is still remembered. With the worker
+enabled, the bridge retains a copy of byte sources for reloads.
+
+The runtime's internal wasm64/WebGPU generation retry skips its CPU reload
+while native LoRA adapters are loaded. Bridge-level worker recovery can still
+reload the model on CPU and restore the applied adapters before retrying.
 
 ## Runtime metadata and diagnostics
 
@@ -1567,6 +1634,7 @@ include:
 
 | Key | Meaning |
 | --- | --- |
+| `tokenizer.chat_template` | The GGUF's Jinja chat template string, when present. |
 | `tokenizer.ggml.bos_token` | Vocabulary beginning-of-sequence token text. Empty if the vocabulary lacks a BOS token or its text is empty or unreadable. |
 | `tokenizer.ggml.eos_token` | Vocabulary end-of-sequence token text. Empty if the vocabulary lacks an EOS token or its text is empty or unreadable. |
 | `tokenizer.ggml.add_bos_token` | The string `"true"` or `"false"` for llama.cpp's effective automatic BOS setting, including tokenizer defaults. |
@@ -1667,11 +1735,10 @@ cancel(): void
 Requests best-effort cancellation for active model, draft, and LoRA transfers
 (`loadModelFromUrl()`, `loadDraftModel()`, `loadLoraAdapter()`), token generation,
 text-to-speech synthesis, and `embed()` and `embedBatch()` calls. It aborts the
-active operation's transfer controller and asks that operation's captured worker
-generation and runtime to stop. The signal bypasses the queue and stays scoped to
-that operation through a worker restart or main-thread fallback. The worker
-applies the signal only while that operation's call runs there. After disposal,
-`cancel()` is a no-op.
+active operation's transfer controller and asks its worker generations and
+direct runtimes to stop, including a replacement acquired during recovery.
+The request bypasses the queue. The worker applies it only to the matching
+operation's call. After disposal, `cancel()` is a no-op.
 
 Decision operations continue to run after `cancel()`. See
 [runDecision](#rundecisionhandle-sequences) for the worker failure and queue
