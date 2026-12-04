@@ -1389,6 +1389,8 @@ const multimodalBridge = (tweak = {}) => class FakeMultimodalBridge {
       },
       llamadart_webgpu_media_clear_pending: () => null,
     };
+    this._coreRetirements = 0;
+    this._workerFallbackReason = null;
     if (disableWorker) {
       this._runtime = {
         _core: {
@@ -1396,12 +1398,20 @@ const multimodalBridge = (tweak = {}) => class FakeMultimodalBridge {
           ccall: (name, _returnType, _argTypes, args) => helpers[name](args),
         },
       };
+    } else {
+      this._workerProxy = {};
     }
   }
 
   async loadModelFromUrl(url) { assert.equal(url, '/multimodal-model.gguf'); }
 
-  async loadMultimodalProjector(url) { assert.equal(url, '/multimodal-mmproj.gguf'); }
+  async loadMultimodalProjector(url) {
+    if (url === '/truncated-mmproj.gguf') {
+      if (tweak.rejectProjector) return tweak.rejectProjector(this);
+      throw new Error('Failed to load multimodal projector: Failed to load multimodal projector');
+    }
+    assert.equal(url, '/multimodal-mmproj.gguf');
+  }
 
   supportsVision() { return true; }
 
@@ -1439,6 +1449,8 @@ const multimodalBridge = (tweak = {}) => class FakeMultimodalBridge {
   assert.deepEqual(passed.modeResults.map((entry) => [entry.mode, entry.promptTextTokens, entry.usage.promptTokens]),
     [['direct runtime', 5, 69], ['worker runtime', 5, 69]]);
   assert.equal(passed.modeResults[0].imageResizeDiagnostic, 'media_image_resized:320x180->300x169');
+  assert.deepEqual(passed.modeResults.map((entry) => entry.projectorRejection),
+    Array(2).fill('Failed to load multimodal projector: Failed to load multimodal projector'));
 
   const onMode = (mode, change) => ({ usage: (context) => (context.mode === mode ? change(context.usage) : [context.usage]) });
   const edit = (fields) => (usage) => [{ ...usage, ...fields }];
@@ -1458,6 +1470,35 @@ const multimodalBridge = (tweak = {}) => class FakeMultimodalBridge {
     [onMode('direct runtime', edit({ timeToFirstTokenMs: 0 })), 'direct runtime reported time to first token 0 of 90 ms'],
     [onMode('direct runtime', edit({ timeToFirstTokenMs: 91 })), 'direct runtime reported time to first token 91 of 90 ms'],
   ];
+  const onReject = (mode, reject) => ({
+    rejectProjector: (bridge) => {
+      if (bridge.mode !== mode) throw new Error('Failed to load multimodal projector: rc=1');
+      return reject(bridge);
+    },
+  });
+  const retired = (bridge) => {
+    bridge._coreRetirements = 1;
+    throw new Error('Failed to load multimodal projector: Aborted()');
+  };
+  cases.push(
+    [onReject('direct runtime', () => undefined), 'direct runtime loaded a truncated projector'],
+    [onReject('worker runtime', () => { throw new Error('Aborted(undefined)'); }),
+      'worker runtime rejected a truncated projector with: Aborted(undefined)'],
+    [onReject('direct runtime', retired), 'direct runtime retired the core after a rejected projector'],
+    [onReject('worker runtime', retired), 'worker runtime retired the core after a rejected projector'],
+    [onReject('direct runtime', (bridge) => {
+      bridge._runtime = { ...bridge._runtime, _core: { ...bridge._runtime._core } };
+      throw new Error('Failed to load multimodal projector: rc=1');
+    }), 'direct runtime replaced the core after a rejected projector'],
+    [onReject('worker runtime', (bridge) => {
+      bridge._workerProxy = {};
+      throw new Error('Failed to load multimodal projector: rc=1');
+    }), 'worker runtime replaced the worker after a rejected projector'],
+    [onReject('worker runtime', (bridge) => {
+      bridge._workerFallbackReason = 'projector setup failed';
+      throw new Error('Failed to load multimodal projector: rc=1');
+    }), 'worker runtime left the worker after a rejected projector: projector setup failed'],
+  );
   for (const [tweak, message] of cases) {
     assert.equal(firstErrorLine(await run(tweak)), `Error: ${message}`, message);
   }

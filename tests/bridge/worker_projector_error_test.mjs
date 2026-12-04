@@ -97,6 +97,21 @@ for (const [nGpuLayers, mode] of [[0, 'CPU'], [1, 'non-CPU']]) {
     });
   }
 
+  test(`worker projector keeps the worker when the core rejects the projector in ${mode} mode`, async (t) => {
+    const message = 'Failed to load multimodal projector: Failed to load multimodal projector';
+    await withWorkerProjector(t, nGpuLayers, async () => { throw new Error(message); },
+      async ({ bridge, workers, workerLoads, totalLoads }) => {
+        const proxy = bridge._workerProxy;
+        await assert.rejects(bridge.loadMultimodalProjector(PROJECTOR), { message });
+        assert.equal(totalLoads(), 1);
+        assert.equal(workerLoads(), 1);
+        assert.equal(workers.length, 1);
+        assert.equal(bridge._workerProxy, proxy);
+        assert.equal(bridge._runtime, null);
+        assert.equal(bridge._workerFallbackReason, null);
+      });
+  });
+
   test(`worker projector recovers from a generic timeout in ${mode} mode`, async (t) => {
     let calls = 0;
     await withWorkerProjector(t, nGpuLayers, async () => {

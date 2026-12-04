@@ -7,7 +7,7 @@ import path from 'node:path';
 import { buildLargeOutputGguf } from './synthetic_gguf.mjs';
 import {
   DEFAULT_MODEL_CACHE, copyBridgeArtifacts, copyMemory64Artifacts, copySingleThreadArtifacts,
-  env, parseSmokeArgs, resolvePinnedModel, runMain, runPollingPlaywright,
+  env, expandHome, parseSmokeArgs, resolvePath, resolvePinnedFile, resolvePinnedModel, runMain, runPollingPlaywright,
   stageFile, webGpuLaunchArgs, withServer, withTempDir,
 } from './support.mjs';
 
@@ -19,9 +19,18 @@ const LEAK_CASE = 'failed-load-leak';
 const DEFAULT_CASES = ['load', 'cpp-throw', 'next-token', 'cancel-cleanup', 'state-write', ...STAGED_CASES, 'healthy', LEAK_CASE, ...READER_CASES, ...SOURCE_CASES];
 const LARGE_MODEL_CASES = [...LATE_READER_CASES, 'source-large', 'source-fault', 'source-cancel'];
 const IFRAME_CASES = ['iframe', 'older-iframe'];
+// Needs the multimodal fixtures, which the default run does not download.
+const PROJECTOR_CASE = 'projector';
+const PROJECTOR_FAILURES = 5;
+const PROJECTOR_LEAK_TOLERANCE = 4096;
+const DEFAULT_MULTIMODAL_CACHE = '~/.cache/llama-web-bridge/multimodal-smoke-models';
 const MODEL = 'abort-smoke.gguf';
 const TRUNCATED = 'abort-smoke-truncated.gguf';
 const LARGE = 'abort-smoke-large.gguf';
+const MULTIMODAL_MODEL = 'projector-model.gguf';
+const MMPROJ = 'projector-mmproj.gguf';
+const MMPROJ_TRUNCATED = 'projector-mmproj-truncated.gguf';
+const MMPROJ_MISSING_TENSOR = 'projector-mmproj-missing-tensor.gguf';
 
 export function parseArgs(argv) {
   return parseSmokeArgs(argv, {
@@ -33,11 +42,19 @@ export function parseArgs(argv) {
       { flag: '--threading', type: 'string', choices: ['default', 'single'], default: () => 'default' },
       { flag: '--memory-mode', type: 'string', choices: ['wasm32', 'wasm64'], default: () => 'wasm32' },
       { flag: '--runtime-mode', type: 'string', choices: ['all', 'direct', 'worker'], default: () => 'all' },
-      { flag: '--case', type: 'string', choices: [...DEFAULT_CASES, ...IFRAME_CASES] },
+      { flag: '--case', type: 'string', choices: [...DEFAULT_CASES, ...IFRAME_CASES, PROJECTOR_CASE] },
       { flag: '--model-path', type: 'path', default: () => env.optionalPath('LLAMA_WEBGPU_SMOKE_MODEL_PATH') },
       { flag: '--model-url', type: 'string', default: () => env.string('LLAMA_WEBGPU_SMOKE_MODEL_URL') },
       { flag: '--model-sha256', type: 'string', default: () => env.string('LLAMA_WEBGPU_SMOKE_MODEL_SHA256') },
       { flag: '--model-cache-dir', type: 'path', default: () => env.path('LLAMA_WEBGPU_SMOKE_MODEL_CACHE', DEFAULT_MODEL_CACHE) },
+      { flag: '--multimodal-model-path', type: 'path', default: () => env.optionalPath('LLAMA_WEBGPU_MULTIMODAL_MODEL_PATH') },
+      { flag: '--multimodal-model-url', type: 'string', default: () => env.string('LLAMA_WEBGPU_MULTIMODAL_MODEL_URL') },
+      { flag: '--multimodal-model-sha256', type: 'string', default: () => env.string('LLAMA_WEBGPU_MULTIMODAL_MODEL_SHA256') },
+      { flag: '--mmproj-path', type: 'path', default: () => env.optionalPath('LLAMA_WEBGPU_MULTIMODAL_MMPROJ_PATH') },
+      { flag: '--mmproj-url', type: 'string', default: () => env.string('LLAMA_WEBGPU_MULTIMODAL_MMPROJ_URL') },
+      { flag: '--mmproj-sha256', type: 'string', default: () => env.string('LLAMA_WEBGPU_MULTIMODAL_MMPROJ_SHA256') },
+      { flag: '--multimodal-model-cache-dir', type: 'path',
+        default: () => env.path('LLAMA_WEBGPU_MULTIMODAL_MODEL_CACHE', DEFAULT_MULTIMODAL_CACHE) },
       { flag: '--artifacts-dir', type: 'path' },
       { flag: '--timeout-ms', type: 'int', default: () => 90000 },
     ],
@@ -192,7 +209,8 @@ export default (options) => instrumentCore(createCore, ${JSON.stringify({ hideRu
 
 async function runBrowserCase(settings) {
   const { LlamaWebGpuBridge } = await import('/llama_webgpu_bridge.js');
-  const { scenario, modelUrl: smallModelUrl, largeUrl, truncatedUrl, worker, single, memory64, staging, coreName } = settings;
+  const { scenario, modelUrl: smallModelUrl, largeUrl, truncatedUrl, worker, single, memory64, staging, coreName,
+    projector: projectorSettings } = settings;
   const modelUrl = scenario.startsWith('reader-late-') ? largeUrl : smallModelUrl;
   const channel = new BroadcastChannel('core-abort-smoke');
   const events = [];
@@ -873,6 +891,42 @@ async function runBrowserCase(settings) {
       Object.assign(result, { ok: true, growth });
       return;
     }
+    if (scenario === 'projector') {
+      // llama.cpp rejects a projector it cannot read or use by unwinding through
+      // its own catch. The core, the worker and the heap stay as they were.
+      const { modelUrl: multimodalUrl, mmprojUrl, truncatedUrl: truncatedMmproj, missingTensorUrl,
+        failures, leakTolerance } = projectorSettings;
+      const growth = {};
+      const rejectRepeatedly = async (key, url) => {
+        const reject = () => expectError(() => bridge.loadMultimodalProjector(url),
+          (error) => error.message.startsWith('Failed to load multimodal projector'));
+        await reject();
+        const warm = await snapshot(first.id);
+        assert(warm.headroom > 0, 'The core did not report its heap headroom');
+        for (let i = 1; i < failures; i += 1) await reject();
+        const settled = await snapshot(first.id);
+        growth[key] = warm.headroom - settled.headroom;
+        assert(growth[key] <= leakTolerance * (failures - 1),
+          `${failures - 1} rejected ${key} projectors used ${growth[key]} bytes of heap headroom`);
+        assert(!bridge.supportsVision(), `A rejected ${key} projector reported vision support`);
+      };
+      // The Qwen projector's embedding width does not match the tiny text model.
+      await rejectRepeatedly('wrong', mmprojUrl);
+      await bridge.loadModelFromUrl(multimodalUrl, options);
+      await rejectRepeatedly('truncated', truncatedMmproj);
+      await rejectRepeatedly('missing-tensor', missingTensorUrl);
+      await bridge.loadMultimodalProjector(mmprojUrl);
+      assert(bridge.supportsVision(), 'The valid projector did not report vision support after the rejections');
+      await snapshot(first.id);
+      assert(!events.some(({ type }) => type === 'abort' || type === 'retired'), 'A rejected projector aborted or retired the core');
+      assert(!bridge._coreRetirements, 'A rejected projector retired the core');
+      assert(events.filter(({ type }) => type === 'created').length === 1, 'A rejected projector replaced the core');
+      assert(workers.length === Number(worker) && workers.filter(({ terminated }) => !terminated).length === Number(worker),
+        'A rejected projector changed the worker topology');
+      assert(bridge._workerFallbackReason == null, 'A rejected projector moved the bridge off its worker');
+      Object.assign(result, { ok: true, growth });
+      return;
+    }
     if (scenario === 'healthy') {
       await expectError(() => complete({ grammar: 'root ::= answer' }), (error) => error.message.includes('(invalid grammar)'));
       const controller = new AbortController();
@@ -992,7 +1046,29 @@ await runBrowserCase(${JSON.stringify(settings)});
 `;
 }
 
-async function runDist(args, distDir, modelPath, cases) {
+// The Qwen projector with its patch embedding renamed: the header reads, and
+// loading the tensors fails.
+export function renameProjectorTensor(mmproj) {
+  const name = 'v.patch_embd.weight';
+  const needle = Buffer.concat([Buffer.alloc(8), Buffer.from(name)]);
+  needle.writeBigUInt64LE(BigInt(name.length));
+  const at = mmproj.indexOf(needle);
+  assert.ok(at >= 0, `the projector has no ${name} tensor`);
+  const patched = Buffer.from(mmproj);
+  patched.write('v.patch_embX.weight', at + 8);
+  return patched;
+}
+
+async function stageProjectorFixtures(projectorFiles, webRoot) {
+  await stageFile(projectorFiles.modelPath, path.join(webRoot, MULTIMODAL_MODEL));
+  await stageFile(projectorFiles.mmprojPath, path.join(webRoot, MMPROJ));
+  const mmproj = await fsp.readFile(projectorFiles.mmprojPath);
+  // The pinned projector's GGUF header is longer than this prefix.
+  await fsp.writeFile(path.join(webRoot, MMPROJ_TRUNCATED), mmproj.subarray(0, 4096));
+  await fsp.writeFile(path.join(webRoot, MMPROJ_MISSING_TENSOR), renameProjectorTensor(mmproj));
+}
+
+async function runDist(args, distDir, modelPath, cases, projectorFiles = null) {
   const single = args.threading === 'single';
   const memory64 = args.memoryMode === 'wasm64';
   const coreName = 'llama_webgpu_core' + (memory64 ? '_mem64' : '') + (single ? '_st' : '');
@@ -1006,6 +1082,7 @@ async function runDist(args, distDir, modelPath, cases) {
     if (cases.some(({ scenario }) => LARGE_MODEL_CASES.includes(scenario))) {
       await fsp.writeFile(path.join(webRoot, LARGE), buildLargeOutputGguf());
     }
+    if (projectorFiles) await stageProjectorFixtures(projectorFiles, webRoot);
     await fsp.writeFile(path.join(webRoot, 'core-frame.html'),
       '<script>window.loadCoreFactory = import("/instrumented-core.js").then(module => module.default)</script>');
     return withServer(webRoot, async (url) => {
@@ -1020,6 +1097,13 @@ async function runDist(args, distDir, modelPath, cases) {
           await fsp.writeFile(path.join(webRoot, 'index.html'), renderHarness({
             scenario, worker, staging, single, memory64, coreName,
             modelUrl: '/' + MODEL, largeUrl: '/' + LARGE, truncatedUrl: '/' + TRUNCATED,
+            ...(scenario === PROJECTOR_CASE ? {
+              projector: {
+                modelUrl: '/' + MULTIMODAL_MODEL, mmprojUrl: '/' + MMPROJ, truncatedUrl: '/' + MMPROJ_TRUNCATED,
+                missingTensorUrl: '/' + MMPROJ_MISSING_TENSOR,
+                failures: PROJECTOR_FAILURES, leakTolerance: PROJECTOR_LEAK_TOLERANCE,
+              },
+            } : {}),
           }));
           const payload = await runPollingPlaywright(url, args.timeoutMs, args.artifactsDir, {
             artifactPrefix: key,
@@ -1029,7 +1113,7 @@ async function runDist(args, distDir, modelPath, cases) {
             stagePrefix: key,
           });
           assert.equal(payload.ok, true, `${key}: ${payload.error || payload.disposeError}\n${JSON.stringify(payload.events)}`);
-          results[key] = scenario === 'parity' ? payload.parity : {
+          results[key] = scenario === 'parity' ? payload.parity : scenario === PROJECTOR_CASE ? payload.growth : {
             pthreadsCreated: payload.pthreadsCreated,
             pthreadsTerminated: payload.pthreadsTerminated,
             stagedBytes: payload.stagedBytes,
@@ -1043,20 +1127,35 @@ async function runDist(args, distDir, modelPath, cases) {
   });
 }
 
-async function main() {
-  const args = parseArgs(process.argv.slice(2));
-  const modelPath = await resolvePinnedModel(args);
+export function selectCases(args) {
   const modes = args.runtimeMode === 'all' ? ['direct', 'worker'] : [args.runtimeMode];
-  const cases = modes.flatMap((mode) => {
+  return modes.flatMap((mode) => {
     const worker = mode === 'worker';
     if (args.baselineDistDir) return [false, true].map((staging) => ({ scenario: 'parity', worker, staging }));
-    return [...DEFAULT_CASES, ...(worker ? [] : IFRAME_CASES)]
-      .filter((scenario) => args.case == null || args.case === scenario)
+    return [...DEFAULT_CASES, ...(worker ? [] : IFRAME_CASES), PROJECTOR_CASE]
+      .filter((scenario) => (args.case == null ? scenario !== PROJECTOR_CASE : args.case === scenario))
       .filter((scenario) => worker || scenario !== 'reader-cold')
       .map((scenario) => ({ scenario, worker, staging: STAGED_CASES.includes(scenario) || READER_CASES.includes(scenario) || SOURCE_CASES.includes(scenario) }));
   });
+}
+
+async function main() {
+  const args = parseArgs(process.argv.slice(2));
+  const modelPath = await resolvePinnedModel(args);
+  const cases = selectCases(args);
   assert.ok(cases.length > 0, 'The selected case requires direct runtime');
-  const results = await runDist(args, args.distDir, modelPath, cases);
+  const cacheDir = resolvePath(expandHome(args.multimodalModelCacheDir));
+  const projectorFiles = cases.some(({ scenario }) => scenario === PROJECTOR_CASE) ? {
+    modelPath: await resolvePinnedFile({
+      filePath: args.multimodalModelPath, url: args.multimodalModelUrl, expectedSha256: args.multimodalModelSha256,
+      cacheDir, label: 'multimodal model',
+    }),
+    mmprojPath: await resolvePinnedFile({
+      filePath: args.mmprojPath, url: args.mmprojUrl, expectedSha256: args.mmprojSha256,
+      cacheDir, label: 'multimodal projector',
+    }),
+  } : null;
+  const results = await runDist(args, args.distDir, modelPath, cases, projectorFiles);
   if (args.baselineDistDir) {
     const baselineArgs = { ...args, artifactsDir: args.artifactsDir && path.join(args.artifactsDir, 'baseline') };
     const baseline = await runDist(baselineArgs, args.baselineDistDir, modelPath, cases);

@@ -166,7 +166,7 @@ add_executable(llama_webgpu_core
 # instrumentation they would pull in. The link setting also changes how every
 # other throw surfaces; llama_webgpu_core_post.js turns those back into aborts.
 set(LLAMADART_WEBGPU_EXCEPTION_CATCHING_ALLOWED
-    "-sEXCEPTION_CATCHING_ALLOWED=['llamadart_webgpu_grammar_sampler_init','llamadart_webgpu_grammar_sampler_accept','llamadart_webgpu_lora_adapter_init','llamadart_webgpu_draft_model_load_file','llamadart_webgpu_draft_context_init','llamadart_webgpu_speculative_init','llamadart_webgpu_state_set_data','llamadart_webgpu_state_read_file','llama_init_from_model','_ZN13llama_contextC2ERK11llama_model20llama_context_params','_ZN13llama_context13sched_reserveEv','_ZL31llama_model_load_from_file_implP12gguf_contextPFvP11ggml_tensorPvES3_RKNSt3__212basic_stringIcNS6_11char_traitsIcEENS6_9allocatorIcEEEERNS6_6vectorISC_NSA_ISC_EEEEP8_IO_FILE18llama_model_params','_ZL16llama_model_loadP12gguf_contextPFvP11ggml_tensorPvES3_RKNSt3__212basic_stringIcNS6_11char_traitsIcEENS6_9allocatorIcEEEERNS6_6vectorISC_NSA_ISC_EEEEP8_IO_FILER18llama_model_params','_ZN18llama_model_loaderC1EP12gguf_contextPFvP11ggml_tensorPvES4_RKNSt3__212basic_stringIcNS7_11char_traitsIcEENS7_9allocatorIcEEEERNS7_6vectorISD_NSB_ISD_EEEEP8_IO_FILE15llama_load_modebbbPK23llama_model_kv_overridePK32llama_model_tensor_buft_override','_ZN18llama_model_loaderC2EP12gguf_contextPFvP11ggml_tensorPvES4_RKNSt3__212basic_stringIcNS7_11char_traitsIcEENS7_9allocatorIcEEEERNS7_6vectorISD_NSB_ISD_EEEEP8_IO_FILE15llama_load_modebbbPK23llama_model_kv_overridePK32llama_model_tensor_buft_override','_ZN18llama_model_loader13load_all_dataEP12ggml_contextRNSt3__26vectorIP19ggml_backend_bufferNS2_9allocatorIS5_EEEEPNS3_INS2_10unique_ptrI11llama_mlockNS2_14default_deleteISB_EEEENS6_ISE_EEEEPFbfPvESI_','_ZN16llama_model_base12load_tensorsER18llama_model_loader']")
+    "-sEXCEPTION_CATCHING_ALLOWED=['llamadart_webgpu_grammar_sampler_init','llamadart_webgpu_grammar_sampler_accept','llamadart_webgpu_lora_adapter_init','llamadart_webgpu_draft_model_load_file','llamadart_webgpu_draft_context_init','llamadart_webgpu_speculative_init','llamadart_webgpu_state_set_data','llamadart_webgpu_state_read_file','llama_init_from_model','_ZN13llama_contextC2ERK11llama_model20llama_context_params','_ZN13llama_context13sched_reserveEv','_ZL31llama_model_load_from_file_implP12gguf_contextPFvP11ggml_tensorPvES3_RKNSt3__212basic_stringIcNS6_11char_traitsIcEENS6_9allocatorIcEEEERNS6_6vectorISC_NSA_ISC_EEEEP8_IO_FILE18llama_model_params','_ZL16llama_model_loadP12gguf_contextPFvP11ggml_tensorPvES3_RKNSt3__212basic_stringIcNS6_11char_traitsIcEENS6_9allocatorIcEEEERNS6_6vectorISC_NSA_ISC_EEEEP8_IO_FILER18llama_model_params','_ZN18llama_model_loaderC1EP12gguf_contextPFvP11ggml_tensorPvES4_RKNSt3__212basic_stringIcNS7_11char_traitsIcEENS7_9allocatorIcEEEERNS7_6vectorISD_NSB_ISD_EEEEP8_IO_FILE15llama_load_modebbbPK23llama_model_kv_overridePK32llama_model_tensor_buft_override','_ZN18llama_model_loaderC2EP12gguf_contextPFvP11ggml_tensorPvES4_RKNSt3__212basic_stringIcNS7_11char_traitsIcEENS7_9allocatorIcEEEERNS7_6vectorISD_NSB_ISD_EEEEP8_IO_FILE15llama_load_modebbbPK23llama_model_kv_overridePK32llama_model_tensor_buft_override','_ZN18llama_model_loader13load_all_dataEP12ggml_contextRNSt3__26vectorIP19ggml_backend_bufferNS2_9allocatorIS5_EEEEPNS3_INS2_10unique_ptrI11llama_mlockNS2_14default_deleteISB_EEEENS6_ISE_EEEEPFbfPvESI_','_ZN16llama_model_base12load_tensorsER18llama_model_loader','mtmd_init_from_file','_ZN12mtmd_contextC2EPKcPK11llama_modelRK19mtmd_context_paramsb','_Z15mtmd_model_loadPKcRK17mtmd_model_paramsP24ggml_backend_buffer_type','_ZZ15mtmd_model_loadPKcRK17mtmd_model_paramsP24ggml_backend_buffer_typeENK3$_0clE13mtmd_modality','_ZN17mtmd_model_loaderC2EPKcbPFbfPvES2_','_ZN17mtmd_model_loader12load_tensorsER10mtmd_modelP24ggml_backend_buffer_typeb']")
 set(LLAMADART_WEBGPU_CORE_POST_JS "${CMAKE_CURRENT_SOURCE_DIR}/src/llama_webgpu_core_post.js")
 set_source_files_properties(src/llama_webgpu_grammar.cpp src/llama_webgpu_lora.cpp src/llama_webgpu_speculative.cpp src/llama_webgpu_state.cpp PROPERTIES
     COMPILE_OPTIONS "${LLAMADART_WEBGPU_EXCEPTION_CATCHING_ALLOWED}")
@@ -228,6 +228,50 @@ llamadart_enable_model_load_unwind(llama-model-loader.cpp
     "bool llama_model_loader::load_all_data\\(")
 llamadart_enable_model_load_unwind(llama-model.cpp
     "bool llama_model_base::load_tensors\\(")
+
+# Run mtmd's own catch and unwind when a projector cannot be read or is rejected.
+function(llamadart_enable_projector_load_unwind filename)
+    set(source "${MTMD_DIR}/${filename}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${source}")
+    get_target_property(mtmd_sources mtmd SOURCES)
+    if (NOT "${filename}" IN_LIST mtmd_sources AND NOT "${source}" IN_LIST mtmd_sources)
+        message(FATAL_ERROR "mtmd no longer compiles ${filename}; "
+            "update the projector-load names in EXCEPTION_CATCHING_ALLOWED")
+    endif()
+    file(READ "${source}" content)
+    foreach(marker IN LISTS ARGN)
+        string(REGEX MATCH "${marker}" match "${content}")
+        if (NOT match)
+            message(FATAL_ERROR "${filename} no longer matches '${marker}'; "
+                "update the projector-load names in EXCEPTION_CATCHING_ALLOWED")
+        endif()
+    endforeach()
+    set_source_files_properties("${source}" DIRECTORY "${MTMD_DIR}"
+        PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
+    set_property(SOURCE "${source}" DIRECTORY "${MTMD_DIR}"
+        APPEND PROPERTY COMPILE_OPTIONS "${LLAMADART_WEBGPU_EXCEPTION_CATCHING_ALLOWED}")
+    message(STATUS "mtmd projector-load unwind: ${source}")
+endfunction()
+
+llamadart_enable_projector_load_unwind(mtmd.cpp
+    "mtmd_context \\* mtmd_init_from_file\\(const char \\* mmproj_fname,"
+    "try {[ \t\r\n]*return new mtmd_context\\(mmproj_fname, text_model, ctx_params\\)"
+    "mtmd_context\\(const char \\* mmproj_fname,[ \t\r\n]*const llama_model \\* text_model,[ \t\r\n]*const mtmd_context_params & ctx_params,[ \t\r\n]*bool no_alloc = false\\)"
+    "models = mtmd_model_load\\(mmproj_fname, model_params, buft\\)")
+llamadart_enable_projector_load_unwind(mtmd-model.cpp
+    "mtmd_models mtmd_model_load\\(const char \\* fname, const mtmd_model_params & params, ggml_backend_buffer_type_t buft\\) {"
+    "auto load = \\[&\\]\\(mtmd_modality modality\\) {"
+    "mtmd_model_loader\\(const char \\* fname,[ \t\r\n]*bool skip_tensors = false,[ \t\r\n]*mtmd_progress_callback progress_cb = nullptr,[ \t\r\n]*void \\* progress_user_data = nullptr\\)"
+    "void load_tensors\\(mtmd_model & model, ggml_backend_buffer_type_t buft, bool no_alloc\\) {")
+
+set(LLAMADART_EXCEPTION_CATCHING_ALLOWED_FILE "${CMAKE_BINARY_DIR}/generated/exception_catching_allowed.txt")
+file(WRITE "${LLAMADART_EXCEPTION_CATCHING_ALLOWED_FILE}" "${LLAMADART_WEBGPU_EXCEPTION_CATCHING_ALLOWED}")
+add_custom_target(llamadart_projector_unwind_symbols ALL
+    COMMAND "${CMAKE_COMMAND}" "-DNM=${CMAKE_NM}" "-DARCHIVE=$<TARGET_FILE:mtmd>"
+        "-DALLOWED_FILE=${LLAMADART_EXCEPTION_CATCHING_ALLOWED_FILE}" -DFILTER=mtmd
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/verify_unwind_symbols.cmake"
+    DEPENDS mtmd
+    VERBATIM)
 
 set_target_properties(llama_webgpu_core PROPERTIES
     LINK_DEPENDS "${LLAMADART_WEBGPU_CORE_POST_JS};${CMAKE_CURRENT_SOURCE_DIR}/src/llama_webgpu_js_model_fs.js")

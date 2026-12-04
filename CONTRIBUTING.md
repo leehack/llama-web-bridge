@@ -284,6 +284,23 @@ node scripts/smoke/core_abort_recovery.mjs --dist-dir "$OUT_DIR"
 node scripts/smoke/core_abort_recovery.mjs --dist-dir "$OUT_DIR" --threading single
 ```
 
+The opt-in `projector` case checks that rejected multimodal projectors leave
+the core, the worker and the heap in place: a projector that does not match the
+text model, a truncated header, and a missing tensor, each five times, then the
+valid projector. It needs the multimodal smoke fixtures, read from
+`--multimodal-model-path`/`-url`/`-sha256`, `--mmproj-path`/`-url`/`-sha256` and
+`--multimodal-model-cache-dir`, or the `LLAMA_WEBGPU_MULTIMODAL_*` variables.
+Run it on both memory modes and both threading modes, with a longer timeout:
+
+```bash
+for threading in default single; do
+  for memory in wasm32 wasm64; do
+    node scripts/smoke/core_abort_recovery.mjs --dist-dir "$OUT_DIR" --case projector \
+      --threading "$threading" --memory-mode "$memory" --timeout-ms 900000
+  done
+done
+```
+
 To check collection while a stale decision handle is still live, pass a local
 Laya encoder and a head with embedded `laya.config` metadata:
 

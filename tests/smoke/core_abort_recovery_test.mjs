@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { parseArgs, renderHarness, renderInstrumentedCore } from '../../scripts/smoke/core_abort_recovery.mjs';
+import {
+  parseArgs, renameProjectorTensor, renderHarness, renderInstrumentedCore, selectCases,
+} from '../../scripts/smoke/core_abort_recovery.mjs';
 
 test('abort recovery smoke defaults to every runtime mode on the threaded wasm32 core', () => {
   const args = parseArgs([]);
@@ -36,4 +38,58 @@ test('the instrumented core hides the exported RuntimeError only for the older-c
 test('the harness page embeds its scenario settings', () => {
   const page = renderHarness({ scenario: 'next-token', worker: true, single: false });
   assert.match(page, /await runBrowserCase\(\{"scenario":"next-token","worker":true,"single":false\}\)/);
+});
+
+test('the projector case runs only when selected, in both runtimes', () => {
+  const scenarios = (argv) => selectCases(parseArgs(argv)).map(({ scenario, worker }) => `${worker ? 'worker' : 'direct'}:${scenario}`);
+  assert.ok(!scenarios([]).some((name) => name.endsWith(':projector')));
+  assert.deepEqual(scenarios(['--case', 'projector']), ['direct:projector', 'worker:projector']);
+  assert.deepEqual(scenarios(['--case', 'projector', '--runtime-mode', 'worker']), ['worker:projector']);
+});
+
+test('the projector case reads the multimodal fixtures from flags or the multimodal smoke environment', () => {
+  const names = ['MODEL_PATH', 'MODEL_URL', 'MODEL_SHA256', 'MMPROJ_PATH', 'MMPROJ_URL', 'MMPROJ_SHA256', 'MODEL_CACHE']
+    .map((name) => `LLAMA_WEBGPU_MULTIMODAL_${name}`);
+  const saved = Object.fromEntries(names.map((name) => [name, process.env[name]]));
+  try {
+    for (const name of names) delete process.env[name];
+    const defaults = parseArgs([]);
+    assert.equal(defaults.multimodalModelPath, null);
+    assert.equal(defaults.mmprojSha256, '');
+    assert.equal(defaults.multimodalModelCacheDir, '~/.cache/llama-web-bridge/multimodal-smoke-models');
+    process.env.LLAMA_WEBGPU_MULTIMODAL_MODEL_URL = 'https://models.test/model.gguf';
+    process.env.LLAMA_WEBGPU_MULTIMODAL_MMPROJ_SHA256 = 'abc';
+    const fromEnv = parseArgs([]);
+    assert.equal(fromEnv.multimodalModelUrl, 'https://models.test/model.gguf');
+    assert.equal(fromEnv.mmprojSha256, 'abc');
+    const fromFlags = parseArgs(['--case', 'projector', '--multimodal-model-path', 'm.gguf', '--mmproj-path', 'p.gguf',
+      '--multimodal-model-sha256', 'def', '--mmproj-url', 'https://models.test/p.gguf']);
+    assert.deepEqual(
+      [fromFlags.case, fromFlags.multimodalModelPath, fromFlags.mmprojPath, fromFlags.multimodalModelSha256, fromFlags.mmprojUrl],
+      ['projector', 'm.gguf', 'p.gguf', 'def', 'https://models.test/p.gguf'],
+    );
+  } finally {
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+});
+
+test('the missing-tensor projector renames only the patch embedding', () => {
+  const name = Buffer.from('v.patch_embd.weight');
+  const length = Buffer.alloc(8);
+  length.writeBigUInt64LE(BigInt(name.length));
+  const original = Buffer.concat([Buffer.from('GGUF....'), length, name, Buffer.from('tail')]);
+  const patched = renameProjectorTensor(original);
+  assert.equal(patched.length, original.length);
+  assert.equal(patched.toString('latin1'), original.toString('latin1').replace('v.patch_embd.weight', 'v.patch_embX.weight'));
+  assert.equal(original.includes(name), true, 'the source buffer is not modified');
+  assert.throws(() => renameProjectorTensor(Buffer.from('GGUF without the tensor')), /no v\.patch_embd\.weight tensor/);
+});
+
+test('the projector harness page embeds the projector fixtures', () => {
+  const page = renderHarness({ scenario: 'projector', worker: false, projector: { failures: 5, leakTolerance: 4096 } });
+  assert.match(page, /"projector":\{"failures":5,"leakTolerance":4096\}/);
+  assert.match(page, /if \(scenario === 'projector'\)/);
 });

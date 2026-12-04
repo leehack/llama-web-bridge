@@ -30,3 +30,8 @@ export const INVALID_GRAMMAR_ERROR_TEXT =
 // text, so the facade rethrows it as it does an invalid grammar.
 export const LAZY_GRAMMAR_REJECTED_ERROR_TEXT =
   'The lazy grammar rejected the text that triggered it';
+
+// The core reports this when mtmd rejects a projector. The worker that reported
+// it is still healthy and any other core would reject the same file, so the
+// facade rethrows it instead of restarting the worker or leaving it.
+export const PROJECTOR_LOAD_FAILED_TEXT = 'Failed to load multimodal projector';
