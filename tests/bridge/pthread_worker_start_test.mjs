@@ -257,8 +257,24 @@ test('an abandoned start releases its pool and refuses late cross-origin workers
   assert.equal(state.workers.length, 1);
   assert.equal(state.blobs.length, 1);
 
-  const sameOrigin = new URL('https://app.test/untouched.js');
-  assert.equal(new start.Worker(sameOrigin, OPTIONS).url, sameOrigin);
+  assert.throws(() => new start.Worker('https://app.test/late.js', OPTIONS), /core initialization was abandoned/);
+});
+
+test('an abandoned direct start terminates only its own pool and refuses late workers', (t) => {
+  const state = stub(t);
+  const adopted = createPthreadWorkerStart();
+  const abandoned = createPthreadWorkerStart();
+  const url = new URL('https://app.test/core.js');
+  const live = new adopted.Worker(url, OPTIONS);
+  const stale = new abandoned.Worker(url, OPTIONS);
+  adopted.settle(true);
+  abandoned.settle(false);
+  assert.throws(() => new abandoned.Worker(url, OPTIONS), /core initialization was abandoned/);
+  const late = new adopted.Worker(url, OPTIONS);
+  assert.equal(late.url, url);
+  assert.deepEqual(state.workers.map((worker) => worker.terminated), [false, true, false]);
+  assert.equal(state.blobs.length, 0);
+  assert.equal(state.listeners, 0);
 });
 
 test('two starts share nothing but the blob URL: one refusal does not touch the other', async (t) => {

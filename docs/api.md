@@ -244,7 +244,7 @@ it.
 | `workerCompletionTimeoutMs` | `number` | Worker `createCompletion()` request timeout. Defaults to 6 minutes. |
 | `workerTextToSpeechTimeoutMs` | `number` | Timeout for a worker text-to-speech request. Defaults to 20 minutes and is refreshed by progress events. |
 | `workerGenerationStallTimeoutMs` | `number` | Worker generation timeout without token events. Explicit positive values are clamped to 5 seconds–5 minutes. Without an override, the timeout is 90 seconds for text and 180 seconds for media. The media timer is disabled when the remembered `nGpuLayers` request is zero, or when the request is absent and metadata reports zero GPU layers. |
-| `coreInitTimeoutMs` | `number` | Timeout while initializing the Emscripten core module. |
+| `coreInitTimeoutMs` | `number` | Timeout while initializing the Emscripten core module. A core the bridge loaded that finishes after the timeout, or after `dispose()`, is retired with its pthread workers; a `coreModuleFactory` core is left to the application. |
 | `cacheName` | `string` | Cache Storage name used by model prefetch/load helpers. Defaults to `llamadart-webgpu-model-cache-v1`. |
 | `threads` | `number` | Requested llama.cpp thread count. The bridge caps this to the compiled pthread pool, and to one thread for a single-thread core on a page that is not isolated. |
 | `threadsBatch` | `number` | Requested batch thread count; defaults to `threads`. |

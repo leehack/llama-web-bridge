@@ -3,7 +3,7 @@ import test from 'node:test';
 
 import { launchArgs, parseArgs, renderHarness, renderTrackedCore } from '../../scripts/smoke/core_release.mjs';
 
-test('core release smoke defaults to both cases on the threaded wasm32 core', () => {
+test('core release smoke defaults to all lifecycle cases on the threaded wasm32 core', () => {
   const args = parseArgs([]);
   assert.equal(args.threading, 'default');
   assert.equal(args.memoryMode, 'wasm32');
@@ -16,6 +16,8 @@ test('core release smoke accepts single-thread, wasm64 and case selections', () 
   assert.equal(args.threading, 'single');
   assert.equal(args.memoryMode, 'wasm64');
   assert.equal(args.case, 'abort');
+  assert.equal(parseArgs(['--case', 'init-timeout']).case, 'init-timeout');
+  assert.equal(parseArgs(['--case', 'dispose-during-init']).case, 'dispose-during-init');
   assert.throws(() => parseArgs(['--case', 'invalid']), /invalid choice/);
 });
 

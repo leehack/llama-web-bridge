@@ -4,6 +4,7 @@
 
 - Keep log-level updates working while a retired bridge worker is being replaced.
 - Require an absolute `assetBaseUrl` in blob workers so webpack does not resolve relative asset paths against build-machine files.
+- Stop the pthread workers and retire the Wasm core of a bridge-loaded core whose initialization timed out or was abandoned by `dispose()`, including same-origin threaded and single-thread cores. A disposed runtime no longer adopts a core that finishes initializing afterwards.
 
 ## v0.1.96 - 2026-11-27
 
