@@ -2347,6 +2347,10 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
       }
     }
 
+    if (sampling.ignoreEos && this._workerProxy) {
+      // Multimodal setup can replace the worker. Probe the one handling generation.
+      requireCompletionCapabilities(sampling, await this._getCompletionCapabilitiesUnlocked());
+    }
     if (!this._workerProxy) {
       return this._runtime!.createCompletion(prompt, options);
     }

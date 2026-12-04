@@ -164,6 +164,11 @@ EMSCRIPTEN_KEEPALIVE int32_t llamadart_webgpu_begin_generation(
       prompt_penalty_mode);
 }
 
+// Consumed by the next begin or generate call, including a rejected begin.
+EMSCRIPTEN_KEEPALIVE void llamadart_webgpu_set_next_ignore_eos() {
+  g_next_ignore_eos = true;
+}
+
 // Sets the grammar root and laziness that the next begin_generation or
 // generate call consumes, and clears its triggers. A strict grammar starting
 // at "root" needs no call. Returns 0, or -1 after set_error() for an empty
@@ -245,7 +250,7 @@ EMSCRIPTEN_KEEPALIVE const char * llamadart_webgpu_completion_capabilities_json(
       "{\"presencePenalty\":true,\"minP\":true,\"thinkingBudget\":true,"
       "\"thinkingBudgetPauseGrammar\":true,\"thinkingBudgetMultiEnd\":true,"
       "\"penaltyPromptTokens\":true,\"penaltyPromptTokensWithGrammar\":true,\"lazyGrammar\":true,"
-      "\"speculativeDecoding\":{";
+      "\"ignoreEos\":true,\"speculativeDecoding\":{";
   bool first = true;
   for (const auto & strategy : strategies) {
     if (!first) {

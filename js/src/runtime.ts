@@ -5380,6 +5380,9 @@ export class LlamaWebGpuBridgeRuntime {
     if (typeof core._llamadart_webgpu_begin_generation_multi_end_bytes !== 'function') {
       capabilities.thinkingBudgetMultiEnd = false;
     }
+    if (typeof core._llamadart_webgpu_set_next_ignore_eos !== 'function') {
+      capabilities.ignoreEos = false;
+    }
     return capabilities;
   }
 
@@ -5441,6 +5444,9 @@ export class LlamaWebGpuBridgeRuntime {
       if (sampling.thinkingBudget?.pauseGrammar === false) {
         // After _setNextGrammar, which restores the default.
         this._core!.ccall('llamadart_webgpu_set_next_grammar_reasoning_pause', null, ['number'], [0]);
+      }
+      if (sampling.ignoreEos) {
+        this._core!.ccall('llamadart_webgpu_set_next_ignore_eos', null, [], []);
       }
       const beginRc = Number(
         await this._core!.ccall(

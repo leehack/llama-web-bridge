@@ -18,6 +18,7 @@ const validation = begin.match(/  if \(prompt_penalty_mode < 0[^]*?return -2;\n 
 assert.ok(gate && validation, 'actual production mode selection and validation must be compiled');
 const fixture = `
 #include <cassert>
+#include <cmath>
 #include <cstdint>
 #include <memory>
 #include <vector>
@@ -30,12 +31,21 @@ struct llama_sampler {
 using llama_token = int;
 using llama_sampler_ptr = std::unique_ptr<llama_sampler>;
 struct llama_sampler_chain_params {};
+struct llama_logit_bias { llama_token token; float bias; };
 struct { void * vocab = nullptr; } g_state;
 std::vector<int> g_pending_media;
 void set_error(const char *) {}
 llama_sampler_chain_params llama_sampler_chain_default_params() { return {}; }
 llama_sampler * llama_sampler_chain_init(llama_sampler_chain_params) { return new llama_sampler{0, {}, {}}; }
 int llama_vocab_n_tokens(void *) { return 100; }
+bool llama_vocab_is_eog(void *, llama_token token) { return token == 2 || token == 17; }
+llama_sampler * llama_sampler_init_logit_bias(int vocab, int count, const llama_logit_bias * bias) {
+  assert(vocab == 100);
+  assert(count == 2);
+  assert(bias[0].token == 2 && bias[0].bias == -INFINITY);
+  assert(bias[1].token == 17 && bias[1].bias == -INFINITY);
+  return new llama_sampler{9, {}, {}};
+}
 llama_sampler * llama_sampler_init_penalties(int, int, float, float, float) { return new llama_sampler{1, {}, {}}; }
 void llama_sampler_accept(llama_sampler * s, int token) { s->accepted.push_back(token); }
 void llama_sampler_chain_add(llama_sampler * s, llama_sampler * child) { s->children.push_back(child); }
@@ -54,7 +64,8 @@ void check(const char * grammar, int prompt_penalty_mode, bool seeds) {
 ${gate}
   llama_sampler grammar_sampler{8, {}, {}};
   llama_sampler_ptr chain(create_sampler(0.8f, 40, 0.95f, 0.1f, 1.1f, 0.5f, 1,
-      new llama_sampler{2, {}, {}}, penalty_prompt_tokens));
+      false, new llama_sampler{2, {}, {}}, penalty_prompt_tokens));
+  assert(chain->children.front()->kind == 1);
   bool saw_penalties = false, saw_reasoning = false;
   for (auto * child : chain->children) {
     if (child->kind == 1) {
@@ -68,6 +79,9 @@ ${gate}
   assert(saw_penalties && saw_reasoning && grammar_sampler.accepted.empty());
 }
 int main() {
+  llama_sampler_ptr biased(create_sampler(0.8f, 40, 0.95f, 0.1f, 1.1f, 0.5f, 1,
+      true, nullptr, {}));
+  assert(biased->children.front()->kind == 9);
   check(nullptr, 0, true);
   check(nullptr, 1, false);
   check("root", 0, false);

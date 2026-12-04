@@ -20,6 +20,7 @@ struct pending_media {
 bool g_backend_initialized = false;
 bool g_has_webgpu = false;
 bool g_generation_active = false;
+bool g_active_ignore_eos = false;
 bool g_cancel_requested = false;
 llama_sampler * g_active_sampler = nullptr;
 // Kept out of g_active_sampler's chain so sample_next_token() can apply it
@@ -132,6 +133,7 @@ struct grammar_request {
   std::vector<common_grammar_trigger> triggers;
 };
 grammar_request g_next_grammar;
+bool g_next_ignore_eos = false;
 
 // One speculative generation. Sequence 0 of the target memory holds
 // `history`. `id_last` was sampled but is not decoded yet. `output` holds the

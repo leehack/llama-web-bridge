@@ -80,6 +80,7 @@ export interface LlamaCoreModule {
   _llamadart_webgpu_decision_capabilities_json?: unknown;
   // Present only in builds that apply presence penalty and Min-P.
   _llamadart_webgpu_completion_capabilities_json?: unknown;
+  _llamadart_webgpu_set_next_ignore_eos?: unknown;
   _llamadart_webgpu_embedding_capabilities_json?: unknown;
   _llamadart_webgpu_embed_parts_to_json?: unknown;
   // Present only in builds that return generated and detokenized text as bytes.

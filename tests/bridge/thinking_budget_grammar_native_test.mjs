@@ -164,6 +164,7 @@ llama_sampler * g_active_sampler = nullptr;
 llama_sampler * g_active_reasoning_budget = nullptr;
 bool g_active_grammar_pauses_while_reasoning = true;
 bool g_active_grammar_lazy = false;
+bool g_active_ignore_eos = false;
 llama_tokens g_active_grammar_replay_end = {51, 52};
 llama_tokens replayed;
 bool grammar_accepts_token(llama_token) { return true; }
@@ -171,7 +172,11 @@ bool accept_generation_grammar(llama_token token) {
   replayed.push_back(token);
   return true;
 }
-void set_error(const std::string &) { assert(false); }
+std::string sampling_error;
+void set_error(const std::string & error) {
+  assert(g_active_ignore_eos);
+  sampling_error = error;
+}
 llama_token_data next_candidate;
 bool apply_generation_samplers(bool, llama_token_data_array & out, int32_t) {
   out.data = &next_candidate;
@@ -294,6 +299,10 @@ int main() {
   accept(active.get(), 52);
   assert((replayed == llama_tokens{51, 52}));
   g_active_grammar = nullptr;
+  g_active_ignore_eos = true;
+  next_candidate = {51, -INFINITY};
+  assert(sample_next_token() == LLAMA_TOKEN_NULL);
+  assert(sampling_error == "No finite candidate remains with ignoreEos");
   delete grammar.release();
 }
 `;
