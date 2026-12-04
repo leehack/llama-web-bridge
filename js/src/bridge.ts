@@ -30,7 +30,7 @@ import {
   staleLoraAdapterError,
 } from './internal/lora.ts';
 import { cloneModelSource, hasModelSource, normalizeAbsoluteUrl, resolveModelSource, resolvePartUrls } from './internal/model_source.ts';
-import { isBridgeResolvedAsset, resolveCoreAssets, resolveWorkerAsset } from './default_assets.ts';
+import { isBridgeResolvedAsset, resolveAssetBaseUrl, resolveCoreAssets, resolveWorkerAsset } from './default_assets.ts';
 import type { BridgeConfig } from './default_assets.ts';
 import { CALLER_MODEL_SOURCE_URL, describeCallerModelSource } from './internal/caller_model_source.ts';
 import { ModelStagingError, jsBackedStagingMode } from './internal/model_staging.ts';
@@ -267,6 +267,9 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
 
   constructor(config: BridgeConfig = {}) {
     validateGpuLayerRequest(config.nGpuLayers);
+    if (!config.coreModuleFactory && !config._coreAssetSources) {
+      resolveAssetBaseUrl(config);
+    }
     this._config = config;
     this._runtime = null;
     this._workerProxy = null;

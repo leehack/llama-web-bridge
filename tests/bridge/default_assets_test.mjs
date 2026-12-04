@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import ts from 'typescript';
 import { LlamaWebGpuBridge } from '../../js/src/bridge.ts';
+import { resolveCoreAssets, resolveWorkerAsset } from '../../js/src/default_assets.ts';
 import { createPthreadWorkerStart, PTHREAD_WORKER_HOOK } from '../../js/src/internal/worker_start.ts';
 import { LlamaWebGpuBridgeRuntime } from '../../js/src/runtime.ts';
 
@@ -69,6 +70,54 @@ test('a relative assetBaseUrl resolves against the calling worker', (t) => {
   const bridge = new LlamaWebGpuBridge({ disableWorker: true, assetBaseUrl: '../runtime' });
   assert.equal(bridge._workerModuleUrl(), 'https://app.test/runtime/llama_webgpu_bridge_worker.js');
   assert.equal(bridge._workerConfig().wasmUrl, 'https://app.test/runtime/llama_webgpu_core.wasm');
+});
+
+test('relative assetBaseUrl requires a resolvable document or worker URL', async (t) => {
+  const worker = t.mock.method(LlamaWebGpuBridge.prototype, '_createWorkerProxy', () => {
+    throw new Error('unexpected worker startup');
+  });
+  const fallback = t.mock.method(LlamaWebGpuBridge.prototype, '_disableWorkerFallback', () => {});
+  const previousWorker = Object.getOwnPropertyDescriptor(globalThis, 'Worker');
+  const previousLocation = Object.getOwnPropertyDescriptor(globalThis, 'location');
+  Object.defineProperty(globalThis, 'Worker', { configurable: true, value: class {} });
+  t.after(() => {
+    if (previousWorker) Object.defineProperty(globalThis, 'Worker', previousWorker);
+    else delete globalThis.Worker;
+    if (previousLocation) Object.defineProperty(globalThis, 'location', previousLocation);
+    else delete globalThis.location;
+  });
+  const config = { assetBaseUrl: './stock?private=value' };
+  const invalidBase = (error) => error instanceof TypeError
+    && /absolute URL/i.test(error.message)
+    && !/stock|private|value/.test(String(error))
+    && error.cause === undefined;
+
+  for (const location of [undefined, { href: 'blob:https://app.test/worker-id' }]) {
+    Object.defineProperty(globalThis, 'location', { configurable: true, value: location });
+    await t.test(location ? 'blob worker' : 'no location', async () => {
+      assert.throws(() => resolveWorkerAsset(config), invalidBase);
+      assert.throws(() => resolveCoreAssets(config), invalidBase);
+      assert.throws(() => new LlamaWebGpuBridge(config), invalidBase);
+      assert.throws(() => new LlamaWebGpuBridge({ ...config, disableWorker: true }), invalidBase);
+      await assert.rejects(new LlamaWebGpuBridgeRuntime(config)._ensureCore(), invalidBase);
+      assert.equal(worker.mock.callCount(), 0);
+      assert.equal(fallback.mock.callCount(), 0);
+    });
+  }
+
+  assert.throws(() => new LlamaWebGpuBridge({ assetBaseUrl: 'blob:https://app.test/stock' }), invalidBase);
+  for (const assetBaseUrl of ['', ' ']) {
+    assert.equal(resolveWorkerAsset({ assetBaseUrl }).url, asset('llama_webgpu_bridge_worker.js'));
+    assert.equal(resolveCoreAssets({ assetBaseUrl }).wasmUrl, asset('llama_webgpu_core.wasm'));
+  }
+  const absolute = new LlamaWebGpuBridge({ disableWorker: true, assetBaseUrl: 'https://cdn.test/stock' });
+  assert.equal(absolute._workerConfig().wasmUrl, 'https://cdn.test/stock/llama_webgpu_core.wasm');
+  await absolute.dispose();
+  const factory = new LlamaWebGpuBridge({
+    ...config, coreModuleFactory: async () => ({ ccall: () => 0 }),
+  });
+  await factory._runtime._ensureCore();
+  await factory.dispose();
 });
 
 test('an app-owned worker gets base URLs only when the caller requests them', async (t) => {

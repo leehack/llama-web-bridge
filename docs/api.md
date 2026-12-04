@@ -226,7 +226,7 @@ it.
 
 | Option | Type | Description |
 | --- | --- | --- |
-| `assetBaseUrl` | `string` | Directory for omitted bridge worker, core JS and Wasm URLs. Relative values resolve against the document base or the calling worker's URL. The trailing slash is optional. Explicit per-file URLs take precedence. |
+| `assetBaseUrl` | `string` | Directory for omitted bridge worker, core JS and Wasm URLs. Relative values resolve against the document base or the calling worker's URL. Use an absolute directory URL in `blob:` workers and other contexts without a resolvable base URL. The trailing slash is optional. Explicit per-file URLs take precedence. |
 | `coreModuleUrl` | `string` | URL for the wasm32 Emscripten JS loader, usually `llama_webgpu_core.js`. |
 | `coreModuleUrlMem64` | `string` | URL for the optional wasm64 Emscripten JS loader. |
 | `wasmUrl` | `string` | URL for the wasm32 `llama_webgpu_core.wasm` binary. |

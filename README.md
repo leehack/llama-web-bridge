@@ -90,8 +90,10 @@ export default {
 If your bundler does not emit `new URL(..., import.meta.url)` assets, as with
 standalone esbuild, serve the package's `dist/` runtime files together at a
 static URL. Pass `{ assetBaseUrl: '/webgpu-bridge/' }` if that is where they are
-served. The base can also be an absolute CDN directory URL. Explicit per-file
-URLs take precedence.
+served. The base can also be an absolute CDN directory URL. App-owned `blob:`
+workers require an absolute `assetBaseUrl`, such as
+`new URL('/webgpu-bridge/', location.origin).href`. Explicit per-file URLs take
+precedence.
 
 ### Custom core factory
 
