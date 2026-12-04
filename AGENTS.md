@@ -61,6 +61,7 @@ The scripts below live in `scripts/smoke/` unless a different path is shown.
 | --- | --- |
 | Core disposal, retirement, or core pre/post JS | `core_release.mjs` on both memory modes and threading modes |
 | Native abort or trap recovery | `core_abort_recovery.mjs` with default and single threading |
+| Projector load recovery | `core_abort_recovery.mjs --case projector` on both memory and threading modes, and `multimodal.mjs` |
 | State persistence or workflows | `state_persistence.mjs` on wasm32 and wasm64, threaded and single-threaded |
 | Worker startup or core URLs | `cross_origin_assets.mjs` |
 | Streaming downloads and retry integrity | `resume_integrity.mjs` |
@@ -150,7 +151,14 @@ The scripts below live in `scripts/smoke/` unless a different path is shown.
   upstream signatures change. It also names the model load entry, model loader
   constructors, and tensor loading functions and is applied to
   `llama.cpp`, `llama-model-loader.cpp`, and `llama-model.cpp` so llama.cpp can
-  unwind a failed load and free partial allocations. Do not widen it with
+  unwind a failed load and free partial allocations. It also names
+  `mtmd_init_from_file`, the `mtmd_context` and `mtmd_model_loader`
+  constructors, `mtmd_model_load` and its load lambda, and the loader's
+  `load_tensors`, applied to `tools/mtmd/mtmd.cpp` and `mtmd-model.cpp`, so a
+  rejected projector rejects `loadMultimodalProjector()` instead of aborting the
+  core. Configuration fails when their source markers change, and the
+  `llamadart_projector_unwind_symbols` build target fails when `libmtmd.a` no
+  longer defines an allowed mtmd name. Do not widen it with
   `-fexceptions` or `-fwasm-exceptions`: whole-TU catching puts `invoke_*`
   trampolines and their ASYNCIFY instrumentation on hot paths, and Wasm EH
   conflicts with ASYNCIFY.

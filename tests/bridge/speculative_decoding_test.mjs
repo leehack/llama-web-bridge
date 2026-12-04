@@ -632,6 +632,12 @@ const CASES = [
       '_ZN18llama_model_loaderC2EP12gguf_contextPFvP11ggml_tensorPvES4_RKNSt3__212basic_stringIcNS7_11char_traitsIcEENS7_9allocatorIcEEEERNS7_6vectorISD_NSB_ISD_EEEEP8_IO_FILE15llama_load_modebbbPK23llama_model_kv_overridePK32llama_model_tensor_buft_override',
       '_ZN18llama_model_loader13load_all_dataEP12ggml_contextRNSt3__26vectorIP19ggml_backend_bufferNS2_9allocatorIS5_EEEEPNS3_INS2_10unique_ptrI11llama_mlockNS2_14default_deleteISB_EEEENS6_ISE_EEEEPFbfPvESI_',
       '_ZN16llama_model_base12load_tensorsER18llama_model_loader',
+      'mtmd_init_from_file',
+      '_ZN12mtmd_contextC2EPKcPK11llama_modelRK19mtmd_context_paramsb',
+      '_Z15mtmd_model_loadPKcRK17mtmd_model_paramsP24ggml_backend_buffer_type',
+      '_ZZ15mtmd_model_loadPKcRK17mtmd_model_paramsP24ggml_backend_buffer_typeENK3$_0clE13mtmd_modality',
+      '_ZN17mtmd_model_loaderC2EPKcbPFbfPvES2_',
+      '_ZN17mtmd_model_loader12load_tensorsER10mtmd_modelP24ggml_backend_buffer_typeb',
     ]);
     for (const name of speculativeWrappers) {
       assert.match(wrappers, new RegExp(`extern "C" __attribute__\\(\\(noinline\\)\\)[^\\n]*\\n${name}\\(`), `${name} must stay noinline`);
@@ -664,6 +670,25 @@ const CASES = [
     );
     assert.match(loadDraft, /const init_failure_log log\(kModelLoadFailure\);\s+llama_model \* model = llama_model_load_from_file/);
     assert.match(loadDraft, /"the draft model does not fit in memory: " \+ reason/);
+  }],
+
+  ['projector load failures unwind through mtmd and the build checks every allowed mtmd name', () => {
+    assert.match(cmake, /function\(llamadart_enable_projector_load_unwind filename\)[\s\S]*?PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON\)\s+set_property\(SOURCE "\$\{source\}" DIRECTORY "\$\{MTMD_DIR\}"\s+APPEND PROPERTY COMPILE_OPTIONS "\$\{LLAMADART_WEBGPU_EXCEPTION_CATCHING_ALLOWED\}"\)/);
+    for (const marker of [
+      String.raw`llamadart_enable_projector_load_unwind(mtmd.cpp
+    "mtmd_context \\* mtmd_init_from_file\\(const char \\* mmproj_fname,"
+    "try {[ \t\r\n]*return new mtmd_context\\(mmproj_fname, text_model, ctx_params\\)"`,
+      String.raw`"models = mtmd_model_load\\(mmproj_fname, model_params, buft\\)")`,
+      String.raw`llamadart_enable_projector_load_unwind(mtmd-model.cpp`,
+      String.raw`"auto load = \\[&\\]\\(mtmd_modality modality\\) {"`,
+      String.raw`"void load_tensors\\(mtmd_model & model, ggml_backend_buffer_type_t buft, bool no_alloc\\) {")`,
+    ]) {
+      assert.ok(cmake.includes(marker), `configuration does not check ${marker}`);
+    }
+    assert.match(cmake, /add_custom_target\(llamadart_projector_unwind_symbols ALL[\s\S]*?"-DARCHIVE=\$<TARGET_FILE:mtmd>"[\s\S]*?-DFILTER=mtmd[\s\S]*?cmake\/verify_unwind_symbols\.cmake"[\s\S]*?DEPENDS mtmd\s+VERBATIM\)/);
+    const verify = readFileSync(path.join(rootDir, 'cmake/verify_unwind_symbols.cmake'), 'utf8');
+    assert.match(verify, /execute_process\(COMMAND "\$\{NM\}" --defined-only "\$\{ARCHIVE\}"/);
+    assert.match(verify, /message\(FATAL_ERROR "EXCEPTION_CATCHING_ALLOWED names \$\{name\}, which \$\{ARCHIVE\} does not define"\)/);
   }],
 
   ['a draft context that cannot be allocated is freed by llama.cpp and names smaller batches or memory64', () => {

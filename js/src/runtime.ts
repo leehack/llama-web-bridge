@@ -4,6 +4,7 @@ import { createAbortError, throwIfAborted } from './internal/abort.ts';
 import {
   GENERATION_ALREADY_ACTIVE_MESSAGE,
   GENERATION_ALREADY_ACTIVE_RC,
+  PROJECTOR_LOAD_FAILED_TEXT,
   defaultModelCacheName,
 } from './internal/constants.ts';
 import {
@@ -4018,7 +4019,7 @@ export class LlamaWebGpuBridgeRuntime {
           throw new ModelStagingError('MODEL_READ_FAILED', 'Failed to read the multimodal projector: ' + reason);
         }
         if (rc !== 0) {
-          throw new Error(this._coreErrorMessage('Failed to load multimodal projector', rc));
+          throw new Error(this._coreErrorMessage(PROJECTOR_LOAD_FAILED_TEXT, rc));
         }
         projectorLoaded = true;
 

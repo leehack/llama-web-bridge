@@ -5,6 +5,7 @@ import { embeddingAssetVersion, embeddingCapabilitiesFrom, missingEmbeddingCapab
 import { NO_COMPLETION_CAPABILITIES, completionCapabilitiesFrom, requireCompletionCapabilities, resolveCompletionSamplingOptions } from './internal/completion_options.ts';
 import {
   INVALID_GRAMMAR_ERROR_TEXT,
+  PROJECTOR_LOAD_FAILED_TEXT,
   LAZY_GRAMMAR_REJECTED_ERROR_TEXT,
   bridgeDisposedError,
 } from './internal/constants.ts';
@@ -2592,10 +2593,14 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
     } catch (error) {
       this._throwIfOperationCancelled(error, 'Projector operation was cancelled.');
       this._throwIfWorkerCoreRetired(error);
-      if (!startedWithWorker || this._isNonRetryableLoadError(error)) {
+      const reason = serializeWorkerError(error);
+      if (
+        !startedWithWorker
+        || this._isNonRetryableLoadError(error)
+        || reason.startsWith(PROJECTOR_LOAD_FAILED_TEXT)
+      ) {
         throw error;
       }
-      const reason = serializeWorkerError(error);
       this._emitBridgeWarn(
         `llamadart: multimodal worker setup failed (${reason}).`,
       );

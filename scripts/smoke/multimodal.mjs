@@ -30,6 +30,7 @@ import {
 const DESCRIPTION = 'Real-model browser smoke for multimodal bridge prompt ingestion.';
 const DEFAULT_MODEL_CACHE = '~/.cache/llama-web-bridge/multimodal-smoke-models';
 const MODES = Object.freeze(['direct runtime', 'worker runtime']);
+const TRUNCATED_MMPROJ_BYTES = 4096;
 const QWEN35_MODEL_SHA256 = 'bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517';
 
 export function renderHarness(checkTokenizerMetadata = false) {
@@ -112,6 +113,26 @@ export function renderHarness(checkTokenizerMetadata = false) {
               \`\${mode} tokenizer.ggml.\${key} expected \${JSON.stringify(expected)}, got \${JSON.stringify(actual)}\`);
           }
         }
+        // A projector the core rejects must leave the same core, and the same
+        // worker, ready for the valid projector and image inference below.
+        const coreBefore = bridge._runtime?._core ?? null;
+        const workerBefore = bridge._workerProxy ?? null;
+        const rejection = await bridge.loadMultimodalProjector('/truncated-mmproj.gguf')
+          .then(() => null, (error) => String(error?.message ?? error));
+        assert(rejection !== null, \`\${mode} loaded a truncated projector\`);
+        assert(rejection.startsWith('Failed to load multimodal projector'),
+          \`\${mode} rejected a truncated projector with: \${rejection}\`);
+        assert(!bridge._coreRetirements, \`\${mode} retired the core after a rejected projector\`);
+        if (disableWorker) {
+          assert(coreBefore !== null && bridge._runtime?._core === coreBefore,
+            \`\${mode} replaced the core after a rejected projector\`);
+        } else {
+          assert(workerBefore !== null && bridge._workerProxy === workerBefore,
+            \`\${mode} replaced the worker after a rejected projector\`);
+          assert(bridge._workerFallbackReason == null,
+            \`\${mode} left the worker after a rejected projector: \${bridge._workerFallbackReason}\`);
+        }
+
         await bridge.loadMultimodalProjector('/multimodal-mmproj.gguf');
         assert(bridge.supportsVision(), \`\${mode} did not report vision support\`);
 
@@ -207,6 +228,7 @@ export function renderHarness(checkTokenizerMetadata = false) {
           mode,
           elapsedMs: Math.round(performance.now() - startedAt),
           output: outputText.slice(0, 160),
+          projectorRejection: rejection,
           promptTextTokens,
           usage,
           imageResizeDiagnostic: runtimeNotes
@@ -338,6 +360,10 @@ export async function main(argv = process.argv.slice(2)) {
     await copyBridgeArtifacts(distDir, webRoot);
     await fsp.copyFile(modelPath, path.join(webRoot, 'multimodal-model.gguf'));
     await fsp.copyFile(mmprojPath, path.join(webRoot, 'multimodal-mmproj.gguf'));
+    // The pinned projector's GGUF header is longer than this prefix, so the core fails
+    // to read it.
+    const mmproj = await fsp.readFile(mmprojPath);
+    await fsp.writeFile(path.join(webRoot, 'truncated-mmproj.gguf'), mmproj.subarray(0, TRUNCATED_MMPROJ_BYTES));
     await fsp.writeFile(path.join(webRoot, 'index.html'), renderHarness(checkTokenizerMetadata), 'utf8');
     if (artifactsDir !== null) {
       await fsp.mkdir(artifactsDir, { recursive: true });
