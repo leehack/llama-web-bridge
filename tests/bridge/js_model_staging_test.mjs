@@ -2824,6 +2824,97 @@ for (const method of ['loadModelFromUrl', 'loadMultimodalProjector']) {
   });
 }
 
+async function waitFor(condition) {
+  for (let i = 0; i < 50; i++) {
+    if (condition()) return;
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  throw new Error('condition was not reached');
+}
+
+function answerCalls(proxy, worker) {
+  const driver = workerDriver(proxy, worker);
+  const postMessage = worker.postMessage.bind(worker);
+  worker.postMessage = (message) => {
+    postMessage(message);
+    if (message.type === 'call') {
+      queueMicrotask(() => driver.reply(message.id, message.method === 'dispose' ? null : 1));
+    }
+  };
+  return driver;
+}
+
+for (const method of ['loadModelFromUrl', 'loadMultimodalProjector']) {
+  test(`${method} checks the staging capability only after a delayed worker ready`, async () => {
+    for (const capable of [false, true]) {
+      await withStubWorkerEnvironment(async ({ workers }) => {
+        const bridge = createRealWorkerBridge({ userAgent: SAFARI_26, jsBackedModelStaging: true });
+        const proxy = bridge._workerProxy;
+        const driver = answerCalls(proxy, workers[0]);
+        let settled = false;
+        try {
+          const load = bridge[method]('https://models.test/model.gguf');
+          load.then(() => { settled = true; }, () => { settled = true; });
+          await new Promise((resolve) => setImmediate(resolve));
+          assert.equal(settled, false);
+          assert.equal(driver.calls().length, 0);
+
+          driver.ready(capable ? { supportsJsBackedModelStaging: true } : {});
+          if (capable) {
+            assert.equal(await load, 1);
+            assert.deepEqual(driver.calls().map((call) => call.method), [method]);
+          } else {
+            await assert.rejects(load, (error) => (
+              error instanceof ModelStagingError && error.code === 'MODEL_STAGING_UNSUPPORTED'
+            ));
+            assert.equal(driver.calls().length, 0);
+          }
+          assert.equal(bridge._workerProxy, proxy);
+          assert.equal(bridge._runtime, null);
+          assert.equal(workers.length, 1);
+        } finally {
+          await bridge.dispose();
+        }
+      });
+    }
+  });
+
+  test(`${method} rechecks the staging capability on a replacement worker`, async () => {
+    for (const replacementCapable of [false, true]) {
+      await withStubWorkerEnvironment(async ({ workers }) => {
+        const bridge = createRealWorkerBridge({ userAgent: SAFARI_26, jsBackedModelStaging: true });
+        const retiredProxy = bridge._workerProxy;
+        const retiredDriver = answerCalls(retiredProxy, workers[0]);
+        retiredDriver.ready({ supportsJsBackedModelStaging: true });
+        retiredProxy._worker.onmessage({ data: { type: 'core-retired' } });
+        try {
+          const load = bridge[method]('https://models.test/model.gguf');
+          await waitFor(() => workers.length === 2);
+          const proxy = bridge._workerProxy;
+          assert.notEqual(proxy, retiredProxy);
+          const driver = answerCalls(proxy, workers[1]);
+          driver.ready(replacementCapable ? { supportsJsBackedModelStaging: true } : {});
+          if (replacementCapable) {
+            assert.equal(await load, 1);
+            assert.deepEqual(driver.calls().map((call) => call.method), [method]);
+          } else {
+            await assert.rejects(load, (error) => (
+              error instanceof ModelStagingError && error.code === 'MODEL_STAGING_UNSUPPORTED'
+            ));
+            assert.equal(driver.calls().length, 0);
+          }
+          assert.deepEqual(retiredDriver.calls().map((call) => call.method), ['dispose']);
+          assert.equal(bridge._workerProxy, proxy);
+          assert.equal(bridge._runtime, null);
+          assert.equal(workers.length, 2);
+        } finally {
+          await bridge.dispose();
+        }
+      });
+    }
+  });
+}
+
 test('staging errors keep their type whenever staging can be active', async () => {
   const stagingError = new ModelStagingError('MODEL_STAGING_ALLOCATION_FAILED', 'out of memory');
   for (const [config, typed] of [
