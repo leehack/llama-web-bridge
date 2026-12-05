@@ -175,8 +175,21 @@ test('release candidates require an owner issue and an upstream issue, PR, or pi
   verifyReleaseLinks(fixture(t, { entry: links }).patches);
   const commit = 'a'.repeat(40);
   const blob = 'https://github.com/ggml-org/llama.cpp/blob/';
-  verifyReleaseLinks(fixture(t, { entry: { ...links, upstream: blob + commit + '/src/upload.cpp#L2-L4' } }).patches);
-  for (const upstream of [blob + 'main/src/upload.cpp#L2-L4', blob + commit + '/src/upload.cpp']) {
+  for (const anchor of ['#L2-L4', '#L2', '#L4-L4']) {
+    verifyReleaseLinks(fixture(t, { entry: { ...links, upstream: blob + commit + '/src/upload.cpp' + anchor } }).patches);
+  }
+  for (const upstream of [
+    blob + 'main/src/upload.cpp#L2-L4',
+    blob + commit + '/src/upload.cpp',
+    'https://gitlab.com/ggml-org/llama.cpp/blob/' + commit + '/src/upload.cpp#L2-L4',
+    'https://github.com/other-org/llama.cpp/blob/' + commit + '/src/upload.cpp#L2-L4',
+    blob + commit + '/src/../upload.cpp#L2-L4',
+    blob + commit + '/./src/upload.cpp#L2',
+    blob + commit + '/src//upload.cpp#L2',
+    blob + commit + '/src/upload.cpp/#L2',
+    blob + commit + '/src\\upload.cpp#L2',
+    blob + commit + '/src/upload.cpp#L10-L2',
+  ]) {
     assert.throws(() => verifyReleaseLinks(fixture(t, { entry: { ...links, upstream } }).patches), /series\.json/);
   }
 });
