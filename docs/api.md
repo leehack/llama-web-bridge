@@ -365,7 +365,8 @@ batch sizes, memory mapping/locking, KV cache types, flash attention, RoPE and
 device split settings. It changes GPU placement to CPU and retains the existing
 memory32 preference and transfer safeguards for recovery. Thread counts remain
 subject to the replacement core's pool. Recovery
-continues to refuse active LoRA adapters and speculative generation.
+continues to refuse active LoRA adapters and speculative generation. A replacement worker or the main-thread fallback
+reloads a recovered model on CPU as well.
 
 ### `preflightCore()`
 

@@ -198,6 +198,12 @@ interface WorkerFallbackGlobals {
   __llamadartBridgeWorkerFallbackReason?: string;
 }
 
+function hasGenerationCpuRecovery(metadata: ModelMetadata | null | undefined) {
+  const notes = String(metadata?.['llamadart.webgpu.runtime_notes'] ?? '').split(';');
+  return metadata?.['llamadart.webgpu.n_gpu_layers'] === '0'
+    && notes.includes('generation_recovery_cpu_applied');
+}
+
 // Operations that reject with "No model loaded" on a bridge without a model.
 // Decision calls are left out: they report it as their own `no-model` code.
 function validateGpuLayerRequest(value: unknown) {
@@ -959,6 +965,13 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
 
     this._loadedModelUrl = normalizedUrl;
     this._loadedModelOptions = this._sanitizeModelLoadOptions(options);
+    // The load's Safari probe can already have recovered generation to CPU
+    // (outside Apple Safari's JS-backed staging, where recovery is disabled).
+    // Only a worker's snapshot describes this load; a direct runtime's is
+    // captured after the operation, and direct models are never replayed.
+    if (this._workerProxy && hasGenerationCpuRecovery(this._metadata)) {
+      this._loadedModelOptions.nGpuLayers = 0;
+    }
     this._loadedMmProjUrl = null;
     this._loadedMmProjOptions = undefined;
     this._forgetLoraAdapters();
@@ -971,6 +984,15 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
       this._activeOperation.modelOptions = { ...this._loadedModelOptions };
       this._activeOperation.projectorSource = null;
     }
+  }
+
+  /**
+   * The worker reloaded the model on CPU after generation failed on the GPU,
+   * so a replay into a replacement worker or the main thread must load it on
+   * CPU too. The bridge configuration stays as is for later models.
+   */
+  _keepLoadedModelOnCpu() {
+    this._loadedModelOptions = { ...(this._loadedModelOptions || {}), nGpuLayers: 0 };
   }
 
   _forgetLoadedModel() {
@@ -1656,6 +1678,9 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
 
     if (state.metadata && typeof state.metadata === 'object') {
       this._metadata = state.metadata;
+      if (hasModelSource(this._loadedModelUrl) && hasGenerationCpuRecovery(state.metadata)) {
+        this._keepLoadedModelOnCpu();
+      }
     }
     if (Number.isFinite(state.contextSize)) {
       this._contextSize = Number(state.contextSize);
