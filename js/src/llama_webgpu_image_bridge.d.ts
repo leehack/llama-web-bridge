@@ -101,6 +101,11 @@ export interface ImageModelFiles {
 
 export interface ImageModelLoadOptions {
   files: ImageModelFiles;
+  /**
+   * Aborting rejects with an `AbortError` until the core starts loading the
+   * model. The core cannot be interrupted, so a later abort is ignored and the
+   * load still resolves.
+   */
   signal?: AbortSignal;
 }
 
@@ -130,7 +135,7 @@ export interface ImageGenerationProgress {
 }
 
 export interface ImageGenerationOptions {
-  /** Aborting cancels the generation between sampling steps. */
+  /** Aborting cancels the generation between sampling steps, including before it starts. */
   signal?: AbortSignal;
   onProgress?: (progress: ImageGenerationProgress) => void;
 }
@@ -156,11 +161,21 @@ export declare class LlamaWebGpuImageBridge {
   imageModelSize(url: string): Promise<number | null>;
   /** Reads at most 16 MiB from the OPFS copy of a model file. */
   readImageModelRange(url: string, offset: number, length: number): Promise<Uint8Array>;
+  /**
+   * Mounts prefetched files and loads them. The bridge does not inspect the
+   * checkpoint: one without a TAESD or `vae` file decodes all-white (full-VAE
+   * SD-Turbo is the known case), so refuse those before calling.
+   */
   loadImageModel(options: ImageModelLoadOptions): Promise<ImageModelLoadResult>;
   generateImage(request: ImageGenerationRequest, options?: ImageGenerationOptions): Promise<GeneratedImage>;
-  /** Cancels the running generation between sampling steps; it rejects with an `AbortError`. */
+  /**
+   * Cancels the running generation between sampling steps; it rejects with an
+   * `AbortError`. A no-op when none is running in the worker yet, including
+   * right after `generateImage()` returns its promise; use `signal` for that.
+   */
   cancelImageGeneration(): void;
+  /** Rejects with code `DISPOSED` after `dispose()`. */
   unloadImageModel(): Promise<void>;
-  /** Terminates the worker. Pending calls reject with code `DISPOSED`. */
+  /** Terminates the worker. Pending calls and later calls reject with code `DISPOSED`. */
   dispose(): Promise<void>;
 }

@@ -96,6 +96,7 @@ export class LlamaWebGpuImageBridge {
   declare _worker: Worker | null;
   declare _workerBlobUrl: string | null;
   declare _ready: Promise<void> | null;
+  declare _rejectReady: ((error: Error) => void) | null;
   declare _pending: Map<number, PendingCall>;
   declare _nextId: number;
   declare _disposed: boolean;
@@ -110,6 +111,7 @@ export class LlamaWebGpuImageBridge {
     this._worker = null;
     this._workerBlobUrl = null;
     this._ready = null;
+    this._rejectReady = null;
     this._pending = new Map();
     this._nextId = 1;
     this._disposed = false;
@@ -155,6 +157,7 @@ export class LlamaWebGpuImageBridge {
   async generateImage(request: ImageGenerationRequest, options: ImageGenerationOptions = {}): Promise<GeneratedImage> {
     const json = coreRequest(request);
     const onProgress = typeof options.onProgress === 'function' ? options.onProgress : undefined;
+    this._requireNotDisposed();
     if (!this._worker) throw new ImageGenerationError('NO_MODEL_LOADED', 'Load an image model before generating.');
     return await this._call('generate', [json], {
       signal: options.signal,
@@ -167,7 +170,8 @@ export class LlamaWebGpuImageBridge {
   }
 
   async unloadImageModel(): Promise<void> {
-    if (!this._worker || this._disposed) return;
+    this._requireNotDisposed();
+    if (!this._worker) return;
     await this._call('unload', []);
   }
 
@@ -175,6 +179,10 @@ export class LlamaWebGpuImageBridge {
     if (this._disposed) return;
     this._disposed = true;
     this._stopWorker(new ImageGenerationError('DISPOSED', 'The image bridge was disposed.'));
+  }
+
+  _requireNotDisposed() {
+    if (this._disposed) throw new ImageGenerationError('DISPOSED', 'The image bridge was disposed.');
   }
 
   _requireStorage() {
@@ -203,6 +211,7 @@ export class LlamaWebGpuImageBridge {
     }
     this._worker = worker;
     const ready = new Promise<void>((resolve, reject) => {
+      this._rejectReady = reject;
       worker.onmessage = (event: MessageEvent<ImageWorkerResponse>) => {
         const message = event.data;
         if (message?.type === 'ready') resolve();
@@ -224,6 +233,9 @@ export class LlamaWebGpuImageBridge {
     const worker = this._worker;
     this._worker = null;
     this._ready = null;
+    // A call still waiting for `ready` is not pending yet; settle it here.
+    this._rejectReady?.(error);
+    this._rejectReady = null;
     worker?.terminate();
     if (this._workerBlobUrl) URL.revokeObjectURL(this._workerBlobUrl);
     this._workerBlobUrl = null;
@@ -265,9 +277,10 @@ export class LlamaWebGpuImageBridge {
   }
 
   async _call(method: ImageWorkerMethod, args: unknown[], { signal, onEvent }: CallOptions = {}): Promise<unknown> {
-    if (this._disposed) throw new ImageGenerationError('DISPOSED', 'The image bridge was disposed.');
+    this._requireNotDisposed();
     throwIfAborted(signal, 'Image bridge call was cancelled.');
     await this._startWorker();
+    this._requireNotDisposed();
     const worker = this._worker;
     if (!worker) throw new ImageGenerationError('WORKER_FAILED', 'The image worker stopped.');
     if (signal?.aborted) throw createAbortError('Image bridge call was cancelled.');

@@ -1986,7 +1986,13 @@ not stored rejects with `MODEL_NOT_PREFETCHED`.
 `UNSUPPORTED` (and `unsupportedReasons`) before anything is fetched when the
 capability check fails, `MODEL_NOT_PREFETCHED` when a file is not stored, and
 `MODEL_LOAD_FAILED` with stable-diffusion.cpp's last error when the core
-rejects the model.
+rejects the model. `signal` rejects the load with an `AbortError` until the
+core starts loading; the core cannot be interrupted, so a later abort is
+ignored and the load resolves.
+
+The bridge does not inspect the checkpoint. A checkpoint loaded without a
+`taesd` or `vae` file decodes all-white images (full-VAE SD-Turbo is the known
+case), so callers must refuse it before loading; llamadart's Dart layer does.
 
 ### `generateImage(request, options?)`
 
@@ -1998,13 +2004,17 @@ receives `{ stage, completed, total }` as stable-diffusion.cpp reports it
 (`sampling` counts steps). `signal` and `cancelImageGeneration()` cancel
 between sampling steps and before the decode; the call rejects with an
 `AbortError`, and the next generation runs normally. A single step cannot be
-interrupted. A failed generation rejects with `GENERATION_FAILED`.
+interrupted. `cancelImageGeneration()` only reaches a generation already
+running in the worker, so it does nothing when called before one starts (for
+example right after `generateImage()` returns); pass `signal` to cancel from
+the start. A failed generation rejects with `GENERATION_FAILED`.
 
 ### `unloadImageModel()` and `dispose()`
 
 `unloadImageModel()` frees the image context and closes its files; the core
-stays for the next load. `dispose()` terminates the worker; pending calls and
-later calls reject with `DISPOSED`.
+stays for the next load. `dispose()` terminates the worker, including one that
+is still starting; pending calls and later calls, including
+`unloadImageModel()`, reject with `DISPOSED`.
 
 ### `ImageGenerationError`
 

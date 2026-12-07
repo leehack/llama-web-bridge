@@ -15,6 +15,7 @@ class FakeSyncHandle {
     const bytes = this.file.bytes.subarray(at, at + buffer.byteLength);
     buffer.set(bytes);
     this.file.reads += 1;
+    globalThis.__fakeSdCoreState?.syncReads.push(buffer.byteLength);
     return bytes.byteLength;
   }
   write(buffer, { at }) {
@@ -126,6 +127,10 @@ function fakeCore(state) {
         case 'llamadart_sd_webgpu_free': return Promise.resolve();
         case 'llamadart_sd_webgpu_load': return (async () => {
           const request = JSON.parse(args[0]);
+          if (state.loadRc) {
+            lastError = 'bad model';
+            return state.loadRc;
+          }
           state.loadRequest = request;
           const reader = files.get(request.model_path);
           const head = new Uint8Array(4);
@@ -182,14 +187,20 @@ class FakeWorker {
     state.workers.push(this);
     this.url = url;
     this.options = options;
+    // Like a browser, a terminated worker neither receives nor sends messages.
     this.host = createImageWorkerHost((message, transfer = []) => {
+      if (this.terminated) return;
       const copy = structuredClone(message, { transfer });
-      setTimeout(() => this.onmessage?.({ data: copy }), 0);
+      setTimeout(() => { if (!this.terminated) this.onmessage?.({ data: copy }); }, 0);
     });
+    if (state.startupError) {
+      setTimeout(() => this.onerror?.({ message: state.startupError, preventDefault() {} }), 0);
+    }
   }
   postMessage(message) {
+    if (this.terminated || state.startupError) return;
     const copy = structuredClone(message);
-    setTimeout(() => void this.host(copy), 0);
+    setTimeout(() => { if (!this.terminated) void this.host(copy); }, 0);
   }
   terminate() { this.terminated = true; }
 }
@@ -206,7 +217,7 @@ const MODEL_BYTES = Uint8Array.from({ length: 1000 }, (_, i) => i % 251);
 
 beforeEach(() => {
   for (const name of GLOBALS) savedGlobals[name] = Object.getOwnPropertyDescriptor(globalThis, name);
-  state = { calls: [], workers: [], coreImports: 0, moduleLoads: 0, fetches: [], adapter: adapter() };
+  state = { calls: [], syncReads: [], workers: [], coreImports: 0, moduleLoads: 0, fetches: [], adapter: adapter() };
   setGlobal('__fakeSdCoreState', state);
   coreUrl = `data:text/javascript,${encodeURIComponent(coreModuleSource(testNumber += 1))}`;
   const root = new FakeDirectory();
@@ -382,6 +393,77 @@ test('load mounts the OPFS files, generates, cancels between steps and unloads',
   await bridge.dispose();
   assert.equal(state.workers[0].terminated, true);
   assert.equal((await rejection(bridge.imageModelSize(MODEL))).code, 'DISPOSED');
+  assert.equal((await rejection(bridge.unloadImageModel())).code, 'DISPOSED');
+  assert.equal((await rejection(bridge.generateImage({ prompt: 'fox' }))).code, 'DISPOSED');
+});
+
+async function settlesWithin(promise, ms = 500) {
+  let timer;
+  const timeout = new Promise((resolve) => { timer = setTimeout(() => resolve('PENDING'), ms); });
+  try {
+    return await Promise.race([promise.then(() => 'RESOLVED', (error) => error), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+test('dispose while the worker is starting rejects every waiting call with DISPOSED', async () => {
+  const bridge = newBridge();
+  const calls = [
+    bridge.imageModelSize(MODEL),
+    bridge.prefetchImageModel(MODEL),
+    bridge.readImageModelRange(MODEL, 0, 1),
+  ];
+  await bridge.dispose();
+  for (const call of calls) assert.equal((await settlesWithin(call)).code, 'DISPOSED');
+  assert.equal(state.workers.length, 1);
+  assert.equal(state.workers[0].terminated, true);
+  assert.equal((await rejection(bridge.imageModelSize(MODEL))).code, 'DISPOSED');
+  assert.equal(state.workers.length, 1, 'a disposed bridge starts no worker');
+});
+
+test('a worker that fails while starting rejects its calls and the next call starts a fresh worker', async () => {
+  const bridge = newBridge();
+  state.startupError = 'boom';
+  const calls = [bridge.imageModelSize(MODEL), bridge.prefetchImageModel(MODEL)];
+  for (const call of calls) {
+    const error = await settlesWithin(call);
+    assert.equal(error.code, 'WORKER_FAILED');
+    assert.match(error.message, /boom/);
+  }
+  assert.equal(state.workers[0].terminated, true);
+  state.startupError = undefined;
+  assert.equal(await bridge.imageModelSize(MODEL), null);
+  assert.equal(state.workers.length, 2);
+  await bridge.dispose();
+});
+
+test('a failed core load and a missing second file release every OPFS reader', async () => {
+  const bridge = newBridge();
+  const TAESD = 'https://example.test/models/taesd.gguf';
+  await bridge.prefetchImageModel(MODEL);
+  state.loadRc = 3;
+  const failed = await rejection(bridge.loadImageModel({ files: { model: MODEL } }));
+  assert.equal(failed.code, 'MODEL_LOAD_FAILED');
+  assert.match(failed.message, /bad model/);
+  assert.equal(state.locks.held.size, 0, 'a rejected core load closes and unlinks its files');
+  state.loadRc = 0;
+
+  const missing = await rejection(bridge.loadImageModel({ files: { model: MODEL, taesd: TAESD } }));
+  assert.equal(missing.code, 'MODEL_NOT_PREFETCHED');
+  assert.equal(state.locks.held.size, 0, 'a reader opened before the missing file is closed');
+
+  assert.deepEqual((await bridge.loadImageModel({ files: { model: MODEL } })).files, { model: 1000 });
+  await bridge.dispose();
+});
+
+test('load reads the model through the read-ahead window', async () => {
+  const bridge = newBridge();
+  await bridge.prefetchImageModel(MODEL);
+  await bridge.loadImageModel({ files: { model: MODEL } });
+  assert.deepEqual(state.modelHead, [0, 1, 2, 3]);
+  assert.deepEqual(state.syncReads, [1000], 'the 4-byte loader read is served by one window read');
+  await bridge.dispose();
 });
 
 test('a pending generation rejects with DISPOSED when the bridge is disposed', async () => {
@@ -436,5 +518,8 @@ test('the OPFS reader serves small reads from its read-ahead window', () => {
   assert.deepEqual(read(96, 4), [96, 97, 98, 99]);
   assert.deepEqual(read(0, 40), Array.from({ length: 40 }, (_, i) => i), 'reads past the window go direct');
   assert.equal(file.reads, 4);
+  let windowBuffer;
+  reader.read(4, 4, (bytes) => { windowBuffer = bytes.buffer; });
   reader.close();
+  assert.equal(windowBuffer.byteLength, 0, 'closing releases the read-ahead window');
 });
