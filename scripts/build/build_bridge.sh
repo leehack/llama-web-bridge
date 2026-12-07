@@ -11,6 +11,10 @@ BUILD_DIR="${BUILD_DIR:-$ROOT_DIR/.build/webgpu_bridge}"
 MEM64_BUILD_DIR="${MEM64_BUILD_DIR:-$ROOT_DIR/.build/webgpu_bridge_mem64}"
 SINGLE_THREAD_BUILD_DIR="${SINGLE_THREAD_BUILD_DIR:-$ROOT_DIR/.build/webgpu_bridge_st}"
 SINGLE_THREAD_MEM64_BUILD_DIR="${SINGLE_THREAD_MEM64_BUILD_DIR:-$ROOT_DIR/.build/webgpu_bridge_mem64_st}"
+DEFAULT_SD_CPP_DIR="$ROOT_DIR/third_party/stable_diffusion_cpp"
+SIBLING_SD_CPP_DIR="$ROOT_DIR/../stable-diffusion.cpp"
+SD_CPP_DIR="${SD_CPP_DIR:-$DEFAULT_SD_CPP_DIR}"
+SD_BUILD_DIR="${SD_BUILD_DIR:-$ROOT_DIR/.build/sd_webgpu_core}"
 OUT_DIR="${OUT_DIR:-$ROOT_DIR/dist}"
 CMAKE_BUILD_TYPE="${CMAKE_BUILD_TYPE:-Release}"
 SKIP_JS_CHECK="${WEBGPU_BRIDGE_SKIP_JS_CHECK:-0}"
@@ -47,6 +51,8 @@ Requirements:
   emcmake, emcc     Emscripten SDK matching emsdk.version in PATH
   cmake             CMake configure/build driver
   llama.cpp         Source checkout via LLAMA_CPP_DIR or ../llama.cpp
+  stable-diffusion.cpp  For WEBGPU_BRIDGE_VARIANT=sd: checkout matching stable_diffusion_cpp.version,
+                    with its ggml submodule, via SD_CPP_DIR or ../stable-diffusion.cpp
 
 Environment variables:
   LLAMA_CPP_DIR      Path to llama.cpp source checkout (default: third_party/llama_cpp, then ../llama.cpp)
@@ -54,10 +60,13 @@ Environment variables:
   MEM64_BUILD_DIR    CMake build directory for the optional wasm64 build (default: .build/webgpu_bridge_mem64)
   SINGLE_THREAD_BUILD_DIR  CMake build directory for the optional single-thread wasm32 build (default: .build/webgpu_bridge_st)
   SINGLE_THREAD_MEM64_BUILD_DIR  CMake build directory for the optional single-thread wasm64 build (default: .build/webgpu_bridge_mem64_st)
+  SD_CPP_DIR         Path to stable-diffusion.cpp source checkout (default: third_party/stable_diffusion_cpp, then ../stable-diffusion.cpp)
+  SD_BUILD_DIR       CMake build directory for the stable-diffusion.cpp core (default: .build/sd_webgpu_core)
   OUT_DIR            Output directory for built assets (default: dist)
   CMAKE_BUILD_TYPE   CMake build type (default: Release)
   WEBGPU_BRIDGE_SKIP_JS_CHECK  Skip JS checks and use the checked-in wrappers (default: 0)
-  WEBGPU_BRIDGE_VARIANT  Build one core: wasm32, wasm64, wasm32_st, or wasm64_st (default: empty)
+  WEBGPU_BRIDGE_VARIANT  Build one core: wasm32, wasm64, wasm32_st, wasm64_st, or sd for the
+                     stable-diffusion.cpp core (default: empty, the llama.cpp cores only)
   WEBGPU_BRIDGE_BUILD_MEM64  Build optional wasm64 artifacts (1/0)
   WEBGPU_BRIDGE_BUILD_SINGLE_THREAD  Build optional no-pthreads _st artifacts (1/0)
   WEBGPU_BRIDGE_MEM64_MAX_MEMORY  wasm64 max linear memory bytes (default: 12884901888)
@@ -75,7 +84,7 @@ USAGE
 fi
 
 case "$VARIANT" in
-  ""|wasm32|wasm64|wasm32_st|wasm64_st) ;;
+  ""|wasm32|wasm64|wasm32_st|wasm64_st|sd) ;;
   *) echo "error: invalid WEBGPU_BRIDGE_VARIANT: $VARIANT" >&2; exit 1 ;;
 esac
 
@@ -106,6 +115,43 @@ node "$BRIDGE_DIR/scripts/build/verify_emscripten_version.mjs"
 if ! command -v cmake >/dev/null 2>&1; then
   echo "error: cmake not found in PATH"
   exit 1
+fi
+
+if [[ "$VARIANT" == "sd" ]]; then
+  if [[ ! -f "$SD_CPP_DIR/CMakeLists.txt" && -f "$SIBLING_SD_CPP_DIR/CMakeLists.txt" ]]; then
+    SD_CPP_DIR="$SIBLING_SD_CPP_DIR"
+  fi
+  if [[ ! -f "$SD_CPP_DIR/CMakeLists.txt" ]]; then
+    echo "error: stable-diffusion.cpp source not found at: $SD_CPP_DIR"
+    exit 1
+  fi
+  echo "[bridge] verifying the stable-diffusion.cpp checkout against stable_diffusion_cpp.version"
+  node "$BRIDGE_DIR/scripts/build/stable_diffusion_cpp_pin.mjs" verify "$SD_CPP_DIR"
+
+  mkdir -p "$SD_BUILD_DIR" "$OUT_DIR"
+  echo "[bridge] configuring the stable-diffusion.cpp core with emcmake"
+  emcmake cmake \
+    -S "$BRIDGE_DIR/sd" \
+    -B "$SD_BUILD_DIR" \
+    -DSD_CPP_DIR="$SD_CPP_DIR" \
+    -DCMAKE_BUILD_TYPE="$CMAKE_BUILD_TYPE" \
+    -DLLAMADART_SD_WEBGPU_STACK_SIZE="$STACK_SIZE" \
+    -DLLAMADART_SD_WEBGPU_PTHREAD_POOL_SIZE="$PTHREAD_POOL_SIZE"
+
+  echo "[bridge] building the stable-diffusion.cpp core"
+  cmake --build "$SD_BUILD_DIR" -j "$(nproc 2>/dev/null || sysctl -n hw.logicalcpu 2>/dev/null || echo 4)"
+
+  for file in sd_webgpu_core.js sd_webgpu_core.wasm; do
+    if [[ ! -f "$SD_BUILD_DIR/artifacts/$file" ]]; then
+      echo "error: expected build output $file was not found"
+      exit 1
+    fi
+    cp "$SD_BUILD_DIR/artifacts/$file" "$OUT_DIR/$file"
+  done
+  echo "[bridge] done"
+  echo "  - $OUT_DIR/sd_webgpu_core.js"
+  echo "  - $OUT_DIR/sd_webgpu_core.wasm"
+  exit 0
 fi
 
 if [[ ! -f "$LLAMA_CPP_DIR/CMakeLists.txt" && -f "$SIBLING_LLAMA_CPP_DIR/CMakeLists.txt" ]]; then

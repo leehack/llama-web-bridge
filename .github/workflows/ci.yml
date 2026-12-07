@@ -248,6 +248,168 @@ jobs:
           # Smoke jobs consume these on "Re-run failed jobs", which GitHub allows for 30 days.
           retention-days: 30
 
+  build-sd-core:
+    name: Build stable-diffusion.cpp core
+    needs: [changes]
+    if: needs.changes.outputs.native == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Resolve Emscripten SDK pin
+        run: |
+          EMSCRIPTEN_VERSION="$(node scripts/build/verify_emscripten_version.mjs --print-pin)"
+          echo "EMSCRIPTEN_VERSION=${EMSCRIPTEN_VERSION}" >> "$GITHUB_ENV"
+          echo "Using Emscripten ${EMSCRIPTEN_VERSION}"
+
+      - name: Clone stable-diffusion.cpp source
+        id: sd-source
+        run: |
+          node scripts/build/stable_diffusion_cpp_pin.mjs clone third_party/stable_diffusion_cpp
+          echo "upstream=$(git -C third_party/stable_diffusion_cpp rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      # The SD core's own inputs, so changes to the llama core alone restore it.
+      - name: Fingerprint SD core input tree
+        id: sd-inputs
+        run: |
+          set -euo pipefail
+          fingerprint="$(git ls-tree -r -z HEAD -- sd src/sd src/llama_webgpu_js_model_fs.cpp src/llama_webgpu_js_model_fs.js \
+            src/llama_webgpu_heap_model_blocks.h src/llama_webgpu_core_pthread_pre.js cmake/source_patches.cmake \
+            patches/stable-diffusion.cpp scripts/build stable_diffusion_cpp.version .github/workflows/ci.yml | sha256sum)"
+          empty_fingerprint="$(sha256sum </dev/null)"
+          if [[ "$fingerprint" == "$empty_fingerprint" || ! "${fingerprint%% *}" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "error: SD core input tree fingerprint is missing or invalid" >&2
+            exit 1
+          fi
+          echo "sha256=${fingerprint%% *}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore built SD core
+        id: sd-core-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/sd_webgpu_dist
+          key: sd-webgpu-core-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.EMSCRIPTEN_VERSION }}-${{ steps.sd-source.outputs.upstream }}-${{ steps.sd-inputs.outputs.sha256 }}
+
+      - name: Setup Emscripten SDK
+        if: steps.sd-core-cache.outputs.cache-hit != 'true'
+        env:
+          EMSDK_DIR: ${{ runner.temp }}/emsdk
+        run: |
+          git clone --depth 1 --branch "$EMSCRIPTEN_VERSION" https://github.com/emscripten-core/emsdk.git "$EMSDK_DIR"
+          "$EMSDK_DIR/emsdk" install "$EMSCRIPTEN_VERSION"
+          "$EMSDK_DIR/emsdk" activate "$EMSCRIPTEN_VERSION"
+          source "$EMSDK_DIR/emsdk_env.sh"
+          {
+            echo "PATH=$PATH"
+            echo "EMSDK=$EMSDK"
+            echo "EMSDK_NODE=$EMSDK_NODE"
+            if [ -n "${EM_CONFIG:-}" ]; then echo "EM_CONFIG=$EM_CONFIG"; fi
+          } >> "$GITHUB_ENV"
+
+      - name: Verify resolved Emscripten compiler
+        if: steps.sd-core-cache.outputs.cache-hit != 'true'
+        run: node scripts/build/verify_emscripten_version.mjs --emit-github-env "$GITHUB_ENV"
+
+      - name: Restore Emscripten cache
+        id: sd-emcache
+        if: steps.sd-core-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/emcache
+          key: emcache-v1-${{ runner.os }}-${{ runner.arch }}-sd-${{ env.EMSCRIPTEN_VERSION }}
+
+      - name: Install compiler cache
+        if: steps.sd-core-cache.outputs.cache-hit != 'true'
+        run: sudo apt-get update && sudo apt-get install -y ccache
+
+      - name: Restore compiler objects
+        id: sd-ccache
+        if: steps.sd-core-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/sd-webgpu-ccache
+          key: sd-webgpu-ccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.EMSCRIPTEN_VERSION }}-${{ steps.sd-source.outputs.upstream }}-${{ hashFiles('sd/CMakeLists.txt', 'cmake/source_patches.cmake', 'patches/stable-diffusion.cpp/*', 'scripts/build/source_patches.mjs', 'scripts/build/stable_diffusion_cpp_patches.mjs', 'src/sd/**', 'src/llama_webgpu_js_model_fs.*') }}
+          restore-keys: |
+            sd-webgpu-ccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.EMSCRIPTEN_VERSION }}-${{ steps.sd-source.outputs.upstream }}-
+
+      - name: Build SD core
+        if: steps.sd-core-cache.outputs.cache-hit != 'true'
+        env:
+          SD_CPP_DIR: third_party/stable_diffusion_cpp
+          SD_BUILD_DIR: ${{ runner.temp }}/sd-webgpu-build
+          CCACHE_DIR: ${{ runner.temp }}/sd-webgpu-ccache
+          CCACHE_MAXSIZE: 1G
+          CCACHE_COMPILERCHECK: content
+          EM_CACHE: ${{ runner.temp }}/emcache
+          EM_COMPILER_WRAPPER: ccache
+          OUT_DIR: ${{ runner.temp }}/sd_webgpu_dist
+          WEBGPU_BRIDGE_VARIANT: sd
+        run: |
+          ccache --zero-stats
+          trap 'ccache --show-stats' EXIT
+          ./scripts/build/build_bridge.sh
+
+      - name: Verify carried patches in built SD core
+        run: node scripts/build/stable_diffusion_cpp_patches.mjs verify third_party/stable_diffusion_cpp "$RUNNER_TEMP"/sd_webgpu_dist/sd_webgpu_core.wasm
+
+      - name: Install JS dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Check the SD patch series against the pinned checkout
+        env:
+          SD_CPP_DIR: third_party/stable_diffusion_cpp
+        run: node --test tests/build/stable_diffusion_cpp_patches_test.mjs
+
+      - name: Install Playwright Chromium
+        run: npx --no-install playwright install --only-shell chromium
+
+      # Hosted runners have no WebGPU adapter with shader-f16, so only the
+      # model-free cases run here; generation is qualified locally.
+      - name: Run SD core browser cases
+        env:
+          LLAMADART_SD_CORE_BROWSER_SMOKE: '1'
+          SD_CORE_DIST_DIR: ${{ runner.temp }}/sd_webgpu_dist
+        run: node --test tests/bridge/sd_core_browser_test.mjs
+
+      - name: Save built SD core
+        if: steps.sd-core-cache.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/sd_webgpu_dist
+          key: ${{ steps.sd-core-cache.outputs.cache-primary-key }}
+
+      - name: Save compiler objects
+        if: steps.sd-core-cache.outputs.cache-hit != 'true' && steps.sd-ccache.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/sd-webgpu-ccache
+          key: ${{ steps.sd-ccache.outputs.cache-primary-key }}
+
+      - name: Save Emscripten cache
+        if: steps.sd-core-cache.outputs.cache-hit != 'true' && steps.sd-emcache.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/emcache
+          key: ${{ steps.sd-emcache.outputs.cache-primary-key }}
+
+      - name: Upload SD core artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: sd-webgpu-core
+          path: |
+            ${{ runner.temp }}/sd_webgpu_dist/sd_webgpu_core.js
+            ${{ runner.temp }}/sd_webgpu_dist/sd_webgpu_core.wasm
+          if-no-files-found: error
+          retention-days: 30
+
   smoke-core:
     name: Core browser smokes
     needs: [changes, build-core]
@@ -647,7 +809,7 @@ jobs:
   ci-result:
     name: CI validation
     if: always()
-    needs: [changes, checks, build-core, smoke-core, smoke-resume, smoke-multimodal, smoke-grammar-qwen]
+    needs: [changes, checks, build-core, build-sd-core, smoke-core, smoke-resume, smoke-multimodal, smoke-grammar-qwen]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

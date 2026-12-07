@@ -1,0 +1,4 @@
+stable_diffusion_native_tag=v0.4.0-2
+upstream_tag=master-1104-5dcfa79
+upstream_commit=5dcfa79801213f23e27b3e83617350ebb8ea93aa
+ggml_commit=eeda9ec48fc84a3df0bb9dcc19ae9053075a2539

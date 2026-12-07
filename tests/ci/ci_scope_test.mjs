@@ -16,7 +16,7 @@ import { changedPaths, nativeRequired, validateResults } from '../../scripts/ci/
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const workflow = parseYaml(readFileSync(path.join(rootDir, '.github/workflows/ci.yml'), 'utf8'));
 const smokeJobs = ['smoke-core', 'smoke-resume', 'smoke-multimodal', 'smoke-grammar-qwen'];
-const nativeJobs = ['build-core', ...smokeJobs];
+const nativeJobs = ['build-core', 'build-sd-core', ...smokeJobs];
 
 // Documentation and tooling-only paths skip the native lane; everything else,
 // including unknown paths, keeps it.
@@ -235,6 +235,7 @@ const nativeJobs = ['build-core', ...smokeJobs];
   assert.deepEqual(build.strategy.matrix, { variant: ['wasm32', 'wasm64', 'wasm32_st', 'wasm64_st'] });
   assert.equal(build.strategy['fail-fast'], true);
   assert.deepEqual(build.needs, ['changes']);
+  assert.deepEqual(jobs['build-sd-core'].needs, ['changes']);
   for (const name of nativeJobs) {
     assert.equal(jobs[name].if, "needs.changes.outputs.native == 'true'", name);
   }
