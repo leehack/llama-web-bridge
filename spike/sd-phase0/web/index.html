@@ -1,0 +1,46 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>sd phase0</title>
+<pre id="log"></pre>
+<script type="module">
+const params = Object.fromEntries(new URLSearchParams(location.search));
+const log = (line) => { console.log(`[w969] ${line}`); document.getElementById('log').textContent += line + '\n'; };
+window.__stage = 'starting';
+
+async function adapterInfo() {
+  if (!navigator.gpu) return { available: false };
+  const adapter = await navigator.gpu.requestAdapter();
+  if (!adapter) return { available: false, reason: 'no adapter' };
+  const info = adapter.info ?? {};
+  return {
+    available: true, vendor: info.vendor, architecture: info.architecture,
+    features: [...adapter.features].sort(),
+    maxBufferSize: adapter.limits.maxBufferSize,
+    maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize,
+  };
+}
+
+try {
+  const gpu = await adapterInfo();
+  const result = await new Promise((resolve, reject) => {
+    const worker = new Worker('./worker.js', { type: 'module' });
+    worker.onmessage = (event) => {
+      const message = event.data;
+      if (message.type === 'log') log(message.line);
+      else if (message.type === 'stage') { window.__stage = message.stage; log(`stage: ${message.stage}`); }
+      else if (message.type === 'done') resolve(message.result);
+      else if (message.type === 'error') reject(new Error(message.error));
+    };
+    worker.onerror = (event) => reject(new Error(`worker error: ${event.message}`));
+    worker.postMessage({ type: 'run', params });
+  });
+  if (result.rgb) {
+    window.__rgb = result.rgb;
+    delete result.rgb;
+  }
+  window.__result = { ok: true, gpu, crossOriginIsolated, hardwareConcurrency: navigator.hardwareConcurrency, ...result };
+} catch (error) {
+  log(`failed: ${error?.stack ?? error}`);
+  window.__result = { ok: false, error: String(error?.stack ?? error) };
+}
+</script>

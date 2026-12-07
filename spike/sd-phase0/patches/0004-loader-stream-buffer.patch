@@ -1,0 +1,16 @@
+diff --git a/src/model_loader.cpp b/src/model_loader.cpp
+index af673eb..d7637ce 100644
+--- a/src/model_loader.cpp
++++ b/src/model_loader.cpp
+@@ -1192,6 +1192,11 @@ bool ModelLoader::load_tensors(on_new_tensor_cb_t on_new_tensor_cb,
+ 
+         auto load_worker = [&, file_path, is_zip]() {
+                 std::ifstream file;
++#ifdef __EMSCRIPTEN__
++                // Each refill of the default 4 KiB buffer is a call into the browser file system.
++                std::vector<char> io_buffer(256 * 1024);
++                file.rdbuf()->pubsetbuf(io_buffer.data(), static_cast<std::streamsize>(io_buffer.size()));
++#endif
+                 zip_t* zip = nullptr;
+                 if (is_zip) {
+                     zip = zip_open(file_path.c_str(), 0, 'r');

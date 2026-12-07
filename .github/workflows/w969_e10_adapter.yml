@@ -1,0 +1,22 @@
+name: w969 E10 hosted WebGPU adapter probe
+
+# llamadart#969 Phase 0 experiment only; runs on pushes to the experiment branch.
+on:
+  push:
+    branches: [w969-phase0]
+
+permissions:
+  contents: read
+
+jobs:
+  adapter:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci --no-audit --no-fund
+      - run: npx --no-install playwright install --with-deps --only-shell chromium
+      - run: node spike/sd-phase0/tools/e10_adapter.mjs

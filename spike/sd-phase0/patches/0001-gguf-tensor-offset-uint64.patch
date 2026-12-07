@@ -1,0 +1,13 @@
+diff --git a/src/model_io/gguf_reader_ext.h b/src/model_io/gguf_reader_ext.h
+index bf183f7..2b8a095 100644
+--- a/src/model_io/gguf_reader_ext.h
++++ b/src/model_io/gguf_reader_ext.h
+@@ -14,7 +14,7 @@ struct GGUFTensorInfo {
+     std::string name;
+     ggml_type type;
+     std::vector<int64_t> shape;
+-    size_t offset;
++    uint64_t offset;
+ };
+ 
+ enum class GGUFMetadataType : uint32_t {
