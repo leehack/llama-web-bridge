@@ -41,6 +41,22 @@ LLAMA_CPP_DIR=../llama.cpp OUT_DIR=dist ./scripts/build/build_bridge.sh
 variables the build reads, with their defaults; the docs do not repeat the
 list.
 
+The stable-diffusion.cpp WebGPU core for web image generation is a separate
+CMake project in `sd/` that is not published yet. Check out the upstream tag in
+`stable_diffusion_cpp.version` with its `ggml` submodule and build it on its own:
+
+```bash
+node scripts/build/stable_diffusion_cpp_pin.mjs clone ../stable-diffusion.cpp
+SD_CPP_DIR=../stable-diffusion.cpp OUT_DIR=dist WEBGPU_BRIDGE_VARIANT=sd ./scripts/build/build_bridge.sh
+LLAMADART_SD_CORE_BROWSER_SMOKE=1 SD_CORE_DIST_DIR=dist node --test tests/bridge/sd_core_browser_test.mjs
+```
+
+The browser test's model-free case runs in any Chromium. On a host with a
+`shader-f16` WebGPU adapter, set `SD_CORE_SDXS_MODEL_PATH` (and optionally
+`SD_CORE_SDXS_REFERENCE_PPM`, the native Metal image for the same request) to
+generate an SDXS image. [patches/stable-diffusion.cpp](patches/stable-diffusion.cpp/README.md)
+describes its carried patches.
+
 Bridge wrapper source lives under `js/src/`. `npm run build:js` regenerates the
 checked-in minified browser ESM bundles and declarations under `js/` and
 preserves the Vite and webpack ignore comments on the runtime core import.
@@ -823,5 +839,10 @@ per-variant ccache key also includes the llama.cpp commit and native build
 inputs. It can reuse objects from the same toolchain and upstream commit
 because ccache verifies compiler contents, source inputs, and compile flags.
 Only pushes to `main` save missing core, Emscripten, and ccache entries.
+The `build-sd-core` job builds the stable-diffusion.cpp core the same way,
+keyed by the verified stable-diffusion.cpp commit and a fingerprint of its own
+inputs, so a change to the llama.cpp cores alone restores it. It runs the
+model-free browser cases; hosted runners have no WebGPU adapter that can
+generate.
 Candidate and publication workflows do not consume these CI caches or use this
 change selector.

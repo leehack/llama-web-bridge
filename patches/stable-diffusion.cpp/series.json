@@ -1,0 +1,18 @@
+{
+  "patches": [
+    {
+      "file": "0001-gguf-tensor-offset-uint64.patch",
+      "target": "stable-diffusion",
+      "tracking": "https://github.com/leehack/llama-web-bridge/issues/380",
+      "upstream": "https://github.com/leejet/stable-diffusion.cpp/blob/5dcfa79801213f23e27b3e83617350ebb8ea93aa/src/model_io/gguf_reader_ext.h#L17",
+      "wasm_marker": "read 64-bit GGUF tensor offset failed"
+    },
+    {
+      "file": "0002-loader-calling-thread.patch",
+      "target": "stable-diffusion",
+      "tracking": "https://github.com/leehack/llama-web-bridge/issues/381",
+      "upstream": "https://github.com/leejet/stable-diffusion.cpp/blob/5dcfa79801213f23e27b3e83617350ebb8ea93aa/src/model_loader.cpp#L1177-L1189",
+      "wasm_marker": "loading tensors on the calling thread for WebGPU"
+    }
+  ]
+}

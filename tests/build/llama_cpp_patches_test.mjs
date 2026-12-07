@@ -272,6 +272,6 @@ test('the carried loader patch bounds the tensor read buffer and keeps WebGPU up
 test('a replaced llama.cpp source keeps its compile options and stays out of unity builds', () => {
   const cmake = readFileSync(path.join(root, 'CMakeLists.txt'), 'utf8');
   assert.match(cmake, /get_target_property\(llama_sources llama SOURCES\)\s+set\(patched "\$\{CMAKE_CURRENT_BINARY_DIR\}\/llama\.cpp-patched\/src\/\$\{filename\}"\)\s+if \("\$\{patched\}" IN_LIST llama_sources\)\s+set\(source "\$\{patched\}"\)/);
-  const patches = readFileSync(path.join(root, 'cmake/llama_cpp_patches.cmake'), 'utf8');
+  const patches = readFileSync(path.join(root, 'cmake/source_patches.cmake'), 'utf8');
   assert.match(patches, /set_source_files_properties\("\$\{output_dir\}\/\$\{relative\}"\s+DIRECTORY "\$\{source_dir\}" PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON\)/);
 });

@@ -1,0 +1,44 @@
+diff --git a/src/model_loader.cpp b/src/model_loader.cpp
+index 9e88711..921f001 100644
+--- a/src/model_loader.cpp
++++ b/src/model_loader.cpp
+@@ -1178,6 +1178,14 @@ bool ModelLoader::load_tensors(on_new_tensor_cb_t on_new_tensor_cb,
+         if (n_threads < 1) {
+             n_threads = 1;
+         }
++#ifdef __EMSCRIPTEN__
++        // WebGPU objects belong to the thread that created the device, so a
++        // worker thread cannot upload tensors to it.
++        if (n_threads > 1) {
++            LOG_DEBUG("loading tensors on the calling thread for WebGPU");
++            n_threads = 1;
++        }
++#endif
+         last_n_threads = n_threads;
+ 
+         std::atomic<size_t> tensor_idx(0);
+@@ -1185,8 +1193,7 @@ bool ModelLoader::load_tensors(on_new_tensor_cb_t on_new_tensor_cb,
+         std::vector<std::thread> workers;
+         std::mutex backend_tensor_set_mutex;
+ 
+-        for (int i = 0; i < n_threads; ++i) {
+-            workers.emplace_back([&, file_path, is_zip]() {
++        auto load_worker = [&, file_path, is_zip]() {
+                 std::ifstream file;
+                 zip_t* zip = nullptr;
+                 if (is_zip) {
+@@ -1393,7 +1400,13 @@ bool ModelLoader::load_tensors(on_new_tensor_cb_t on_new_tensor_cb,
+                 if (zip != nullptr) {
+                     zip_close(zip);
+                 }
+-            });
++        };
++        if (n_threads == 1) {
++            load_worker();
++        } else {
++            for (int i = 0; i < n_threads; ++i) {
++                workers.emplace_back(load_worker);
++            }
+         }
+ 
+         while (true) {

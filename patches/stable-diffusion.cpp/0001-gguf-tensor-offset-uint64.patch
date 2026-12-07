@@ -1,0 +1,22 @@
+diff --git a/src/model_io/gguf_reader_ext.h b/src/model_io/gguf_reader_ext.h
+index bf183f7..6e5e695 100644
+--- a/src/model_io/gguf_reader_ext.h
++++ b/src/model_io/gguf_reader_ext.h
+@@ -14,7 +14,7 @@ struct GGUFTensorInfo {
+     std::string name;
+     ggml_type type;
+     std::vector<int64_t> shape;
+-    size_t offset;
++    uint64_t offset;
+ };
+ 
+ enum class GGUFMetadataType : uint32_t {
+@@ -183,7 +183,7 @@ private:
+         info.type = static_cast<ggml_type>(type);
+ 
+         if (!safe_read(fin, info.offset))
+-            throw std::runtime_error("read tensor offset failed");
++            throw std::runtime_error("read 64-bit GGUF tensor offset failed");
+ 
+         return info;
+     }
