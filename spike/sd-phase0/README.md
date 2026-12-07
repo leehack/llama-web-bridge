@@ -32,3 +32,8 @@ node spike/sd-phase0/web/run_browser.mjs --build $W969_ROOT/variants/wasm-p12/bu
   --model <sdxs.gguf> --out <dir> --name <label> storage=bridge-opfs readAhead=16777216 runs=4
 node spike/sd-phase0/tools/compare.mjs <reference.ppm> <dir>/<label>.ppm
 ```
+
+`run_matrix.sh <out-dir>` runs the timed E3–E9 rows against the built
+variants (`W969_REF_SDXS` and `W969_REF_TURBO` name the native reference
+PPMs); `tools/e10_adapter.mjs` lists the WebGPU adapter per flag set and runs
+on hosted Ubuntu through `.github/workflows/w969_e10_adapter.yml`.
