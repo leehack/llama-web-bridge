@@ -2,8 +2,12 @@
 
 ## Unreleased
 
+## v0.1.98 - 2026-12-07
+
 - Publish the image generation entry: release assets and the npm package now carry `llama_webgpu_image_bridge.js`, its worker and declaration, and the stable-diffusion.cpp core `sd_webgpu_core.{js,wasm}` (npm subpaths `llama-web-bridge/image`, `llama-web-bridge/image-worker`, `llama-web-bridge/sd-core` and `llama-web-bridge/sd-core.wasm`). The manifest advertises worker-only wasm32 `capabilities.image_generation`, records the stable-diffusion-native release, the stable-diffusion.cpp and ggml commits and the carried patches under `stable_diffusion`, and lists `image_generation_webgpu` as unproven on hosted runners, which have no WebGPU adapter. The candidate and asset publication workflows take the stable-diffusion-native tag and the SHA-256 of its `manifest.json` and verify both against that release and `stable_diffusion_cpp.version`; `HARNESS_VERSION` is `5.6.0`.
 - Keep a model on CPU after generation recovery when a replacement worker or the main-thread fallback reloads it, instead of reloading it on the GPU and failing again.
+- Refuse to render a release manifest for an artifact over 48 MiB, so `sd_webgpu_core.wasm` (46,408,097 bytes today) stays under jsDelivr's per-file limit for the npm route, the only CDN route for that core. The README now shows how to load it from there.
+- Image generation qualification, recorded on an Apple M4 Max (Metal WebGPU adapter with `shader-f16`) against stable-diffusion-native `v0.4.0-2` Metal images for the same prompt and seed, 512x512: SDXS with 1 step took about 335 ms warm (about 446 ms cold) at PSNR 51.53 dB, and SD-Turbo with TAESD at 4 steps took about 2.1 s at PSNR 50.43 dB. Unload and reload from OPFS reproduced the pixels, and cancellation between steps followed by a new generation succeeded. Hosted runners have no WebGPU adapter, so `image_generation_webgpu` stays listed as unproven in the manifest.
 
 ## v0.1.97 - 2026-12-04
 
