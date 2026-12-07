@@ -907,6 +907,7 @@ test('test_candidate_prequalification_binds_true_governance_assertion', () => {
     },
     unproven_capabilities: {
       hardware_gpu_acceleration: 'unavailable-on-hosted-runners',
+      image_generation_webgpu: 'unavailable-on-hosted-runners',
       real_device_intelligibility: 'unproven',
       real_device_playback: 'unproven',
       speaker_reference_fidelity: 'unproven',

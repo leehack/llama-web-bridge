@@ -112,7 +112,8 @@ export const PHASE_RECORD_KEYS = Object.freeze([
 // 5.3.0: the heavy gates reject a worker mode that ran on the main thread.
 // 5.4.0: they also reject a worker mode whose model load fell back to it.
 // 5.5.0: candidate builds and gates include single-thread cores and non-isolated state smoke.
-export const HARNESS_VERSION = '5.5.0';
+// 5.6.0: candidates ship the image entry and SD core, and the manifest records their provenance.
+export const HARNESS_VERSION = '5.6.0';
 
 // --- small Python helpers ---------------------------------------------------
 
@@ -337,6 +338,7 @@ export const QUALIFICATION_SMOKES = Object.freeze([SPEECH_SMOKE, TTS_SMOKE]);
 // published.
 export const HARNESS_SOURCES = Object.freeze([
   'build/patch_wasm64_runtime.mjs',
+  'build/stable_diffusion_cpp_pin.mjs',
   'release/archive.mjs',
   'release/cli.mjs',
   'release/contract.mjs',
@@ -347,6 +349,7 @@ export const HARNESS_SOURCES = Object.freeze([
   'release/python_compat.mjs',
   'release/qualification.mjs',
   'release/qualify.mjs',
+  'release/stable_diffusion.mjs',
   'release/unicode15.mjs',
   'release/wav.mjs',
   'smoke/multimodal.mjs',

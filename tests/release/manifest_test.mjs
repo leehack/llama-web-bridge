@@ -13,12 +13,12 @@ import { ContractError } from '../../scripts/release/contract.mjs';
 import { parseArguments } from '../../scripts/release/cli.mjs';
 import { ARTIFACTS, OPTIONS, generate, renderManifestFiles } from '../../scripts/release/manifest.mjs';
 import { pyJsonDumps, pyJsonLoads } from '../../scripts/release/json.mjs';
-import { artifactBytes, coreWasm } from './core_wasm_fixture.mjs';
+import { SD_MANIFEST_ARGS, artifactBytes, coreWasm } from './core_wasm_fixture.mjs';
 import * as V0_1_53 from './manifest_v0_1_53_fixture.mjs';
 import { loadCandidate } from './publication_fixtures.mjs';
 
-// The capabilities of every published schema-v2 manifest (v0.1.44 to v0.1.46),
-// which loadCandidate must keep accepting.
+// The capabilities of every published schema-v2 manifest before the image
+// core, which a candidate must keep claiming.
 const PUBLISHED_CAPABILITIES = {
   wasm32: true,
   memory64: true,
@@ -65,6 +65,7 @@ function manifestArgs(outDir) {
     nativeReleaseTag: 'v0.2.0-1',
     nativeManifestSha256: 'c'.repeat(64),
     nativeCommit: 'd'.repeat(40),
+    ...SD_MANIFEST_ARGS,
     emscriptenVersion: '6.0.8',
     orchestratorCorrelationId: 'llamadart-pin:run-123',
     githubRunId: '123456789',
@@ -72,15 +73,21 @@ function manifestArgs(outDir) {
   };
 }
 
-test('test_published_manifests_still_pass_readback_validation', () => {
+test('candidates keep every published capability and add worker-only wasm32 image generation', () => {
   withTemporaryDirectory((outDir) => {
     generate(manifestArgs(outDir));
     const manifestPath = path.join(outDir, 'manifest.json');
     const manifest = pyJsonLoads(readFileSync(manifestPath, 'utf8'));
+    const capabilities = {
+      ...PUBLISHED_CAPABILITIES,
+      image_generation: { advertised: true, direct: false, worker: true, wasm32: true, memory64: false },
+    };
+    assert.deepEqual(manifest.capabilities, capabilities);
+    const [loaded] = loadCandidate(outDir);
+    assert.deepEqual(loaded.capabilities, capabilities);
     manifest.capabilities = PUBLISHED_CAPABILITIES;
     writeFileSync(manifestPath, pyJsonDumps(manifest));
-    const [loaded] = loadCandidate(outDir);
-    assert.deepEqual(loaded.capabilities, PUBLISHED_CAPABILITIES);
+    assert.throws(() => loadCandidate(outDir), /candidate manifest capabilities mismatch/);
   });
 });
 
@@ -111,6 +118,7 @@ test('test_generates_schema_v2_with_legacy_aliases_and_checksums', () => {
     });
     assert.deepEqual(manifest.unproven_capabilities, {
       hardware_gpu_acceleration: 'unavailable-on-hosted-runners',
+      image_generation_webgpu: 'unavailable-on-hosted-runners',
       real_device_intelligibility: 'unproven',
       real_device_playback: 'unproven',
       speaker_reference_fidelity: 'unproven',
@@ -145,21 +153,38 @@ test('test_generates_schema_v2_with_legacy_aliases_and_checksums', () => {
 
 // The real v0.1.53 candidate (see manifest_v0_1_53_fixture.mjs): Python's
 // manifest.json and sha256sums.txt bytes, the arguments that produced them,
-// and the digest and size of each built file.
+// and the digest and size of each built file. The fields added since (the
+// image generation capability, its unproven entry and the stable_diffusion
+// block) are removed before the comparison; every other byte must match.
 test('the Node generator reproduces the published v0.1.53 manifest.json and sha256sums.txt byte for byte', () => {
   const sha256 = (text) => createHash('sha256').update(text, 'utf8').digest('hex');
   assert.equal(sha256(V0_1_53.MANIFEST_JSON), V0_1_53.MANIFEST_JSON_SHA256);
   assert.equal(sha256(V0_1_53.SHA256SUMS), V0_1_53.SHA256SUMS_SHA256);
-  assert.deepEqual(ARTIFACTS.slice(-4), [
+  assert.deepEqual(ARTIFACTS.slice(7), [
     'llama_webgpu_core_st.js',
     'llama_webgpu_core_st.wasm',
     'llama_webgpu_core_mem64_st.js',
     'llama_webgpu_core_mem64_st.wasm',
+    'llama_webgpu_image_bridge.js',
+    'llama_webgpu_image_bridge_worker.js',
+    'llama_webgpu_image_bridge.d.ts',
+    'sd_webgpu_core.js',
+    'sd_webgpu_core.wasm',
   ]);
-  const args = parseArguments(['--out-dir', 'unused', ...V0_1_53.ARGV], { prog: 'generate_release_manifest.py', options: OPTIONS });
+  const sdArgv = [
+    '--sd-native-release-tag', SD_MANIFEST_ARGS.sdNativeReleaseTag,
+    '--sd-native-manifest-sha256', SD_MANIFEST_ARGS.sdNativeManifestSha256,
+    '--sd-native-commit', SD_MANIFEST_ARGS.sdNativeCommit,
+    '--source-dir', SD_MANIFEST_ARGS.sourceDir,
+  ];
+  const args = parseArguments(['--out-dir', 'unused', ...V0_1_53.ARGV, ...sdArgv], { prog: 'generate_release_manifest.py', options: OPTIONS });
   assert.deepEqual(V0_1_53.ARTIFACTS.map(({ name }) => name), ARTIFACTS.slice(0, 7));
   const rendered = renderManifestFiles(args, V0_1_53.ARTIFACTS);
-  assert.equal(rendered['manifest.json'], V0_1_53.MANIFEST_JSON);
+  const manifest = pyJsonLoads(rendered['manifest.json']);
+  delete manifest.capabilities.image_generation;
+  delete manifest.unproven_capabilities.image_generation_webgpu;
+  delete manifest.stable_diffusion;
+  assert.equal(`${pyJsonDumps(manifest, { indent: 2, sortKeys: true })}\n`, V0_1_53.MANIFEST_JSON);
   assert.equal(rendered['sha256sums.txt'], V0_1_53.SHA256SUMS);
   // The measured digests are the ones the published manifest records.
   const published = pyJsonLoads(V0_1_53.MANIFEST_JSON);

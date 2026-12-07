@@ -40,6 +40,7 @@ import {
   QUALIFICATION_GATES,
   UNPROVEN_CAPABILITIES,
 } from './manifest.mjs';
+import { validateBlock as validateStableDiffusionBlock } from './stable_diffusion.mjs';
 import {
   JSONDecodeError, PY_WHITESPACE, PyException, compareCodePoints, isDict, isPyException, isPyInt,
   pyBytesStrip, pyDecodeUtf8, pyDict, pyEquals, pyGet, pyIsDir, pyIsFile, pyIsSymlink, pyItems,
@@ -227,9 +228,12 @@ function validateCandidateContract(directory, identity, { expectedQualificationG
     ['llama_cpp_tag', identity.upstreamTag],
     ['llama_cpp_commit', identity.upstreamCommit],
   ];
-  if (!pyKeySetEquals(manifest, [...expectedFields.map(([field]) => field), 'artifacts', 'files'])) {
+  if (!pyKeySetEquals(manifest, [...expectedFields.map(([field]) => field), 'stable_diffusion', 'artifacts', 'files'])) {
     throw new ContractError('candidate manifest schema has missing or unexpected fields');
   }
+  // Its values are bound to the source and the stable-diffusion-native release
+  // by the candidate and publication runs (stable_diffusion.mjs).
+  validateStableDiffusionBlock(pyGet(manifest, 'stable_diffusion'));
   for (const [field, expected] of expectedFields) {
     if (!pyEquals(pyGet(manifest, field), expected)) {
       throw new ContractError(`candidate manifest ${field} mismatch: expected ${pyRepr(expected)}, got ${pyRepr(pyGet(manifest, field))}`);

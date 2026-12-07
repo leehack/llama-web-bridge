@@ -968,7 +968,8 @@ console.log('CI reliability verifier tests passed');
 test('release workflow jobs build and qualify in parallel with first-attempt guards', () => {
   const candidate = parseYaml(read(CANDIDATE_PATH)).jobs;
   assert.deepEqual(candidate['build-core']?.strategy.matrix.variant, ['wasm32', 'wasm64', 'wasm32_st', 'wasm64_st']);
-  assert.deepEqual(candidate['gate-and-package'].needs, ['validate-inputs', 'validate-js', 'build-core']);
+  assert.deepEqual(candidate['gate-and-package'].needs, ['validate-inputs', 'validate-js', 'build-core', 'build-sd-core']);
+  assert.deepEqual(candidate['build-sd-core'].needs, ['validate-inputs']);
   for (const job of Object.values(candidate)) {
     assert.ok(job.steps.some((step) => step.run?.includes('"${GITHUB_RUN_ATTEMPT_STRING}" != "1"')));
   }
@@ -1008,8 +1009,11 @@ test('candidate contract guards all four core variants and the packaging depende
     checkReleaseWorkflowMutation(CANDIDATE_PATH, mutate, core);
   }
   checkReleaseWorkflowMutation(CANDIDATE_PATH,
-    (jobs) => { jobs['gate-and-package'].needs = ['validate-inputs', 'build-core']; },
-    'gate-and-package must depend on validate-inputs, validate-js and build-core');
+    (jobs) => { jobs['gate-and-package'].needs = ['validate-inputs', 'build-core', 'build-sd-core']; },
+    'gate-and-package must depend on validate-inputs, validate-js, build-core and build-sd-core');
+  checkReleaseWorkflowMutation(CANDIDATE_PATH,
+    (jobs) => { jobs['gate-and-package'].needs = ['validate-inputs', 'validate-js', 'build-core']; },
+    'gate-and-package must depend on validate-inputs, validate-js, build-core and build-sd-core');
   for (const reference of ['ccache', 'EM_CACHE', 'EM_COMPILER_WRAPPER', 'emcache-', 'webgpu-core-', 'webgpu-ccache-']) {
     checkReleaseWorkflowMutation(CANDIDATE_PATH,
       (jobs) => { jobs['validate-js'].steps.push({ run: `test -n '${reference}'` }); },
@@ -1024,7 +1028,7 @@ test('candidate contract guards all four core variants and the packaging depende
 });
 
 for (const [workflow, jobs, attempt] of [
-  [CANDIDATE_PATH, ['validate-inputs', 'validate-js', 'build-core', 'gate-and-package'], 'GITHUB_RUN_ATTEMPT_STRING'],
+  [CANDIDATE_PATH, ['validate-inputs', 'validate-js', 'build-core', 'build-sd-core', 'gate-and-package'], 'GITHUB_RUN_ATTEMPT_STRING'],
   [QUALIFICATION_PATH, ['qualify-asr', 'qualify-tts', 'attest'], 'GITHUB_RUN_ATTEMPT'],
 ]) {
   for (const job of jobs) {
@@ -1147,9 +1151,10 @@ function replayTransfer(t) {
   return { directory, run };
 }
 
-test('candidate transfer verifies staged pairs and requires four positive, distinct IDs', (t) => {
+test('candidate transfer verifies staged pairs and requires five positive, distinct IDs', (t) => {
   const jobs = parseYaml(read(CANDIDATE_PATH)).jobs;
   const stage = jobs['build-core'].steps.find((step) => step.id === 'stage_core');
+  const stageSd = jobs['build-sd-core'].steps.find((step) => step.id === 'stage_sd_core');
   const guard = jobs['gate-and-package'].steps.find((step) => step.id === 'core_artifacts');
   const verify = jobs['gate-and-package'].steps.find((step) => step.id === 'verify_core_bytes');
   const { directory, run } = replayTransfer(t);
@@ -1170,9 +1175,21 @@ test('candidate transfer verifies staged pairs and requires four positive, disti
     files.push(...pair);
     rmSync(staging, { recursive: true });
   }
+  const sdPair = ['sd_webgpu_core.js', 'sd_webgpu_core.wasm'];
+  mkdirSync(path.join(directory, 'sd_webgpu_dist'));
+  for (const name of sdPair) writeFileSync(path.join(directory, 'sd_webgpu_dist', name), name);
+  const stagedSd = run(stageSd, {});
+  assert.equal(stagedSd.status, 0, stagedSd.logs);
+  assert.match(stagedSd.output, /^sha256=[0-9a-f]{64}\n$/u);
+  env.CORE_SD = `305:${stagedSd.output.slice(7).trim()}`;
+  for (const name of sdPair) copyFileSync(path.join(directory, 'candidate-sd-core', name), path.join(dist, name));
+  files.push(...sdPair);
   const allowed = run(guard, env);
   assert.equal(allowed.status, 0, allowed.logs);
-  assert.equal(allowed.output, 'ids=301,302,303,304\n');
+  assert.equal(allowed.output, 'ids=301,302,303,304,305\n');
+  for (const report of ['', `301:${env.CORE_SD.split(':')[1]}`]) {
+    assert.equal(run(guard, { ...env, CORE_SD: report }).status, 1, report);
+  }
   const digest = env.CORE_WASM64_ST.split(':')[1];
   for (const report of ['', `:${digest}`, `0:${digest}`, `abc:${digest}`, `301:${digest}`]) {
     const denied = run(guard, { ...env, CORE_WASM64_ST: report });
@@ -1220,4 +1237,58 @@ test('qualification transfer verifies both phase files and requires two positive
     writeFileSync(file, name);
   }
   assert.equal(run(verify, { ...env, TTS_SHA256: '' }).status, 1);
+});
+
+test('release workflows verify the stable-diffusion-native release and record it in the manifest', () => {
+  const publishPath = '.github/workflows/publish_assets.yml';
+  const candidate = read(CANDIDATE_PATH);
+  const publish = read(publishPath);
+  const sdCheck = 'must take the stable-diffusion-native tag and manifest SHA-256 as required inputs';
+  const sdRelease = 'verify the stable-diffusion-native release manifest';
+  for (const [workflowPath, text, sourceDir] of [[CANDIDATE_PATH, candidate, '.'], [publishPath, publish, 'bridge-source']]) {
+    for (const [original, mutation, expected] of [
+      ['        description: Expected SHA-256 of that stable-diffusion-native release\'s manifest.json\n        required: true',
+        '        description: Expected SHA-256 of that stable-diffusion-native release\'s manifest.json\n        required: false', sdCheck],
+      ['  SD_NATIVE_RELEASE_TAG: ${{ inputs.stable_diffusion_native_tag }}', '  SD_NATIVE_RELEASE_TAG: v0.4.0-2', sdCheck],
+      ['          node scripts/release/stable_diffusion.mjs validate-native-request \\\n', '          true \\\n', sdCheck],
+      ['--manifest-sha256 "${SD_NATIVE_MANIFEST_SHA256}" \\\n            --native-release-tag', '--manifest-sha256 "${SD_NATIVE_MANIFEST_SHA256:-}" \\\n            --native-release-tag', sdRelease],
+      [`--native-tag-commit "\${SD_NATIVE_TAG_COMMIT}" --source-dir ${sourceDir})`, '--native-tag-commit "${SD_NATIVE_TAG_COMMIT}" --source-dir /tmp)', sdRelease],
+      ['"repos/${SD_NATIVE_REPO}/releases/assets/${asset_id}"', '"repos/${SD_NATIVE_REPO}/releases/latest"', sdRelease],
+    ]) {
+      assert.ok(text.includes(original), `${workflowPath}: missing mutation anchor ${original}`);
+      assertRejected(collectRepositoryErrors({ [workflowPath]: text.replace(original, () => mutation) }), expected);
+    }
+  }
+  for (const [original, mutation] of [
+    ['--sd-native-commit "${SD_NATIVE_COMMIT}"', '--sd-native-commit "${NATIVE_COMMIT}"'],
+    ['          SD_NATIVE_COMMIT: ${{ needs.validate-inputs.outputs.sd_native_commit }}', '          SD_NATIVE_COMMIT: unverified'],
+  ]) {
+    assertRejected(collectRepositoryErrors({ [CANDIDATE_PATH]: candidate.replace(original, () => mutation) }),
+      'must record the verified stable-diffusion-native release in the manifest');
+  }
+  assertRejected(collectRepositoryErrors({
+    [publishPath]: publish.replace('node scripts/release/stable_diffusion.mjs verify-candidate', 'true'),
+  }), "must verify the candidate's stable_diffusion block");
+});
+
+test('candidate builds the SD core once from the pinned checkout and verifies its patches', () => {
+  const expected = 'must build the SD core once from the pinned checkout without caches';
+  const step = (jobs, predicate) => jobs['build-sd-core'].steps.find(predicate);
+  for (const mutate of [
+    (jobs) => { jobs['build-sd-core'].steps = jobs['build-sd-core'].steps.filter((s) => !s.run?.includes('verify-release')); },
+    (jobs) => { jobs['build-sd-core'].steps = jobs['build-sd-core'].steps.filter((s) => !s.run?.includes('stable_diffusion_cpp_pin.mjs clone')); },
+    (jobs) => { step(jobs, (s) => s.run?.includes('stable_diffusion_cpp_patches.mjs verify third_party')).run = 'true'; },
+    (jobs) => { step(jobs, (s) => s.env?.WEBGPU_BRIDGE_VARIANT).env.WEBGPU_BRIDGE_VARIANT = 'wasm32'; },
+    (jobs) => { step(jobs, (s) => s.id === 'upload_sd_core').with.name = 'sd-webgpu-core'; },
+    (jobs) => { jobs['build-sd-core'].steps.push({ uses: 'actions/cache@v4', with: { path: '.build', key: 'build' } }); },
+    (jobs) => { step(jobs, (s) => s.env?.WEBGPU_BRIDGE_VARIANT)['continue-on-error'] = true; },
+    (jobs) => {
+      const verify = jobs['gate-and-package'].steps.find((s) => s.id === 'verify_core_bytes');
+      verify.run = verify.run.replace('"${digest%% *}" != "${CORE_SD#*:}"', 'false');
+    },
+  ]) {
+    checkReleaseWorkflowMutation(CANDIDATE_PATH, mutate, expected);
+  }
+  checkReleaseWorkflowMutation(CANDIDATE_PATH, (jobs) => { jobs['build-sd-core'].needs = []; },
+    'gate-and-package must depend on validate-inputs, validate-js, build-core and build-sd-core');
 });

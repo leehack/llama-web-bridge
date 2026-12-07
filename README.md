@@ -185,6 +185,12 @@ cores cap requested thread counts to their compiled pthread pool. See the
   [Decision API](docs/api.md#decision-heads) · [Smoke](scripts/smoke/decision.mjs)
 - **LoRA adapters.** Load and apply compatible adapters to a loaded model.
   [LoRA API](docs/api.md#lora-adapters) · [Smoke](scripts/smoke/lora_adapter.mjs)
+- **Image generation.** A separate entry, `llama-web-bridge/image`
+  (`llama_webgpu_image_bridge.js`), runs the stable-diffusion.cpp core
+  (`sd_webgpu_core.{js,wasm}`) in a worker. It needs a WebGPU adapter with
+  `shader-f16`, cross-origin isolation, and OPFS, and has been qualified only in
+  Chromium on Apple silicon. The chat entry never loads it.
+  [Image API](docs/api.md#image-generation) · [Smoke](scripts/smoke/image_generation.mjs)
 
 ## CI and releases
 
@@ -232,6 +238,14 @@ When `WEBGPU_BRIDGE_BUILD_SINGLE_THREAD=1` (and `WEBGPU_BRIDGE_BUILD_MEM64=1`), 
 - `https://cdn.jsdelivr.net/gh/leehack/llama-web-bridge-assets@<tag>/llama_webgpu_core_st.wasm`
 - `https://cdn.jsdelivr.net/gh/leehack/llama-web-bridge-assets@<tag>/llama_webgpu_core_mem64_st.js`
 - `https://cdn.jsdelivr.net/gh/leehack/llama-web-bridge-assets@<tag>/llama_webgpu_core_mem64_st.wasm`
+
+The image generation entry and its stable-diffusion.cpp core:
+
+- `https://cdn.jsdelivr.net/gh/leehack/llama-web-bridge-assets@<tag>/llama_webgpu_image_bridge.js`
+- `https://cdn.jsdelivr.net/gh/leehack/llama-web-bridge-assets@<tag>/llama_webgpu_image_bridge_worker.js`
+- `https://cdn.jsdelivr.net/gh/leehack/llama-web-bridge-assets@<tag>/llama_webgpu_image_bridge.d.ts`
+- `https://cdn.jsdelivr.net/gh/leehack/llama-web-bridge-assets@<tag>/sd_webgpu_core.js`
+- `https://cdn.jsdelivr.net/gh/leehack/llama-web-bridge-assets@<tag>/sd_webgpu_core.wasm`
 
 ## Maintainer docs
 

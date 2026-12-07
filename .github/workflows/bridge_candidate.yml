@@ -37,6 +37,14 @@ on:
         description: Expected SHA-256 of the native release assets.json
         required: true
         type: string
+      stable_diffusion_native_tag:
+        description: Exact stable-diffusion-native release tag named by stable_diffusion_cpp.version
+        required: true
+        type: string
+      stable_diffusion_native_manifest_sha256:
+        description: Expected SHA-256 of that stable-diffusion-native release's manifest.json
+        required: true
+        type: string
       release_tag:
         description: Exact output tag vMAJOR.MINOR.PATCH[-N] or bNNNN[-N]
         required: true
@@ -62,6 +70,9 @@ env:
   BRIDGE_REPO: leehack/llama-web-bridge
   NATIVE_RELEASE_TAG: ${{ inputs.native_release_tag }}
   NATIVE_MANIFEST_SHA256: ${{ inputs.native_manifest_sha256 }}
+  SD_NATIVE_REPO: leehack/stable-diffusion-native
+  SD_NATIVE_RELEASE_TAG: ${{ inputs.stable_diffusion_native_tag }}
+  SD_NATIVE_MANIFEST_SHA256: ${{ inputs.stable_diffusion_native_manifest_sha256 }}
   RELEASE_TAG: ${{ inputs.release_tag }}
   RELEASE_REBUILD: ${{ inputs.release_rebuild }}
   ASSETS_REPO: leehack/llama-web-bridge-assets
@@ -83,6 +94,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       native_commit: ${{ steps.native.outputs.native_commit }}
+      sd_native_commit: ${{ steps.sd_native.outputs.sd_native_commit }}
       emscripten_version: ${{ steps.emscripten.outputs.emscripten_version }}
     steps:
       - name: Validate candidate request boundary
@@ -166,6 +178,9 @@ jobs:
             --repository "${ASSETS_REPO}" --field assets_repo
           node scripts/release/contract.mjs require-repository \
             --repository "${NATIVE_REPO}" --field native_repo
+          node scripts/release/stable_diffusion.mjs validate-native-request \
+            --native-release-tag "${SD_NATIVE_RELEASE_TAG}" \
+            --manifest-sha256 "${SD_NATIVE_MANIFEST_SHA256}" --source-dir .
 
       - name: Resolve immutable upstream and native release tag commits
         id: native_tag
@@ -229,6 +244,37 @@ jobs:
             echo "error: native tag does not resolve to manifest native_commit"
             exit 1
           fi
+
+      # The SD core builds the upstream commit this release names; its
+      # manifest.json is the only file of it the bridge uses.
+      - name: Download and verify the stable-diffusion-native release
+        id: sd_native
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/sd-native-release"
+          git ls-remote "https://github.com/${SD_NATIVE_REPO}.git" \
+            "refs/tags/${SD_NATIVE_RELEASE_TAG}" "refs/tags/${SD_NATIVE_RELEASE_TAG}^{}" \
+            > "${RUNNER_TEMP}/sd-native-release/tag-refs.txt"
+          SD_NATIVE_TAG_COMMIT="$(node scripts/release/contract.mjs resolve-tag-commit \
+            --ls-remote "${RUNNER_TEMP}/sd-native-release/tag-refs.txt" \
+            --tag "${SD_NATIVE_RELEASE_TAG}")"
+          gh api "repos/${SD_NATIVE_REPO}/releases/tags/${SD_NATIVE_RELEASE_TAG}" \
+            > "${RUNNER_TEMP}/sd-native-release/release.json"
+          asset_id="$(jq -er \
+            '[.assets[] | select(.name == "manifest.json")] | if length == 1 then .[0].id else error("missing/duplicate asset") end' \
+            "${RUNNER_TEMP}/sd-native-release/release.json")"
+          gh api -H "Accept: application/octet-stream" \
+            "repos/${SD_NATIVE_REPO}/releases/assets/${asset_id}" \
+            > "${RUNNER_TEMP}/sd-native-release/manifest.json"
+          IDENTITY="$(node scripts/release/stable_diffusion.mjs validate-native-release \
+            --manifest "${RUNNER_TEMP}/sd-native-release/manifest.json" \
+            --release-json "${RUNNER_TEMP}/sd-native-release/release.json" \
+            --manifest-sha256 "${SD_NATIVE_MANIFEST_SHA256}" \
+            --native-release-tag "${SD_NATIVE_RELEASE_TAG}" \
+            --native-tag-commit "${SD_NATIVE_TAG_COMMIT}" --source-dir .)"
+          echo "sd_native_commit=$(jq -r '.native_commit' <<<"${IDENTITY}")" >> "${GITHUB_OUTPUT}"
 
       - name: Resolve Emscripten SDK pin
         id: emscripten
@@ -318,6 +364,8 @@ jobs:
           npm run check:js
           git ls-files --error-unmatch js/llama_webgpu_bridge.js js/llama_webgpu_bridge_worker.js js/llama_webgpu_bridge.d.ts
           git diff --exit-code -- js/llama_webgpu_bridge.js js/llama_webgpu_bridge_worker.js js/llama_webgpu_bridge.d.ts
+          git ls-files --error-unmatch js/llama_webgpu_image_bridge.js js/llama_webgpu_image_bridge_worker.js js/llama_webgpu_image_bridge.d.ts
+          git diff --exit-code -- js/llama_webgpu_image_bridge.js js/llama_webgpu_image_bridge_worker.js js/llama_webgpu_image_bridge.d.ts
           node scripts/ci/verify_ci_reliability.mjs
 
   build-core:
@@ -476,15 +524,149 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  build-sd-core:
+    name: Build candidate stable-diffusion.cpp core
+    needs: [validate-inputs]
+    runs-on: ubuntu-latest
+    outputs:
+      sd: ${{ format('{0}:{1}', steps.upload_sd_core.outputs.artifact-id, steps.stage_sd_core.outputs.sha256) }}
+    steps:
+      - name: Validate candidate request boundary
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REPOSITORY}" != "${BRIDGE_REPO}" ]; then
+            echo "error: candidate workflow must execute in ${BRIDGE_REPO}"
+            exit 1
+          fi
+          if [ "${DISPATCHING_ACTOR}" != "${REPOSITORY_OWNER}" ]; then
+            echo "error: candidate dispatch is restricted to ${REPOSITORY_OWNER}"
+            exit 1
+          fi
+          if [ "${GITHUB_RUN_ATTEMPT_STRING}" != "1" ]; then
+            echo "error: candidate builds are first-attempt-only; dispatch a new run instead of rebuilding"
+            exit 1
+          fi
+          # This unprivileged workflow deliberately holds no credential that can
+          # read another repository's administration settings, so it cannot call
+          # the immutable-release governance API itself. It fails closed unless
+          # the dispatcher asserts governance is already enabled, and
+          # publish_assets.yml independently proves the real state through
+          # GET /repos/{owner}/{repo}/immutable-releases before publishing.
+          if [ "${ASSETS_IMMUTABLE_RELEASES_ENABLED}" != "true" ]; then
+            echo "error: candidate builds require immutable releases to be enabled on ${ASSETS_REPO} before dispatch"
+            exit 1
+          fi
+          if [[ ! "${ORCHESTRATOR_CORRELATION_ID}" =~ ^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$ ]]; then
+            echo "error: invalid orchestrator_correlation_id"
+            exit 1
+          fi
+          if [[ ! "${BRIDGE_SOURCE_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "error: bridge_source_sha must be a full lowercase commit SHA"
+            exit 1
+          fi
+          bridge_default="$(gh api "repos/${BRIDGE_REPO}" --jq '.default_branch')"
+          if [ "${GITHUB_REF}" != "refs/heads/${bridge_default}" ]; then
+            echo "error: candidate workflow must be dispatched from ${BRIDGE_REPO}'s default branch"
+            exit 1
+          fi
+          source_status="$(gh api \
+            "repos/${BRIDGE_REPO}/compare/${BRIDGE_SOURCE_SHA}...${bridge_default}" \
+            --jq '.status')"
+          if [ "${source_status}" != "ahead" ] && [ "${source_status}" != "identical" ]; then
+            echo "error: bridge source is not reachable from ${BRIDGE_REPO}'s default branch"
+            exit 1
+          fi
+
+      - name: Checkout exact bridge source
+        uses: actions/checkout@v4
+        with:
+          repository: leehack/llama-web-bridge
+          ref: ${{ env.BRIDGE_SOURCE_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Verify exact bridge checkout
+        run: |
+          set -euo pipefail
+          if [ "$(git rev-parse HEAD)" != "${BRIDGE_SOURCE_SHA}" ]; then
+            echo "error: checked-out bridge source does not match the requested full SHA"
+            exit 1
+          fi
+
+      - name: Verify release SD patch issue links
+        run: node scripts/build/stable_diffusion_cpp_patches.mjs verify-release
+
+      # Clones the upstream tag stable_diffusion_cpp.version names and fails
+      # unless it and its ggml submodule are the pinned commits.
+      - name: Clone exact stable-diffusion.cpp source
+        run: node scripts/build/stable_diffusion_cpp_pin.mjs clone third_party/stable_diffusion_cpp
+
+      - name: Resolve Emscripten SDK pin
+        env:
+          VALIDATED_EMSCRIPTEN_VERSION: ${{ needs.validate-inputs.outputs.emscripten_version }}
+        run: |
+          set -euo pipefail
+          EMSCRIPTEN_VERSION="$(node scripts/build/verify_emscripten_version.mjs --print-pin)"
+          if [ "${EMSCRIPTEN_VERSION}" != "${VALIDATED_EMSCRIPTEN_VERSION}" ]; then
+            echo "error: Emscripten pin does not match validate-inputs"
+            exit 1
+          fi
+          echo "EMSCRIPTEN_VERSION=${EMSCRIPTEN_VERSION}" >> "${GITHUB_ENV}"
+
+      - name: Setup pinned Emscripten SDK
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: ${{ env.EMSCRIPTEN_VERSION }}
+
+      - name: Build exact SD core
+        env:
+          OUT_DIR: ${{ runner.temp }}/sd_webgpu_dist
+          SD_CPP_DIR: third_party/stable_diffusion_cpp
+          WEBGPU_BRIDGE_VARIANT: sd
+        run: |
+          node scripts/build/verify_emscripten_version.mjs --emit-github-env "$GITHUB_ENV"
+          ./scripts/build/build_bridge.sh
+
+      - name: Verify carried patches in the SD core
+        run: node scripts/build/stable_diffusion_cpp_patches.mjs verify third_party/stable_diffusion_cpp "${RUNNER_TEMP}/sd_webgpu_dist/sd_webgpu_core.wasm"
+
+      - name: Stage the exact SD core pair for upload
+        id: stage_sd_core
+        run: |
+          set -euo pipefail
+          mkdir "${RUNNER_TEMP}/candidate-sd-core"
+          cp "${RUNNER_TEMP}/sd_webgpu_dist/sd_webgpu_core.js" \
+            "${RUNNER_TEMP}/sd_webgpu_dist/sd_webgpu_core.wasm" "${RUNNER_TEMP}/candidate-sd-core/"
+          cd "${RUNNER_TEMP}/candidate-sd-core"
+          digest="$(sha256sum sd_webgpu_core.js sd_webgpu_core.wasm | sha256sum)"
+          printf 'sha256=%s\n' "${digest%% *}" >> "${GITHUB_OUTPUT}"
+
+      - name: Upload compiled SD core
+        id: upload_sd_core
+        uses: actions/upload-artifact@v4
+        with:
+          name: candidate-core-sd
+          path: ${{ runner.temp }}/candidate-sd-core/
+          if-no-files-found: error
+          retention-days: 1
+
   gate-and-package:
     name: Gate and package exact candidate
-    needs: [validate-inputs, validate-js, build-core]
+    needs: [validate-inputs, validate-js, build-core, build-sd-core]
     runs-on: ubuntu-latest
     env:
       CORE_WASM32: ${{ needs.build-core.outputs.wasm32 }}
       CORE_WASM64: ${{ needs.build-core.outputs.wasm64 }}
       CORE_WASM32_ST: ${{ needs.build-core.outputs.wasm32_st }}
       CORE_WASM64_ST: ${{ needs.build-core.outputs.wasm64_st }}
+      CORE_SD: ${{ needs.build-sd-core.outputs.sd }}
       LLAMA_WEBGPU_SMOKE_MODEL_URL: https://huggingface.co/aladar/llama-2-tiny-random-GGUF/resolve/main/llama-2-tiny-random.gguf
       LLAMA_WEBGPU_SMOKE_MODEL_SHA256: 81f226c62d28ed4a1a9b9fa080fcd9f0cc40e0f9d5680036583ff98fbcd035cb
       LLAMA_WEBGPU_SMOKE_MODEL_CACHE: ~/.cache/llama-web-bridge/state-smoke-models
@@ -599,7 +781,7 @@ jobs:
         run: |
           set -euo pipefail
           ids=""
-          for core in "${CORE_WASM32}" "${CORE_WASM64}" "${CORE_WASM32_ST}" "${CORE_WASM64_ST}"; do
+          for core in "${CORE_WASM32}" "${CORE_WASM64}" "${CORE_WASM32_ST}" "${CORE_WASM64_ST}" "${CORE_SD}"; do
             if [[ ! "${core}" =~ ^[1-9][0-9]*:[0-9a-f]{64}$ ]]; then
               echo "error: each core job must provide a positive artifact ID and SHA-256"
               exit 1
@@ -637,6 +819,11 @@ jobs:
               exit 1
             fi
           done
+          digest="$(sha256sum sd_webgpu_core.js sd_webgpu_core.wasm | sha256sum)"
+          if [ "${digest%% *}" != "${CORE_SD#*:}" ]; then
+            echo "error: downloaded SD core pair does not match its build job"
+            exit 1
+          fi
 
       - name: Install release smoke dependencies
         run: npm ci --ignore-scripts
@@ -646,8 +833,9 @@ jobs:
           OUT_DIR: ${{ runner.temp }}/webgpu_bridge_dist
         run: |
           set -euo pipefail
-          wrappers=(llama_webgpu_bridge.js llama_webgpu_bridge_worker.js llama_webgpu_bridge.d.ts)
-          expected=("${wrappers[@]}")
+          wrappers=(llama_webgpu_bridge.js llama_webgpu_bridge_worker.js llama_webgpu_bridge.d.ts
+            llama_webgpu_image_bridge.js llama_webgpu_image_bridge_worker.js llama_webgpu_image_bridge.d.ts)
+          expected=("${wrappers[@]}" sd_webgpu_core.js sd_webgpu_core.wasm)
           for suffix in "" _mem64 _st _mem64_st; do
             expected+=("llama_webgpu_core${suffix}.js" "llama_webgpu_core${suffix}.wasm")
           done
@@ -706,6 +894,7 @@ jobs:
         env:
           OUT_DIR: ${{ runner.temp }}/webgpu_bridge_dist
           NATIVE_COMMIT: ${{ needs.validate-inputs.outputs.native_commit }}
+          SD_NATIVE_COMMIT: ${{ needs.validate-inputs.outputs.sd_native_commit }}
         run: |
           set -euo pipefail
           node scripts/release/manifest.mjs \
@@ -714,6 +903,9 @@ jobs:
             --upstream-tag "${UPSTREAM_TAG}" --upstream-commit "${UPSTREAM_COMMIT}" \
             --native-repo "${NATIVE_REPO}" --native-release-tag "${NATIVE_RELEASE_TAG}" \
             --native-manifest-sha256 "${NATIVE_MANIFEST_SHA256}" --native-commit "${NATIVE_COMMIT}" \
+            --sd-native-release-tag "${SD_NATIVE_RELEASE_TAG}" \
+            --sd-native-manifest-sha256 "${SD_NATIVE_MANIFEST_SHA256}" --sd-native-commit "${SD_NATIVE_COMMIT}" \
+            --source-dir . \
             --emscripten-version "${EMSCRIPTEN_VERSION}" \
             --orchestrator-correlation-id "${ORCHESTRATOR_CORRELATION_ID}" \
             --github-run-id "${GITHUB_RUN_ID_STRING}" --github-run-url "${GITHUB_RUN_URL}"
@@ -753,6 +945,7 @@ jobs:
                 text_to_speech:"pending-automated-qualification"},
               unproven_capabilities:{
                 hardware_gpu_acceleration:"unavailable-on-hosted-runners",
+                image_generation_webgpu:"unavailable-on-hosted-runners",
                 real_device_intelligibility:"unproven",
                 real_device_playback:"unproven",
                 speaker_reference_fidelity:"unproven",
@@ -777,6 +970,11 @@ jobs:
             ${{ runner.temp }}/webgpu_bridge_dist/llama_webgpu_core_st.wasm
             ${{ runner.temp }}/webgpu_bridge_dist/llama_webgpu_core_mem64_st.js
             ${{ runner.temp }}/webgpu_bridge_dist/llama_webgpu_core_mem64_st.wasm
+            ${{ runner.temp }}/webgpu_bridge_dist/llama_webgpu_image_bridge.js
+            ${{ runner.temp }}/webgpu_bridge_dist/llama_webgpu_image_bridge_worker.js
+            ${{ runner.temp }}/webgpu_bridge_dist/llama_webgpu_image_bridge.d.ts
+            ${{ runner.temp }}/webgpu_bridge_dist/sd_webgpu_core.js
+            ${{ runner.temp }}/webgpu_bridge_dist/sd_webgpu_core.wasm
             ${{ runner.temp }}/webgpu_bridge_dist/manifest.json
             ${{ runner.temp }}/webgpu_bridge_dist/sha256sums.txt
 

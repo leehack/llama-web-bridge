@@ -26,6 +26,7 @@ import {
   requireSha256,
   validateReleaseIdentity,
 } from './contract.mjs';
+import { readSource, stableDiffusionBlock } from './stable_diffusion.mjs';
 import {
   PyException, isPyException, pyIsFile, pyJoinPath, pyJsonDumps, pyPath, pyReadBytes, pyTypeName,
   pyWriteText,
@@ -46,6 +47,11 @@ export const ARTIFACTS = Object.freeze([
   'llama_webgpu_core_st.wasm',
   'llama_webgpu_core_mem64_st.js',
   'llama_webgpu_core_mem64_st.wasm',
+  'llama_webgpu_image_bridge.js',
+  'llama_webgpu_image_bridge_worker.js',
+  'llama_webgpu_image_bridge.d.ts',
+  'sd_webgpu_core.js',
+  'sd_webgpu_core.wasm',
 ]);
 
 export const CAPABILITIES = Object.freeze({
@@ -67,6 +73,14 @@ export const CAPABILITIES = Object.freeze({
     wasm32: false,
     memory64: true,
   }),
+  // The image entry runs the SD core only in its worker, on WebGPU.
+  image_generation: Object.freeze({
+    advertised: true,
+    direct: false,
+    worker: true,
+    wasm32: true,
+    memory64: false,
+  }),
 });
 
 // The candidate build never runs the heavy real-model ASR/TTS gates, so its
@@ -80,14 +94,16 @@ export const QUALIFICATION_GATES = Object.freeze({
   text_to_speech: AUTOMATED_QUALIFICATION_REQUIRED,
 });
 
-// CAPABILITIES claims a wasm32 and a memory64 core; each claim holds only
-// while every memory of that core's binary has its expected address type and
-// sharing bit (threaded cores require shared memory; _st cores must not).
+// CAPABILITIES claims a wasm32 and a memory64 core, and a wasm32 SD core; each
+// claim holds only while every memory of that core's binary has its expected
+// address type and sharing bit (threaded cores require shared memory; _st
+// cores must not).
 const CORE_MEMORY_SPECS = Object.freeze({
   'llama_webgpu_core.wasm': Object.freeze({ addressType: 'i32', shared: true }),
   'llama_webgpu_core_mem64.wasm': Object.freeze({ addressType: 'i64', shared: true }),
   'llama_webgpu_core_st.wasm': Object.freeze({ addressType: 'i32', shared: false }),
   'llama_webgpu_core_mem64_st.wasm': Object.freeze({ addressType: 'i64', shared: false }),
+  'sd_webgpu_core.wasm': Object.freeze({ addressType: 'i32', shared: true }),
 });
 
 function requireCoreMemorySpec(name, data) {
@@ -168,13 +184,20 @@ function validateArgs(args) {
     bridgeCommit: commit(args.bridgeCommit, 'bridge_commit'),
     upstreamCommit: commit(args.upstreamCommit, 'upstream_commit'),
     nativeCommit: commit(args.nativeCommit, 'native_commit'),
+    stableDiffusion: stableDiffusionBlock(readSource(args.sourceDir), {
+      nativeReleaseTag: args.sdNativeReleaseTag,
+      nativeManifestSha256: args.sdNativeManifestSha256,
+      nativeCommit: args.sdNativeCommit,
+    }),
   };
 }
 
 // The manifest and the two files' text from validated args and each
 // artifact's { name, sha256, sizeBytes }, in ARTIFACTS order.
 function render(args, identity, artifacts) {
-  const { release, correlationId, bridgeCommit, upstreamCommit, nativeCommit } = identity;
+  const {
+    release, correlationId, bridgeCommit, upstreamCommit, nativeCommit, stableDiffusion,
+  } = identity;
   const files = {};
   const checksums = [];
   for (const { name, sha256, sizeBytes } of artifacts) {
@@ -196,6 +219,7 @@ function render(args, identity, artifacts) {
     native_release_tag: args.nativeReleaseTag,
     native_manifest_sha256: args.nativeManifestSha256,
     native_commit: nativeCommit,
+    stable_diffusion: stableDiffusion,
     emscripten_version: args.emscriptenVersion,
     orchestrator_correlation_id: correlationId,
     github_run_id: args.githubRunId,
@@ -263,6 +287,10 @@ export const OPTIONS = Object.freeze([
   required('--native-release-tag'),
   required('--native-manifest-sha256'),
   required('--native-commit'),
+  required('--sd-native-release-tag'),
+  required('--sd-native-manifest-sha256'),
+  required('--sd-native-commit'),
+  required('--source-dir', 'path'),
   required('--emscripten-version'),
   required('--orchestrator-correlation-id'),
   required('--github-run-id'),
