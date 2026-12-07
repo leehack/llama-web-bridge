@@ -248,8 +248,11 @@ The image generation entry and its stable-diffusion.cpp core:
 
 `sd_webgpu_core.wasm` (about 46 MB) is published to the assets repository but
 is over jsDelivr's 20 MB limit for GitHub files, so load it from the npm
-package (`https://cdn.jsdelivr.net/npm/llama-web-bridge@<version>/dist/sd_webgpu_core.wasm`)
-or self-host it.
+package or self-host it. To use the npm route, pass
+`https://cdn.jsdelivr.net/npm/llama-web-bridge@<version>/dist/sd_webgpu_core.wasm`
+as the `wasmUrl` option of `LlamaWebGpuImageBridge`, or import the whole image
+entry from `https://cdn.jsdelivr.net/npm/llama-web-bridge@<version>/dist/llama_webgpu_image_bridge.js`,
+whose default asset URLs then resolve beside it.
 
 ## Maintainer docs
 

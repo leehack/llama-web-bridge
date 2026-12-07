@@ -11,7 +11,7 @@ import { test } from 'node:test';
 
 import { ContractError } from '../../scripts/release/contract.mjs';
 import { parseArguments } from '../../scripts/release/cli.mjs';
-import { ARTIFACTS, OPTIONS, generate, renderManifestFiles } from '../../scripts/release/manifest.mjs';
+import { ARTIFACTS, MAX_NPM_CDN_FILE_BYTES, OPTIONS, generate, renderManifestFiles } from '../../scripts/release/manifest.mjs';
 import { pyJsonDumps, pyJsonLoads } from '../../scripts/release/json.mjs';
 import { SD_MANIFEST_ARGS, artifactBytes, coreWasm } from './core_wasm_fixture.mjs';
 import * as V0_1_53 from './manifest_v0_1_53_fixture.mjs';
@@ -222,4 +222,24 @@ test('generation refuses a core binary that contradicts its claimed address type
       assert.equal(existsSync(path.join(outDir, 'manifest.json')), false, name);
     });
   }
+});
+
+// jsDelivr's npm route is the only CDN route for sd_webgpu_core.wasm, and it
+// refuses files over its per-file limit.
+test('manifest rendering refuses an artifact too large for the jsDelivr npm route', () => {
+  withTemporaryDirectory((outDir) => {
+    const args = manifestArgs(outDir);
+    const artifacts = (sizeFor) => ARTIFACTS.map((name, index) => ({
+      name,
+      sha256: createHash('sha256').update(`artifact-${index}`).digest('hex'),
+      sizeBytes: sizeFor(name),
+    }));
+    const sdCoreSize = (size) => (name) => (name === 'sd_webgpu_core.wasm' ? size : 1);
+    assert.doesNotThrow(() => renderManifestFiles(args, artifacts(sdCoreSize(MAX_NPM_CDN_FILE_BYTES))));
+    assert.throws(
+      () => renderManifestFiles(args, artifacts(sdCoreSize(MAX_NPM_CDN_FILE_BYTES + 1))),
+      (error) => error instanceof ContractError
+        && error.message.startsWith(`sd_webgpu_core.wasm is ${MAX_NPM_CDN_FILE_BYTES + 1} bytes, over the`),
+    );
+  });
 });
