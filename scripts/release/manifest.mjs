@@ -106,6 +106,21 @@ const CORE_MEMORY_SPECS = Object.freeze({
   'sd_webgpu_core.wasm': Object.freeze({ addressType: 'i32', shared: true }),
 });
 
+// jsDelivr's npm route serves the SD core only while it stays under its
+// per-file limit (about 50 MiB: it served 52,368,096 B and refused 53,782,528 B
+// when measured), and the image entry has no other route for the core. 48 MiB
+// keeps about 2 MiB of margin below that limit.
+export const MAX_NPM_CDN_FILE_BYTES = 48 * 1024 * 1024;
+
+function requireNpmCdnFileSize({ name, sizeBytes }) {
+  if (sizeBytes > MAX_NPM_CDN_FILE_BYTES) {
+    throw new ContractError(
+      `${name} is ${sizeBytes} bytes, over the ${MAX_NPM_CDN_FILE_BYTES}-byte limit that keeps `
+      + 'it servable from the jsDelivr npm route',
+    );
+  }
+}
+
 function requireCoreMemorySpec(name, data) {
   const expected = CORE_MEMORY_SPECS[name];
   if (expected === undefined) return;
@@ -200,7 +215,9 @@ function render(args, identity, artifacts) {
   } = identity;
   const files = {};
   const checksums = [];
-  for (const { name, sha256, sizeBytes } of artifacts) {
+  for (const artifact of artifacts) {
+    requireNpmCdnFileSize(artifact);
+    const { name, sha256, sizeBytes } = artifact;
     files[name] = { size_bytes: sizeBytes, sha256 };
     checksums.push(`${sha256}  ${name}`);
   }
