@@ -77,6 +77,8 @@ jobs:
           npm run check:js
           git ls-files --error-unmatch js/llama_webgpu_bridge.js js/llama_webgpu_bridge_worker.js js/llama_webgpu_bridge.d.ts
           git diff --exit-code -- js/llama_webgpu_bridge.js js/llama_webgpu_bridge_worker.js js/llama_webgpu_bridge.d.ts
+          git ls-files --error-unmatch js/llama_webgpu_image_bridge.js js/llama_webgpu_image_bridge_worker.js js/llama_webgpu_image_bridge.d.ts
+          git diff --exit-code -- js/llama_webgpu_image_bridge.js js/llama_webgpu_image_bridge_worker.js js/llama_webgpu_image_bridge.d.ts
 
       - name: Verify CI reliability contract
         run: node scripts/ci/verify_ci_reliability.mjs
@@ -378,6 +380,9 @@ jobs:
           LLAMADART_SD_CORE_BROWSER_SMOKE: '1'
           SD_CORE_DIST_DIR: ${{ runner.temp }}/sd_webgpu_dist
         run: node --test tests/bridge/sd_core_browser_test.mjs
+
+      - name: Run image API model-free smoke
+        run: node scripts/smoke/image_generation.mjs --dist-dir "$RUNNER_TEMP"/sd_webgpu_dist
 
       - name: Save built SD core
         if: steps.sd-core-cache.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'

@@ -973,6 +973,12 @@ function checkCiRunsContracts({ ci, candidate, qualification, publish }, testFil
       'git diff --exit-code -- js/llama_webgpu_bridge.js js/llama_webgpu_bridge_worker.js js/llama_webgpu_bridge.d.ts',
     ], 'install dependencies without lifecycle scripts, run npm run check:js, and prove the tracked generated bridge outputs are current');
   }
+  // CI also proves the tracked image entry is current; release workflows do
+  // not ship it yet.
+  check.includes(ci.path, ci.runText, [
+    'git ls-files --error-unmatch js/llama_webgpu_image_bridge.js js/llama_webgpu_image_bridge_worker.js js/llama_webgpu_image_bridge.d.ts',
+    'git diff --exit-code -- js/llama_webgpu_image_bridge.js js/llama_webgpu_image_bridge_worker.js js/llama_webgpu_image_bridge.d.ts',
+  ], 'prove the tracked generated image bridge outputs are current');
   // R2 and row 105: CI runs this contract (npm run check:js, above, runs every
   // contract test).
   check.includes(ci.path, ci.runText, ['node scripts/ci/verify_ci_reliability.mjs'], 'run the CI reliability contract');

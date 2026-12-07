@@ -25,7 +25,7 @@ const singleThreadAssets = [
   ['llama_webgpu_core_mem64_st.wasm', () => new URL('./llama_webgpu_core_mem64_st.wasm', import.meta.url).href],
 ] as const;
 
-export function resolveAssetBaseUrl(config: LlamaWebGpuBridgeConfig): URL | undefined {
+export function resolveAssetBaseUrl(config: Pick<LlamaWebGpuBridgeConfig, 'assetBaseUrl'>): URL | undefined {
   const value = config.assetBaseUrl?.trim();
   if (!value) return undefined;
   try {
@@ -44,7 +44,7 @@ function explicitWorkerUrl(config: LlamaWebGpuBridgeConfig): string | undefined 
   return typeof config.workerUrl === 'string' ? config.workerUrl.trim() || undefined : undefined;
 }
 
-function resolveAsset(
+export function resolveAsset(
   [file, defaultUrl]: readonly [string, () => string],
   explicitUrl: string | undefined,
   base: URL | undefined,

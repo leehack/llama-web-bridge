@@ -30,6 +30,7 @@ signatures.
 - [Runtime metadata and diagnostics](#runtime-metadata-and-diagnostics)
 - [Worker host entrypoint](#worker-host-entrypoint)
 - [Browser and asset requirements](#browser-and-asset-requirements)
+- [Image generation](#image-generation)
 
 ## Importing the bridge
 
@@ -1887,3 +1888,142 @@ cannot import its core script. Firefox reports `unavailable` when a policy on
 the bridge worker's response blocks its pthreads and Firefox does not deliver
 the violation event to that worker. A blocked pthread start can report up to
 one CSP violation per pool worker, four with the default pool size.
+
+## Image generation
+
+`llama_webgpu_image_bridge.js` is a separate entry for text-to-image with
+stable-diffusion.cpp on WebGPU. It never loads the llama.cpp core, and the chat
+entry never loads it or its core (`sd_webgpu_core.{js,wasm}`). Its declaration
+is `llama_webgpu_image_bridge.d.ts`. Release builds do not ship it yet.
+
+```js
+import { LlamaWebGpuImageBridge } from './webgpu_bridge/llama_webgpu_image_bridge.js';
+
+const bridge = new LlamaWebGpuImageBridge();
+const capabilities = await bridge.getImageGenerationCapabilities();
+if (capabilities.supported === true) {
+  await bridge.prefetchImageModel(modelUrl, { progressCallback: (p) => console.log(p.loaded, p.total) });
+  await bridge.loadImageModel({ files: { model: modelUrl } });
+  const image = await bridge.generateImage({ prompt: 'a red fox in autumn leaves', seed: 42, steps: 1 });
+  // image.pixels: image.width * image.height * image.channels bytes, row-major RGB.
+}
+```
+
+### Runtime model
+
+- Everything runs in one dedicated module worker
+  (`llama_webgpu_image_bridge_worker.js`), started on the first call that needs
+  it. There is no direct runtime: model files are read through OPFS sync
+  access handles, which only dedicated workers have, and a load or generation
+  would block the page.
+- Model files live in the origin private file system. `prefetchImageModel()`
+  downloads a file there; `loadImageModel()` only reads files already there and
+  keeps them open, read on demand and locked in OPFS, until
+  `unloadImageModel()`.
+- One model is loaded at a time. A load, generation or unload while another
+  of them runs rejects with `BUSY`; `MODEL_ALREADY_LOADED` asks for an unload
+  first.
+- The core is fetched on the first `loadImageModel()` that passes the
+  capability checks and finds its files, and is reused after an unload.
+- Requirements: WebGPU with an adapter that has `shader-f16`, a cross-origin
+  isolated page, Workers and OPFS with Web Locks. The core is wasm32 with
+  pthreads (pool 4) and runs one compute thread.
+
+### Configuration
+
+`new LlamaWebGpuImageBridge(config?)` takes `assetBaseUrl` (the directory with
+the worker and core; defaults to the entry's own directory), `workerUrl`,
+`coreModuleUrl` and `wasmUrl` overrides, `cacheName` (the OPFS namespace,
+default `llamadart-webgpu-image-model-cache-v1`), and `logger(level, message)`
+for core log lines, which are dropped without one. A worker URL the browser
+refuses to start directly (cross-origin) starts through a same-origin `blob:`
+module wrapper.
+
+### `LlamaWebGpuImageBridge.imageGenerationApiVersion`
+
+`1`. A consumer gates on this value and on
+`getImageGenerationCapabilities()` reporting `supported: true`, not on a
+release tag.
+
+### `getImageGenerationCapabilities()`
+
+Probes the calling context without starting the worker or fetching the core.
+Resolves to `{ imageGenerationApiVersion: 1, supported, unsupportedReasons,
+adapter, crossOriginIsolated, worker, opfs, upstream }`. `supported` is true
+only when `unsupportedReasons` is empty. Reasons: `WEBGPU_UNAVAILABLE` (no
+`navigator.gpu`), `WEBGPU_ADAPTER_UNAVAILABLE`, `SHADER_F16_UNAVAILABLE`,
+`CROSS_ORIGIN_ISOLATION_REQUIRED`, `WORKER_UNAVAILABLE`, `OPFS_UNAVAILABLE`.
+`adapter` reports `shaderF16`, `isFallbackAdapter`, `vendor`, `architecture`
+and the `maxBufferSize` and `maxStorageBufferBindingSize` limits. The core
+splits weights across several GPU buffers, so a model's total size is not
+bounded by `maxBufferSize`. `upstream` names the stable-diffusion-native tag,
+upstream tag, commit and ggml commit the core is built from.
+
+The worker repeats the check, including OPFS sync access handles, before it
+imports the core.
+
+### `prefetchImageModel(url, options?)`
+
+Downloads `url` into OPFS and resolves to `{ url, bytes, downloaded }`;
+`downloaded` is false when the file was already stored. `progressCallback`
+receives `{ url, loaded, total }` (`total` is null without a usable
+`Content-Length`). `signal` cancels the download with an `AbortError` and
+leaves nothing stored. A failed request, a truncated body or a second
+download of the same URL in progress rejects with `DOWNLOAD_FAILED`. Needs
+only a Worker and OPFS.
+
+### `imageModelSize(url)` and `readImageModelRange(url, offset, length)`
+
+`imageModelSize()` resolves to the stored size or null. `readImageModelRange()`
+reads up to 16 MiB of a stored file, for example to inspect GGUF headers
+before a load. A range past the end rejects with `RangeError`; a file that is
+not stored rejects with `MODEL_NOT_PREFETCHED`.
+
+### `loadImageModel({ files, signal? })`
+
+`files` names stored URLs: `model` (required), and optionally `vae` and
+`taesd`. Resolves to `{ files, loadMs }` with each file's size. Rejects with
+`UNSUPPORTED` (and `unsupportedReasons`) before anything is fetched when the
+capability check fails, `MODEL_NOT_PREFETCHED` when a file is not stored, and
+`MODEL_LOAD_FAILED` with stable-diffusion.cpp's last error when the core
+rejects the model. `signal` rejects the load with an `AbortError` until the
+core starts loading; the core cannot be interrupted, so a later abort is
+ignored and the load resolves.
+
+The bridge does not inspect the checkpoint. A checkpoint loaded without a
+`taesd` or `vae` file decodes all-white images (full-VAE SD-Turbo is the known
+case), so callers must refuse it before loading; llamadart's Dart layer does.
+
+### `generateImage(request, options?)`
+
+`request`: `prompt` (required), `negativePrompt`, `width`, `height` (default
+512), `seed` (default 42), `steps`, `cfgScale` (default
+1), `sampleMethod` and `scheduler` (stable-diffusion.cpp names). Resolves to
+`{ width, height, channels, pixels, seed, generationMs }`. `onProgress`
+receives `{ stage, completed, total }` as stable-diffusion.cpp reports it
+(`sampling` counts steps). `signal` and `cancelImageGeneration()` cancel
+between sampling steps and before the decode; the call rejects with an
+`AbortError`, and the next generation runs normally. A single step cannot be
+interrupted. `cancelImageGeneration()` only reaches a generation already
+running in the worker, so it does nothing when called before one starts (for
+example right after `generateImage()` returns); pass `signal` to cancel from
+the start. A failed generation rejects with `GENERATION_FAILED`.
+
+### `unloadImageModel()` and `dispose()`
+
+`unloadImageModel()` frees the image context and closes its files; the core
+stays for the next load. `dispose()` terminates the worker, including one that
+is still starting; pending calls and later calls, including
+`unloadImageModel()`, reject with `DISPOSED`.
+
+### `ImageGenerationError`
+
+Every refusal above is an `ImageGenerationError` with a `code`
+(`UNSUPPORTED`, `MODEL_NOT_PREFETCHED`, `MODEL_ALREADY_LOADED`,
+`NO_MODEL_LOADED`, `MODEL_LOAD_FAILED`, `GENERATION_FAILED`,
+`DOWNLOAD_FAILED`, `BUSY`, `WORKER_FAILED`, `DISPOSED`) and, for
+`UNSUPPORTED`, `unsupportedReasons`. `WORKER_FAILED` means the worker or its
+core failed: the bridge terminates that worker, and the next call starts a
+fresh one, so the model must be loaded again. Invalid arguments reject with
+`TypeError` or `RangeError` before anything reaches the worker; cancellation
+is an `AbortError`.
