@@ -245,7 +245,11 @@ The image generation entry and its stable-diffusion.cpp core:
 - `https://cdn.jsdelivr.net/gh/leehack/llama-web-bridge-assets@<tag>/llama_webgpu_image_bridge_worker.js`
 - `https://cdn.jsdelivr.net/gh/leehack/llama-web-bridge-assets@<tag>/llama_webgpu_image_bridge.d.ts`
 - `https://cdn.jsdelivr.net/gh/leehack/llama-web-bridge-assets@<tag>/sd_webgpu_core.js`
-- `https://cdn.jsdelivr.net/gh/leehack/llama-web-bridge-assets@<tag>/sd_webgpu_core.wasm`
+
+`sd_webgpu_core.wasm` (about 46 MB) is published to the assets repository but
+is over jsDelivr's 20 MB limit for GitHub files, so load it from the npm
+package (`https://cdn.jsdelivr.net/npm/llama-web-bridge@<version>/dist/sd_webgpu_core.wasm`)
+or self-host it.
 
 ## Maintainer docs
 
