@@ -39,6 +39,14 @@ on:
         description: Expected SHA-256 of the native release assets.json
         required: true
         type: string
+      stable_diffusion_native_tag:
+        description: Exact stable-diffusion-native release tag named by stable_diffusion_cpp.version
+        required: true
+        type: string
+      stable_diffusion_native_manifest_sha256:
+        description: Expected SHA-256 of that stable-diffusion-native release's manifest.json
+        required: true
+        type: string
       release_tag:
         description: Exact output tag vMAJOR.MINOR.PATCH[-N] or bNNNN[-N]
         required: true
@@ -79,6 +87,9 @@ env:
   APPROVED_ASSETS_REPO: leehack/llama-web-bridge-assets
   NATIVE_RELEASE_TAG: ${{ inputs.native_release_tag }}
   NATIVE_MANIFEST_SHA256: ${{ inputs.native_manifest_sha256 }}
+  SD_NATIVE_REPO: leehack/stable-diffusion-native
+  SD_NATIVE_RELEASE_TAG: ${{ inputs.stable_diffusion_native_tag }}
+  SD_NATIVE_MANIFEST_SHA256: ${{ inputs.stable_diffusion_native_manifest_sha256 }}
   RELEASE_TAG: ${{ inputs.release_tag }}
   RELEASE_REBUILD: ${{ inputs.release_rebuild }}
   REQUESTED_ASSETS_REPO: ${{ inputs.assets_repo }}
@@ -233,6 +244,9 @@ jobs:
             --repository "${ASSETS_REPO}" --field assets_repo
           node scripts/release/contract.mjs require-repository \
             --repository "${NATIVE_REPO}" --field native_repo
+          node scripts/release/stable_diffusion.mjs validate-native-request \
+            --native-release-tag "${SD_NATIVE_RELEASE_TAG}" \
+            --manifest-sha256 "${SD_NATIVE_MANIFEST_SHA256}" --source-dir bridge-source
 
       - name: Validate generated JS and release contracts
         run: |
@@ -240,6 +254,8 @@ jobs:
           npm run check:js
           git ls-files --error-unmatch js/llama_webgpu_bridge.js js/llama_webgpu_bridge_worker.js js/llama_webgpu_bridge.d.ts
           git diff --exit-code -- js/llama_webgpu_bridge.js js/llama_webgpu_bridge_worker.js js/llama_webgpu_bridge.d.ts
+          git ls-files --error-unmatch js/llama_webgpu_image_bridge.js js/llama_webgpu_image_bridge_worker.js js/llama_webgpu_image_bridge.d.ts
+          git diff --exit-code -- js/llama_webgpu_image_bridge.js js/llama_webgpu_image_bridge_worker.js js/llama_webgpu_image_bridge.d.ts
           node scripts/ci/verify_ci_reliability.mjs
 
       - name: Resolve immutable upstream and native release tag commits
@@ -309,6 +325,35 @@ jobs:
             echo "error: native tag does not resolve to manifest native_commit"
             exit 1
           fi
+
+      - name: Download and verify the stable-diffusion-native release
+        id: sd_native
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/sd-native-release"
+          git ls-remote "https://github.com/${SD_NATIVE_REPO}.git" \
+            "refs/tags/${SD_NATIVE_RELEASE_TAG}" "refs/tags/${SD_NATIVE_RELEASE_TAG}^{}" \
+            > "${RUNNER_TEMP}/sd-native-release/tag-refs.txt"
+          SD_NATIVE_TAG_COMMIT="$(node scripts/release/contract.mjs resolve-tag-commit \
+            --ls-remote "${RUNNER_TEMP}/sd-native-release/tag-refs.txt" \
+            --tag "${SD_NATIVE_RELEASE_TAG}")"
+          gh api "repos/${SD_NATIVE_REPO}/releases/tags/${SD_NATIVE_RELEASE_TAG}" \
+            > "${RUNNER_TEMP}/sd-native-release/release.json"
+          asset_id="$(jq -er \
+            '[.assets[] | select(.name == "manifest.json")] | if length == 1 then .[0].id else error("missing/duplicate asset") end' \
+            "${RUNNER_TEMP}/sd-native-release/release.json")"
+          gh api -H "Accept: application/octet-stream" \
+            "repos/${SD_NATIVE_REPO}/releases/assets/${asset_id}" \
+            > "${RUNNER_TEMP}/sd-native-release/manifest.json"
+          IDENTITY="$(node scripts/release/stable_diffusion.mjs validate-native-release \
+            --manifest "${RUNNER_TEMP}/sd-native-release/manifest.json" \
+            --release-json "${RUNNER_TEMP}/sd-native-release/release.json" \
+            --manifest-sha256 "${SD_NATIVE_MANIFEST_SHA256}" \
+            --native-release-tag "${SD_NATIVE_RELEASE_TAG}" \
+            --native-tag-commit "${SD_NATIVE_TAG_COMMIT}" --source-dir bridge-source)"
+          echo "sd_native_commit=$(jq -r '.native_commit' <<<"${IDENTITY}")" >> "${GITHUB_OUTPUT}"
 
       - name: Resolve Emscripten SDK pin
         id: emscripten
@@ -444,6 +489,18 @@ jobs:
             --native-commit "${NATIVE_COMMIT}"
           echo "candidate_fingerprint=${FINGERPRINT}" >> "${GITHUB_OUTPUT}"
 
+      # The fingerprint binds the manifest, so later jobs inherit this check.
+      - name: Verify the candidate's stable-diffusion.cpp provenance
+        env:
+          SD_NATIVE_COMMIT: ${{ steps.sd_native.outputs.sd_native_commit }}
+        run: |
+          set -euo pipefail
+          node scripts/release/stable_diffusion.mjs verify-candidate \
+            --candidate-manifest "${RUNNER_TEMP}/candidate/manifest.json" \
+            --native-release-tag "${SD_NATIVE_RELEASE_TAG}" \
+            --native-manifest-sha256 "${SD_NATIVE_MANIFEST_SHA256}" \
+            --native-commit "${SD_NATIVE_COMMIT}" --source-dir bridge-source
+
       - name: Upload the verified candidate assets
         uses: actions/upload-artifact@v4
         with:
@@ -461,6 +518,11 @@ jobs:
             ${{ runner.temp }}/candidate/llama_webgpu_core_st.wasm
             ${{ runner.temp }}/candidate/llama_webgpu_core_mem64_st.js
             ${{ runner.temp }}/candidate/llama_webgpu_core_mem64_st.wasm
+            ${{ runner.temp }}/candidate/llama_webgpu_image_bridge.js
+            ${{ runner.temp }}/candidate/llama_webgpu_image_bridge_worker.js
+            ${{ runner.temp }}/candidate/llama_webgpu_image_bridge.d.ts
+            ${{ runner.temp }}/candidate/sd_webgpu_core.js
+            ${{ runner.temp }}/candidate/sd_webgpu_core.wasm
             ${{ runner.temp }}/candidate/manifest.json
             ${{ runner.temp }}/candidate/sha256sums.txt
 
@@ -762,6 +824,8 @@ jobs:
             echo "llama.cpp: \`${UPSTREAM_TAG}@${UPSTREAM_COMMIT}\`"
             echo "Native: \`${NATIVE_REPO}@${NATIVE_RELEASE_TAG}\`"
             echo "Native manifest SHA-256: \`${NATIVE_MANIFEST_SHA256}\`"
+            echo "stable-diffusion-native: \`${SD_NATIVE_REPO}@${SD_NATIVE_RELEASE_TAG}\`"
+            echo "stable-diffusion-native manifest SHA-256: \`${SD_NATIVE_MANIFEST_SHA256}\`"
             echo "Emscripten: \`${{ needs.verify-candidate-and-qualification.outputs.emscripten_version }}\`"
             echo "Orchestrator correlation: \`${ORCHESTRATOR_CORRELATION_ID}\`"
             echo "Candidate build run: \`${CANDIDATE_RUN_ID_STRING}\` (${CANDIDATE_RUN_URL})"
@@ -769,7 +833,7 @@ jobs:
             echo "Publication run: \`${GITHUB_RUN_ID_STRING}\` (${GITHUB_RUN_URL})"
             echo "Hosted gates: state=passed, multimodal=passed"
             echo "Hosted qualification attestation: ASR=passed, TTS=passed (hosted-github-actions, CPU-only)"
-            echo "Unavailable/unproven: hardware GPU acceleration, wasm32 TTS, real-device playback, intelligibility, speaker-reference fidelity"
+            echo "Unavailable/unproven: hardware GPU acceleration, WebGPU image generation, wasm32 TTS, real-device playback, intelligibility, speaker-reference fidelity"
           } > "${RUNNER_TEMP}/asset-release-notes.md"
 
       - name: Apply only the classified ref mutation
@@ -821,6 +885,8 @@ jobs:
               llama_webgpu_core_mem64.js llama_webgpu_core_mem64.wasm \
               llama_webgpu_core_st.js llama_webgpu_core_st.wasm \
               llama_webgpu_core_mem64_st.js llama_webgpu_core_mem64_st.wasm \
+              llama_webgpu_image_bridge.js llama_webgpu_image_bridge_worker.js \
+              llama_webgpu_image_bridge.d.ts sd_webgpu_core.js sd_webgpu_core.wasm \
               manifest.json sha256sums.txt
             git -C assets-repo commit -m "chore: publish webgpu bridge ${RELEASE_TAG}"
             git -C assets-repo tag "${RELEASE_TAG}"

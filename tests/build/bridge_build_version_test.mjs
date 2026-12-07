@@ -37,6 +37,7 @@ for (const releaseTag of ['v3.18.42', 'b1234']) {
     // The candidate and npm package accept exactly these wrappers.
     assert.deepEqual((await readdir(outDir)).sort(), [
       'llama_webgpu_bridge.d.ts', 'llama_webgpu_bridge.js', 'llama_webgpu_bridge_worker.js',
+      'llama_webgpu_image_bridge.d.ts', 'llama_webgpu_image_bridge.js', 'llama_webgpu_image_bridge_worker.js',
     ]);
     const bridgeUrl = pathToFileURL(path.join(outDir, 'llama_webgpu_bridge.js'));
     assert.equal(await versionFrom(bridgeUrl, t), releaseTag);

@@ -1,7 +1,7 @@
 {
   "name": "llama-web-bridge",
   "version": "0.0.0-placeholder",
-  "description": "WebGPU and WebAssembly browser bridge runtime for llama.cpp",
+  "description": "WebGPU and WebAssembly browser bridge runtime for llama.cpp and stable-diffusion.cpp",
   "license": "MIT",
   "type": "module",
   "main": "./dist/llama_webgpu_bridge.js",
@@ -10,7 +10,10 @@
     "./dist/llama_webgpu_bridge.js",
     "./dist/llama_webgpu_bridge_worker.js",
     "./dist/llama_webgpu_core.js",
-    "./dist/llama_webgpu_core_mem64.js"
+    "./dist/llama_webgpu_core_mem64.js",
+    "./dist/llama_webgpu_image_bridge.js",
+    "./dist/llama_webgpu_image_bridge_worker.js",
+    "./dist/sd_webgpu_core.js"
   ],
   "files": [
     "dist/llama_webgpu_bridge.js",
@@ -24,6 +27,11 @@
     "dist/llama_webgpu_core_st.wasm",
     "dist/llama_webgpu_core_mem64_st.js",
     "dist/llama_webgpu_core_mem64_st.wasm",
+    "dist/llama_webgpu_image_bridge.js",
+    "dist/llama_webgpu_image_bridge_worker.js",
+    "dist/llama_webgpu_image_bridge.d.ts",
+    "dist/sd_webgpu_core.js",
+    "dist/sd_webgpu_core.wasm",
     "dist/manifest.json",
     "dist/sha256sums.txt",
     "types/core.d.ts",
@@ -66,6 +74,18 @@
       "default": "./dist/llama_webgpu_core_mem64_st.js"
     },
     "./core-mem64-st.wasm": "./dist/llama_webgpu_core_mem64_st.wasm",
+    "./image": {
+      "types": "./dist/llama_webgpu_image_bridge.d.ts",
+      "import": "./dist/llama_webgpu_image_bridge.js",
+      "default": "./dist/llama_webgpu_image_bridge.js"
+    },
+    "./image-worker": {
+      "types": "./types/worker.d.ts",
+      "import": "./dist/llama_webgpu_image_bridge_worker.js",
+      "default": "./dist/llama_webgpu_image_bridge_worker.js"
+    },
+    "./sd-core": "./dist/sd_webgpu_core.js",
+    "./sd-core.wasm": "./dist/sd_webgpu_core.wasm",
     "./manifest.json": "./dist/manifest.json",
     "./sha256sums.txt": "./dist/sha256sums.txt",
     "./package.json": "./package.json"
@@ -78,7 +98,9 @@
     "llm",
     "browser",
     "ai",
-    "inference"
+    "inference",
+    "stable-diffusion",
+    "image-generation"
   ],
   "repository": {
     "type": "git",

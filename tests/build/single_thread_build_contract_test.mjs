@@ -34,7 +34,7 @@ test('build_bridge.sh wires single-thread wasm32 and memory64 passes cleanly', (
   assert.match(script, /\$OUT_DIR\/llama_webgpu_core_mem64_st\.wasm/);
 });
 
-test('manifest ARTIFACTS includes all 11 bridge and core files', () => {
+test('manifest ARTIFACTS includes all 16 bridge, image entry and core files', () => {
   assert.deepEqual(ARTIFACTS, [
     'llama_webgpu_bridge.js',
     'llama_webgpu_bridge_worker.js',
@@ -47,6 +47,11 @@ test('manifest ARTIFACTS includes all 11 bridge and core files', () => {
     'llama_webgpu_core_st.wasm',
     'llama_webgpu_core_mem64_st.js',
     'llama_webgpu_core_mem64_st.wasm',
+    'llama_webgpu_image_bridge.js',
+    'llama_webgpu_image_bridge_worker.js',
+    'llama_webgpu_image_bridge.d.ts',
+    'sd_webgpu_core.js',
+    'sd_webgpu_core.wasm',
   ]);
 });
 

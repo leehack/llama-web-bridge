@@ -49,8 +49,11 @@ export const AUTOMATED_QUALIFICATION_PENDING = 'pending-automated-qualification'
 // Qualification proves transcript, lifecycle, and WAV container correctness on
 // a hosted runner. Nothing listens to generated audio on a real device, hosted
 // runners expose no real GPU, and the pinned Qwen3-TTS pair is memory64-only.
+// Image generation needs a WebGPU adapter with shader-f16, which hosted runners
+// lack, so no hosted run generates an image.
 export const UNPROVEN_CAPABILITIES = Object.freeze({
   hardware_gpu_acceleration: 'unavailable-on-hosted-runners',
+  image_generation_webgpu: 'unavailable-on-hosted-runners',
   real_device_intelligibility: 'unproven',
   real_device_playback: 'unproven',
   speaker_reference_fidelity: 'unproven',

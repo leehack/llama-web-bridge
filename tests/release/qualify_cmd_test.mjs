@@ -621,7 +621,7 @@ test('assembly rejects swapped, unbound, noncanonical, and invalid qualification
     ['schema_version', 2], ['phase_type', 'other'],
     ['candidate_fingerprint', 'b'.repeat(64)], ['candidate_run_id', '1'], ['candidate_artifact_id', 8],
     ['candidate_run_attempt', 2], ['bridge_source_sha', 'b'.repeat(40)],
-    ['harness_version', '5.6.0'], ['harness_source_sha256', 'b'.repeat(64)],
+    ['harness_version', '5.7.0'], ['harness_source_sha256', 'b'.repeat(64)],
     ['qualification_run_id', '1'], ['qualification_run_attempt', 2], ['qualification_source_sha', 'b'.repeat(40)],
   ]) {
     fs.writeFileSync(inputs.speechPhase, canonicalJson({ ...loadAttestationFile(inputs.speechPhase), [key]: value }));

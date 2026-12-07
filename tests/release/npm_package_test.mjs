@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { ARTIFACTS, renderManifestFiles } from '../../scripts/release/manifest.mjs';
+import { SD_MANIFEST_ARGS } from './core_wasm_fixture.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const templatePath = path.join(root, 'packaging/npm/package.template.json');
@@ -25,6 +26,7 @@ const releaseArgs = {
   nativeReleaseTag: 'v1.0.0',
   nativeManifestSha256: 'c'.repeat(64),
   nativeCommit: 'd'.repeat(40),
+  ...SD_MANIFEST_ARGS,
   emscriptenVersion: '6.0.8',
   orchestratorCorrelationId: 'npm-package-test',
   githubRunId: '123',
@@ -93,6 +95,11 @@ test('files and exports are explicit and stable', () => {
     'dist/llama_webgpu_core_st.wasm',
     'dist/llama_webgpu_core_mem64_st.js',
     'dist/llama_webgpu_core_mem64_st.wasm',
+    'dist/llama_webgpu_image_bridge.js',
+    'dist/llama_webgpu_image_bridge_worker.js',
+    'dist/llama_webgpu_image_bridge.d.ts',
+    'dist/sd_webgpu_core.js',
+    'dist/sd_webgpu_core.wasm',
     'dist/manifest.json',
     'dist/sha256sums.txt',
     'types/core.d.ts',
@@ -112,6 +119,10 @@ test('files and exports are explicit and stable', () => {
     './core-st.wasm': './dist/llama_webgpu_core_st.wasm',
     './core-mem64-st': js('./types/core.d.ts', './dist/llama_webgpu_core_mem64_st.js'),
     './core-mem64-st.wasm': './dist/llama_webgpu_core_mem64_st.wasm',
+    './image': js('./dist/llama_webgpu_image_bridge.d.ts', './dist/llama_webgpu_image_bridge.js'),
+    './image-worker': js('./types/worker.d.ts', './dist/llama_webgpu_image_bridge_worker.js'),
+    './sd-core': './dist/sd_webgpu_core.js',
+    './sd-core.wasm': './dist/sd_webgpu_core.wasm',
     './manifest.json': './dist/manifest.json',
     './sha256sums.txt': './dist/sha256sums.txt',
     './package.json': './package.json',
@@ -147,7 +158,7 @@ test('staging requires explicit opt-in for marked smoke metadata', (t) => {
   succeeded(f.stage('--allow-test-fixture'));
   const packed = f.pack();
   const proof = JSON.parse(succeeded(f.verify(packed.tarball)));
-  assert.equal(proof.file_count, 18);
+  assert.equal(proof.file_count, 23);
   assert.equal(proof.packed_bytes, packed.size);
   assert.equal(proof.unpacked_bytes, packed.unpackedSize);
   assert.equal(proof.tarball_integrity, packed.integrity);
@@ -195,9 +206,15 @@ import coreMem64 from 'llama-web-bridge/core-mem64';
 import coreSt from 'llama-web-bridge/core-st';
 import coreMem64St from 'llama-web-bridge/core-mem64-st';
 import * as worker from 'llama-web-bridge/worker';
+import { LlamaWebGpuImageBridge } from 'llama-web-bridge/image';
+import type { ImageGenerationCapabilities } from 'llama-web-bridge/image';
+import * as imageWorker from 'llama-web-bridge/image-worker';
 const factories: LlamaCoreModuleFactory[] = [core, coreMem64, coreSt, coreMem64St];
 new LlamaWebGpuBridge({ coreModuleFactory: factories[0] });
+const capabilities: Promise<ImageGenerationCapabilities> = new LlamaWebGpuImageBridge({ assetBaseUrl: '/bridge/' }).getImageGenerationCapabilities();
 void worker;
+void imageWorker;
+void capabilities;
 `);
   for (const [resolution, module] of [['bundler', 'esnext'], ['node16', 'node16']]) {
     const result = run(process.execPath, [path.join(root, 'node_modules/typescript/bin/tsc'),

@@ -135,7 +135,7 @@ async function preparePackage(temp, distDir) {
   });
   const records = await Promise.all(ARTIFACTS.map(async (name) => {
     const target = path.join(fixtureDist, name);
-    if (name.startsWith('llama_webgpu_core')) {
+    if (name.startsWith('llama_webgpu_core') || name.startsWith('sd_webgpu_core')) {
       await fsp.copyFile(path.join(distDir, name), target);
     }
     return [name, { sha256: await sha256File(target), size_bytes: (await fsp.stat(target)).size }];

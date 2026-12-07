@@ -32,7 +32,7 @@ import {
   verifyImmutablePublication,
 } from '../../scripts/release/publication_state.mjs';
 import { releaseAttestation } from './contract_fixtures.mjs';
-import { artifactBytes } from './core_wasm_fixture.mjs';
+import { SD_MANIFEST_ARGS, artifactBytes } from './core_wasm_fixture.mjs';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const CLI = path.join(rootDir, 'scripts/release/publication_state.mjs');
@@ -65,6 +65,7 @@ function generateArgs(outDir, identity) {
     nativeReleaseTag: identity.nativeReleaseTag,
     nativeManifestSha256: identity.nativeManifestSha256,
     nativeCommit: identity.nativeCommit,
+    ...SD_MANIFEST_ARGS,
     emscriptenVersion: identity.emscriptenVersion,
     orchestratorCorrelationId: identity.orchestratorCorrelationId,
     githubRunId: identity.githubRunId,

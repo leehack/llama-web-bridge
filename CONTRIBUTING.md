@@ -42,7 +42,7 @@ variables the build reads, with their defaults; the docs do not repeat the
 list.
 
 The stable-diffusion.cpp WebGPU core for web image generation is a separate
-CMake project in `sd/` that is not published yet. Check out the upstream tag in
+CMake project in `sd/`. Check out the upstream tag in
 `stable_diffusion_cpp.version` with its `ggml` submodule and build it on its own:
 
 ```bash
@@ -198,6 +198,12 @@ The build writes these files to `OUT_DIR`.
 - `llama_webgpu_core_mem64_st.js` (only with both
   `WEBGPU_BRIDGE_BUILD_SINGLE_THREAD=1` and `WEBGPU_BRIDGE_BUILD_MEM64=1`)
 - `llama_webgpu_core_mem64_st.wasm` (same condition)
+
+`WEBGPU_BRIDGE_VARIANT=sd` writes only `sd_webgpu_core.js` and
+`sd_webgpu_core.wasm`. `npm run build:js` writes the image entry
+(`llama_webgpu_image_bridge.js`, `llama_webgpu_image_bridge_worker.js` and
+`llama_webgpu_image_bridge.d.ts`) beside the chat wrappers. A release carries
+all sixteen files.
 
 ### Lightweight contracts
 
@@ -404,9 +410,10 @@ The repair applies only to the affected guard and leaves the checkout untouched.
 
 ### npm bundler packaging
 
-Use a dist with all four cores and the state-smoke model environment variables.
-The smoke stages a local npm tarball and exercises Vite, webpack, esbuild, and
-cross-origin browser ESM on isolated and non-isolated pages.
+Use a dist with all four cores, the SD core, and the state-smoke model
+environment variables. The smoke stages a local npm tarball and exercises Vite,
+webpack, esbuild, and cross-origin browser ESM on isolated and non-isolated
+pages.
 
 ```bash
 npm ci --ignore-scripts --prefix scripts/smoke/bundler_deps
@@ -639,7 +646,8 @@ query strings, and fragments before printing the location.
 - Hosted speech qualification rejects memory-mode and worker fallback. The
   candidate manifest must match the compiled core memories and mark speech
   and TTS `required-automated-qualification`. Keep real-device playback,
-  intelligibility, and speaker-reference fidelity in `unproven_capabilities`.
+  intelligibility, speaker-reference fidelity, and WebGPU image generation in
+  `unproven_capabilities`.
 - Keep the ordinary development and CI pin in `llama_cpp.version`. It holds
   one upstream tag, either stable `vMAJOR.MINOR.PATCH` or development `bNNNN`.
   Publication leaves that pin alone. CI and candidate builds verify the active
@@ -663,12 +671,14 @@ starting alphanumeric, such as `manual-v0.1.83`. The input keeps its historical
 name `orchestrator_correlation_id` because published manifests and release
 notes record it.
 
-The candidate workflow builds all four WebGPU cores in parallel from clean
-source without CI artifacts or compiler caches. It runs the JS contract
-checks once, then packages the verified wrappers and compiled cores after
-running the hosted smoke gates. The qualification workflow runs the ASR and
-TTS gates in parallel against that candidate, then assembles and re-verifies
-the canonical attestation. Every job in both workflows checks that it is
+The candidate workflow builds all four WebGPU cores and the stable-diffusion.cpp
+core in parallel from clean source without CI artifacts or compiler caches. It
+runs the JS contract checks once, then packages the verified wrappers, the
+image entry and the compiled cores after running the hosted smoke gates. No
+hosted gate generates an image: hosted runners have no WebGPU adapter, so the
+manifest lists `image_generation_webgpu` under `unproven_capabilities`. The
+qualification workflow runs the ASR and TTS gates in parallel against that
+candidate, then assembles and re-verifies the canonical attestation. Every job in both workflows checks that it is
 running on the first attempt.
 
 Before dispatching `bridge_candidate.yml` for `vX.Y.Z`, merge a release-prep
@@ -684,14 +694,21 @@ leave the version undefined.
 
 Gather the inputs. Use the newest stable `llamadart-native` release: the
 candidate and publish workflows reject a development (`bNNNN`) native tag, but
-nothing checks that native releases are published in order. Substitute the
-actual tags and run IDs for the examples below.
+nothing checks that native releases are published in order. The
+stable-diffusion-native release is the one `stable_diffusion_cpp.version` at
+`bridge_source_sha` names; both workflows refuse another tag, a manifest whose
+digest differs, and a release whose `upstream.commit` is not the pinned
+stable-diffusion.cpp commit. Substitute the actual tags and run IDs for the
+examples below.
 
 ```bash
 NATIVE_TAG=v0.8.0-1
 gh release download "$NATIVE_TAG" -R leehack/llamadart-native -p assets.json -O assets.json
 jq -r '.llama_cpp_tag, .llama_cpp_commit' assets.json  # upstream_tag, upstream_commit
 shasum -a 256 assets.json                              # native_manifest_sha256
+SD_NATIVE_TAG="$(node scripts/build/stable_diffusion_cpp_pin.mjs print stable_diffusion_native_tag)"
+gh release download "$SD_NATIVE_TAG" -R leehack/stable-diffusion-native -p manifest.json -O sd-manifest.json
+shasum -a 256 sd-manifest.json                         # stable_diffusion_native_manifest_sha256
 git ls-remote https://github.com/leehack/llama-web-bridge refs/heads/main  # bridge_source_sha
 gh api repos/leehack/llama-web-bridge-assets/releases --jq '.[].tag_name' \
   | sort -V | tail -1  # release_tag: the next patch above this
@@ -706,6 +723,8 @@ gh api repos/leehack/llama-web-bridge-assets/immutable-releases  # must be enabl
      -f bridge_source_sha=<main SHA> \
      -f upstream_tag=<llama_cpp_tag> -f upstream_commit=<llama_cpp_commit> \
      -f native_release_tag="$NATIVE_TAG" -f native_manifest_sha256=<assets.json SHA-256> \
+     -f stable_diffusion_native_tag="$SD_NATIVE_TAG" \
+     -f stable_diffusion_native_manifest_sha256=<sd-manifest.json SHA-256> \
      -f release_tag=v0.1.83 -f release_rebuild=0 \
      -f assets_immutable_releases_enabled=true
    ```
@@ -728,6 +747,8 @@ gh api repos/leehack/llama-web-bridge-assets/immutable-releases  # must be enabl
      -f bridge_source_sha=<main SHA> \
      -f upstream_tag=<llama_cpp_tag> -f upstream_commit=<llama_cpp_commit> \
      -f native_release_tag="$NATIVE_TAG" -f native_manifest_sha256=<assets.json SHA-256> \
+     -f stable_diffusion_native_tag="$SD_NATIVE_TAG" \
+     -f stable_diffusion_native_manifest_sha256=<sd-manifest.json SHA-256> \
      -f release_tag=v0.1.83 -f release_rebuild=0 \
      -f candidate_run_id=<candidate run ID> -f qualification_run_id=<qualification run ID> \
      -f publish_approved=true
@@ -744,9 +765,13 @@ gh api repos/leehack/llama-web-bridge-assets/immutable-releases  # must be enabl
 `gh run list -R leehack/llama-web-bridge -w <workflow file> -L 1` shows a run's
 ID. Each stage re-verifies everything it consumes: the candidate resolves the
 upstream and native tags and checks the native `assets.json` digest and
-inventory; qualification proves the candidate run and that its manifest carries
+inventory, and the stable-diffusion-native `manifest.json` digest, tag commit
+and upstream commit, which the manifest's `stable_diffusion` block records with
+the ggml commit and the carried patches; qualification proves the candidate run and that its manifest carries
 the same correlation ID; asset publication re-proves both runs and binds the
-attestation to the release inputs. npm publication authenticates the immutable
+attestation to the release inputs, and checks the candidate's
+`stable_diffusion` block against the stable-diffusion-native release and the
+bridge source. npm publication authenticates the immutable
 release, verifies the candidate and publication runs, and downloads the
 unexpired qualification attestation by artifact ID to confirm it covers the
 exact release files. Dispatch step 4 while the qualification artifacts are

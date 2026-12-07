@@ -1894,7 +1894,10 @@ one CSP violation per pool worker, four with the default pool size.
 `llama_webgpu_image_bridge.js` is a separate entry for text-to-image with
 stable-diffusion.cpp on WebGPU. It never loads the llama.cpp core, and the chat
 entry never loads it or its core (`sd_webgpu_core.{js,wasm}`). Its declaration
-is `llama_webgpu_image_bridge.d.ts`. Release builds do not ship it yet.
+is `llama_webgpu_image_bridge.d.ts`. Release assets carry the entry, its
+worker and the core; the npm package exports them as `llama-web-bridge/image`,
+`llama-web-bridge/image-worker`, `llama-web-bridge/sd-core` and
+`llama-web-bridge/sd-core.wasm`.
 
 ```js
 import { LlamaWebGpuImageBridge } from './webgpu_bridge/llama_webgpu_image_bridge.js';
@@ -1990,9 +1993,11 @@ rejects the model. `signal` rejects the load with an `AbortError` until the
 core starts loading; the core cannot be interrupted, so a later abort is
 ignored and the load resolves.
 
-The bridge does not inspect the checkpoint. A checkpoint loaded without a
-`taesd` or `vae` file decodes all-white images (full-VAE SD-Turbo is the known
-case), so callers must refuse it before loading; llamadart's Dart layer does.
+The bridge does not inspect the checkpoint. Decoding with a full VAE on WebGPU
+produces all-white images: SD-Turbo loaded without `taesd` is the measured
+case. SDXS, whose checkpoint carries a tiny decoder, decodes correctly from
+`model` alone. Callers must refuse a model that would decode with a full VAE
+before loading it; llamadart's Dart layer does.
 
 ### `generateImage(request, options?)`
 

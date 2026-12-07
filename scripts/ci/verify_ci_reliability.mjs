@@ -973,12 +973,14 @@ function checkCiRunsContracts({ ci, candidate, qualification, publish }, testFil
       'git diff --exit-code -- js/llama_webgpu_bridge.js js/llama_webgpu_bridge_worker.js js/llama_webgpu_bridge.d.ts',
     ], 'install dependencies without lifecycle scripts, run npm run check:js, and prove the tracked generated bridge outputs are current');
   }
-  // CI also proves the tracked image entry is current; release workflows do
-  // not ship it yet.
-  check.includes(ci.path, ci.runText, [
-    'git ls-files --error-unmatch js/llama_webgpu_image_bridge.js js/llama_webgpu_image_bridge_worker.js js/llama_webgpu_image_bridge.d.ts',
-    'git diff --exit-code -- js/llama_webgpu_image_bridge.js js/llama_webgpu_image_bridge_worker.js js/llama_webgpu_image_bridge.d.ts',
-  ], 'prove the tracked generated image bridge outputs are current');
+  // The release workflows ship the image entry, so they prove it current too.
+  for (const workflow of [ci, candidate, publish]) {
+    const commands = workflow === candidate ? workflow.jobRunText('validate-js') : workflow.runText;
+    check.includes(workflow.path, commands, [
+      'git ls-files --error-unmatch js/llama_webgpu_image_bridge.js js/llama_webgpu_image_bridge_worker.js js/llama_webgpu_image_bridge.d.ts',
+      'git diff --exit-code -- js/llama_webgpu_image_bridge.js js/llama_webgpu_image_bridge_worker.js js/llama_webgpu_image_bridge.d.ts',
+    ], 'prove the tracked generated image bridge outputs are current');
+  }
   // R2 and row 105: CI runs this contract (npm run check:js, above, runs every
   // contract test).
   check.includes(ci.path, ci.runText, ['node scripts/ci/verify_ci_reliability.mjs'], 'run the CI reliability contract');
@@ -1204,6 +1206,7 @@ function checkToolchainPins({ ci, candidate, publish }, files, errors) {
 // The release and build CLIs the candidate, qualification and publish
 // workflows run, and the trusted-checkout forms publish-assets runs.
 export const RELEASE_CONTRACT_COMMAND = 'node scripts/release/contract.mjs';
+const SD_RELEASE_COMMAND = 'node scripts/release/stable_diffusion.mjs';
 export const RELEASE_QUALIFICATION_COMMAND = 'node scripts/release/qualification.mjs';
 export const RELEASE_MANIFEST_MODULE = 'scripts/release/manifest.mjs';
 export const RELEASE_MANIFEST_COMMAND = `node ${RELEASE_MANIFEST_MODULE}`;
@@ -1415,7 +1418,7 @@ function checkPublication({ publish, candidate }, errors) {
     `${RELEASE_CONTRACT_COMMAND} require-repository --repository "\${NATIVE_REPO}" --field native_repo`,
   ], 'verify the exact bridge, upstream tag/commit, native tag/commit and native manifest checksum identities, the correlation id and both repositories');
   check.require(
-    occurrences(commands, `${RELEASE_CONTRACT_COMMAND} resolve-tag-commit`) >= 2
+    occurrences(commands, `${RELEASE_CONTRACT_COMMAND} resolve-tag-commit`) >= 3
       && publish.steps.some((step) => step.run.includes('--native-tag-commit "${NATIVE_TAG_COMMIT}"')
         && step.env.NATIVE_TAG_COMMIT === '${{ steps.native_tag.outputs.native_tag_commit }}'),
     `${publish.path} must resolve the upstream and native tag commits itself and check the manifest against the resolved native tag commit (steps.native_tag)`,
@@ -1686,10 +1689,10 @@ function checkNpmPublication(workflow, errors) {
 
 function checkCandidateAndQualification({ candidate, qualification, publish }, errors) {
   const check = checker(errors);
-  const candidateJobs = ['validate-inputs', 'validate-js', 'build-core', 'gate-and-package'];
+  const candidateJobs = ['validate-inputs', 'validate-js', 'build-core', 'build-sd-core', 'gate-and-package'];
   check.require(
     sameList(sorted(Object.keys(candidate.jobs)), sorted(candidateJobs)),
-    `${candidate.path} must declare the input, JS, core and packaging jobs`,
+    `${candidate.path} must declare the input, JS, core, SD core and packaging jobs`,
   );
   for (const job of candidateJobs) {
     const boundary = candidate.jobSteps(job)[0];
@@ -1704,9 +1707,11 @@ function checkCandidateAndQualification({ candidate, qualification, publish }, e
     );
   }
   check.require(
-    (candidate.runText.match(/\.\/scripts\/build\/build_bridge\.sh\b/g) ?? []).length === 1
+    (candidate.jobRunText('build-core').match(/\.\/scripts\/build\/build_bridge\.sh\b/g) ?? []).length === 1
+      && (candidate.jobRunText('build-sd-core').match(/\.\/scripts\/build\/build_bridge\.sh\b/g) ?? []).length === 1
+      && (candidate.runText.match(/\.\/scripts\/build\/build_bridge\.sh\b/g) ?? []).length === 2
       && occurrences(candidate.runText, 'npm run check:js') === 1,
-    `${candidate.path} must build the candidate exactly once per variant and run check:js once`,
+    `${candidate.path} must build the candidate exactly once per variant and the SD core once, and run check:js once`,
   );
   check.require(
     !candidate.text.includes(PUBLICATION_PAT_NAME)
@@ -1791,10 +1796,37 @@ function checkCandidateAndQualification({ candidate, qualification, publish }, e
         && coreVerification.run.includes(`"\${CORE_${variant.toUpperCase()}#*:}"`)),
     `${candidate.path} must verify downloaded core bytes against the producing jobs before assembly`,
   );
+  const sdSteps = candidate.jobSteps('build-sd-core');
+  const sdBuild = sdSteps.find((step) => /\.\/scripts\/build\/build_bridge\.sh\b/.test(step.run));
+  const sdClone = sdSteps.find((step) => step.run.trim() === 'node scripts/build/stable_diffusion_cpp_pin.mjs clone third_party/stable_diffusion_cpp');
+  const sdLinks = sdSteps.find((step) => step.run.trim() === 'node scripts/build/stable_diffusion_cpp_patches.mjs verify-release');
+  const sdMarkers = sdSteps.find((step) => step.run.includes('node scripts/build/stable_diffusion_cpp_patches.mjs verify third_party/stable_diffusion_cpp'));
+  const stageSd = sdSteps.find((step) => step.id === 'stage_sd_core');
+  const uploadSd = sdSteps.find((step) => step.id === 'upload_sd_core');
+  const sdDigest = 'sha256sum sd_webgpu_core.js sd_webgpu_core.wasm | sha256sum';
   check.require(
-    ['validate-js', 'build-core'].every((job) => sameList(candidate.needs(job), ['validate-inputs']))
-      && sameList(sorted(candidate.needs('gate-and-package')), sorted(candidateJobs.slice(0, 3))),
-    `${candidate.path} gate-and-package must depend on validate-inputs, validate-js and build-core`,
+    [sdLinks, sdClone, sdBuild, sdMarkers, stageSd, uploadSd].every(isRequiredStep)
+      && sdLinks.index < sdBuild.index && sdClone.index < sdBuild.index
+      && sdBuild.index < sdMarkers.index && sdMarkers.index < stageSd.index && stageSd.index < uploadSd.index
+      && sdBuild.env.WEBGPU_BRIDGE_VARIANT === 'sd'
+      && sdBuild.env.SD_CPP_DIR === 'third_party/stable_diffusion_cpp'
+      && !sdSteps.some((step) => /^actions\/cache(?:[\/@])/.test(step.uses))
+      && stageSd.run.includes(sdDigest)
+      && stageSd.run.includes("printf 'sha256=%s\\n' \"${digest%% *}\" >> \"${GITHUB_OUTPUT}\"")
+      && uploadSd.uses === 'actions/upload-artifact@v4'
+      && uploadSd.with.name === 'candidate-core-sd'
+      && mapping(candidate.job('build-sd-core').outputs).sd
+        === "${{ format('{0}:{1}', steps.upload_sd_core.outputs.artifact-id, steps.stage_sd_core.outputs.sha256) }}"
+      && coreGuard?.env.CORE_SD === '${{ needs.build-sd-core.outputs.sd }}'
+      && coreGuard.run.includes('"${CORE_SD}"')
+      && coreVerification?.run.includes(sdDigest)
+      && coreVerification.run.includes('"${digest%% *}" != "${CORE_SD#*:}"'),
+    `${candidate.path} must build the SD core once from the pinned checkout without caches, verify its patch links and markers, and verify its downloaded bytes against build-sd-core before assembly`,
+  );
+  check.require(
+    ['validate-js', 'build-core', 'build-sd-core'].every((job) => sameList(candidate.needs(job), ['validate-inputs']))
+      && sameList(sorted(candidate.needs('gate-and-package')), sorted(candidateJobs.slice(0, 4))),
+    `${candidate.path} gate-and-package must depend on validate-inputs, validate-js, build-core and build-sd-core`,
   );
   const assemble = candidate.step('gate-and-package', 'Assemble the candidate distribution');
   const install = candidate.step('gate-and-package', 'Install release smoke dependencies');
@@ -1939,6 +1971,54 @@ function checkCandidateAndQualification({ candidate, qualification, publish }, e
     'repos/${BRIDGE_REPO}/compare/${head_sha}...${bridge_default}',
   ], 'prove the candidate run, first attempt, artifact id and correlation before running the gates on its exact harness');
   requireQualificationNodeHarness(qualification.text, errors);
+}
+
+// llamadart#969: the stable-diffusion-native inputs are validated before the
+// first request for that release, its manifest.json is fetched by asset id and
+// verified against the dispatcher's digest and the source pin, the candidate
+// manifest records it, and publication re-verifies the candidate's block.
+function checkStableDiffusionProvenance({ candidate, publish }, errors) {
+  const check = checker(errors);
+  for (const [workflow, sourceDir] of [[candidate, '.'], [publish, 'bridge-source']]) {
+    const dispatch = mapping(mapping(mapping(workflow.data.on).workflow_dispatch).inputs);
+    const commands = shellCommands(workflow.runText);
+    const request = workflow.runText.indexOf(`${SD_RELEASE_COMMAND} validate-native-request`);
+    const lookup = workflow.runText.indexOf('git ls-remote "https://github.com/${SD_NATIVE_REPO}.git"');
+    check.require(
+      ['stable_diffusion_native_tag', 'stable_diffusion_native_manifest_sha256'].every((name) =>
+        mapping(dispatch[name]).required === true && mapping(dispatch[name]).type === 'string')
+        && workflow.data.env?.SD_NATIVE_REPO === 'leehack/stable-diffusion-native'
+        && workflow.data.env?.SD_NATIVE_RELEASE_TAG === '${{ inputs.stable_diffusion_native_tag }}'
+        && workflow.data.env?.SD_NATIVE_MANIFEST_SHA256 === '${{ inputs.stable_diffusion_native_manifest_sha256 }}'
+        && request >= 0 && request < lookup,
+      `${workflow.path} must take the stable-diffusion-native tag and manifest SHA-256 as required inputs and validate them before the first request for that release`,
+    );
+    check.includes(workflow.path, commands, [
+      `${SD_RELEASE_COMMAND} validate-native-request --native-release-tag "\${SD_NATIVE_RELEASE_TAG}" --manifest-sha256 "\${SD_NATIVE_MANIFEST_SHA256}" --source-dir ${sourceDir}`,
+      '"refs/tags/${SD_NATIVE_RELEASE_TAG}" "refs/tags/${SD_NATIVE_RELEASE_TAG}^{}"',
+      '"repos/${SD_NATIVE_REPO}/releases/assets/${asset_id}"',
+      `${SD_RELEASE_COMMAND} validate-native-release --manifest "\${RUNNER_TEMP}/sd-native-release/manifest.json" `
+        + '--release-json "${RUNNER_TEMP}/sd-native-release/release.json" --manifest-sha256 "${SD_NATIVE_MANIFEST_SHA256}" '
+        + `--native-release-tag "\${SD_NATIVE_RELEASE_TAG}" --native-tag-commit "\${SD_NATIVE_TAG_COMMIT}" --source-dir ${sourceDir})`,
+    ], 'verify the stable-diffusion-native release manifest, its tag commit and its upstream commit against the source pin');
+  }
+  const manifest = candidate.step('gate-and-package', 'Generate schema-v2 manifest and checksums');
+  check.require(
+    manifest !== undefined
+      && manifest.env.SD_NATIVE_COMMIT === '${{ needs.validate-inputs.outputs.sd_native_commit }}'
+      && mapping(candidate.job('validate-inputs').outputs).sd_native_commit === '${{ steps.sd_native.outputs.sd_native_commit }}'
+      && ['--sd-native-release-tag "${SD_NATIVE_RELEASE_TAG}"', '--sd-native-manifest-sha256 "${SD_NATIVE_MANIFEST_SHA256}"',
+        '--sd-native-commit "${SD_NATIVE_COMMIT}"', '--source-dir .'].every((flag) => manifest.run.includes(flag)),
+    `${candidate.path} must record the verified stable-diffusion-native release in the manifest`,
+  );
+  const verifyBlock = publish.step('verify-candidate-and-qualification', "Verify the candidate's stable-diffusion.cpp provenance");
+  const upload = publish.step('verify-candidate-and-qualification', 'Upload the verified candidate assets');
+  check.require(
+    isRequiredStep(verifyBlock) && upload !== undefined && verifyBlock.index < upload.index
+      && verifyBlock.env.SD_NATIVE_COMMIT === '${{ steps.sd_native.outputs.sd_native_commit }}'
+      && shellCommands(verifyBlock.run).includes(`${SD_RELEASE_COMMAND} verify-candidate --candidate-manifest "\${RUNNER_TEMP}/candidate/manifest.json" --native-release-tag "\${SD_NATIVE_RELEASE_TAG}" --native-manifest-sha256 "\${SD_NATIVE_MANIFEST_SHA256}" --native-commit "\${SD_NATIVE_COMMIT}" --source-dir bridge-source`),
+    `${publish.path} must verify the candidate's stable_diffusion block against the source and verified native release before uploading it`,
+  );
 }
 
 function isRequiredStep(step) {
@@ -2205,6 +2285,7 @@ export function collectErrors(overrides = {}) {
   checkPublication(workflows, errors);
   checkNpmPublication(workflows.publishNpm, errors);
   checkCandidateAndQualification(workflows, errors);
+  checkStableDiffusionProvenance(workflows, errors);
   checkModelPins(files, workflows, errors);
   return errors;
 }

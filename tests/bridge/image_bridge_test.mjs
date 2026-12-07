@@ -422,6 +422,19 @@ test('dispose while the worker is starting rejects every waiting call with DISPO
   assert.equal(state.workers.length, 1, 'a disposed bridge starts no worker');
 });
 
+// _call awaits a started worker before posting; dispose() in that gap must
+// still report DISPOSED, not that the worker stopped.
+test('a call made after the worker is ready and disposed in the same turn rejects with DISPOSED', async () => {
+  const bridge = newBridge();
+  assert.equal(await bridge.imageModelSize(MODEL), null);
+  const call = bridge.imageModelSize(MODEL);
+  const disposed = bridge.dispose();
+  assert.equal((await settlesWithin(call)).code, 'DISPOSED');
+  await disposed;
+  assert.equal(state.workers.length, 1);
+  assert.equal(state.workers[0].terminated, true);
+});
+
 test('a worker that fails while starting rejects its calls and the next call starts a fresh worker', async () => {
   const bridge = newBridge();
   state.startupError = 'boom';

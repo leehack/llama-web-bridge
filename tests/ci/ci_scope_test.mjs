@@ -240,7 +240,9 @@ const nativeJobs = ['build-core', 'build-sd-core', ...smokeJobs];
     assert.equal(jobs[name].if, "needs.changes.outputs.native == 'true'", name);
   }
   for (const name of smokeJobs) {
-    assert.deepEqual(jobs[name].needs, ['changes', 'build-core'], name);
+    // The packaging smoke in smoke-core packs the SD core with the npm package.
+    const needs = name === 'smoke-core' ? ['changes', 'build-core', 'build-sd-core'] : ['changes', 'build-core'];
+    assert.deepEqual(jobs[name].needs, needs, name);
   }
   assert.equal(jobs['ci-result'].name, 'CI validation');
   assert.equal(jobs['ci-result'].if, 'always()');

@@ -417,7 +417,7 @@ jobs:
 
   smoke-core:
     name: Core browser smokes
-    needs: [changes, build-core]
+    needs: [changes, build-core, build-sd-core]
     if: needs.changes.outputs.native == 'true'
     runs-on: ubuntu-latest
     steps:
@@ -431,6 +431,13 @@ jobs:
           pattern: webgpu-core-*
           path: ${{ runner.temp }}/webgpu_bridge_dist
           merge-multiple: true
+
+      # The npm package ships the SD core, so the packaging smoke needs it.
+      - name: Download SD core artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: sd-webgpu-core
+          path: ${{ runner.temp }}/webgpu_bridge_dist
 
       - name: Copy checked-in bridge wrappers
         env:

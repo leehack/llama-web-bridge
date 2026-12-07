@@ -205,6 +205,7 @@ export async function harnessClosure(scriptsDir, entries, extraFiles = []) {
 // evasion: an alias of a reviewed value (qualification.mjs's `directory`), a
 // computed property name or an eval'd string can still reach a file.
 const REVIEWED_LINES = new Set([
+  'build/stable_diffusion_cpp_pin.mjs:const PIN_FILE = fileURLToPath(new URL("../../stable_diffusion_cpp.version", import.meta.url));',
   'release/qualify.mjs:const SCRIPTS_DIR = path.dirname(path.dirname(fs.realpathSync(fileURLToPath(import.meta.url))));',
   'release/qualify.mjs:const scriptsDir = deps.scriptsDir ?? SCRIPTS_DIR;',
   'release/qualify.mjs:scriptsDir,',
@@ -367,9 +368,10 @@ test('test_harness_version_moves_with_the_harness_sources', () => {
   // A new harness file list is a new harness: bump HARNESS_VERSION with it,
   // so an attestation from the old list fails on its version too.
   assert.deepEqual([HARNESS_VERSION, [...HARNESS_SOURCES].sort()], [
-    '5.5.0',
+    '5.6.0',
     [
       'build/patch_wasm64_runtime.mjs',
+      'build/stable_diffusion_cpp_pin.mjs',
       'release/archive.mjs',
       'release/cli.mjs',
       'release/contract.mjs',
@@ -380,6 +382,7 @@ test('test_harness_version_moves_with_the_harness_sources', () => {
       'release/python_compat.mjs',
       'release/qualification.mjs',
       'release/qualify.mjs',
+      'release/stable_diffusion.mjs',
       'release/unicode15.mjs',
       'release/wav.mjs',
       'smoke/multimodal.mjs',
