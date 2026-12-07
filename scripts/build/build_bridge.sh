@@ -125,6 +125,7 @@ if [[ "$VARIANT" == "sd" ]]; then
     echo "error: stable-diffusion.cpp source not found at: $SD_CPP_DIR"
     exit 1
   fi
+  SD_CPP_DIR="$(cd "$SD_CPP_DIR" && pwd)"
   echo "[bridge] verifying the stable-diffusion.cpp checkout against stable_diffusion_cpp.version"
   node "$BRIDGE_DIR/scripts/build/stable_diffusion_cpp_pin.mjs" verify "$SD_CPP_DIR"
 

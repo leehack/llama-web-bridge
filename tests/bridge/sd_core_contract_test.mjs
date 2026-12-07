@@ -88,3 +88,11 @@ test('the SD core applies and verifies its own patch series and never joins the 
   assert.ok(!/stable.diffusion|sd_webgpu|src\/sd\/|add_subdirectory\(sd\b/i.test(llama),
     'the llama core must not build or link the SD core');
 });
+
+test('the SD build resolves a relative SD_CPP_DIR before CMake, which would anchor it under sd/', () => {
+  const script = read('scripts/build/build_bridge.sh');
+  const resolve = script.indexOf('SD_CPP_DIR="$(cd "$SD_CPP_DIR" && pwd)"');
+  assert.ok(resolve > script.indexOf('stable-diffusion.cpp source not found'), 'resolve only an existing checkout');
+  assert.ok(resolve < script.indexOf('stable_diffusion_cpp_pin.mjs" verify'), 'resolve before verifying');
+  assert.ok(resolve < script.indexOf('-DSD_CPP_DIR="$SD_CPP_DIR"'), 'resolve before configuring');
+});
