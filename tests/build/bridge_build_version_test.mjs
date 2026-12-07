@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -34,6 +34,10 @@ for (const releaseTag of ['v3.18.42', 'b1234']) {
       builder, '--release-tag', releaseTag, '--out-dir', outDir,
     ], { cwd: root, encoding: 'utf8' });
     assert.equal(built.status, 0, built.stderr);
+    // The candidate and npm package accept exactly these wrappers.
+    assert.deepEqual((await readdir(outDir)).sort(), [
+      'llama_webgpu_bridge.d.ts', 'llama_webgpu_bridge.js', 'llama_webgpu_bridge_worker.js',
+    ]);
     const bridgeUrl = pathToFileURL(path.join(outDir, 'llama_webgpu_bridge.js'));
     assert.equal(await versionFrom(bridgeUrl, t), releaseTag);
   });

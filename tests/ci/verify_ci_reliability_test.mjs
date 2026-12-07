@@ -165,6 +165,10 @@ for (const [name, mutate, message] of [
     jobs['build-core'].steps.find((step) => step.name === 'Verify carried patches in built core').if = "steps.core-cache.outputs.cache-hit != 'true'";
   }, 'verify carried-patch markers in restored and newly built cores'],
   ['missing wasm64_st build', (jobs) => { jobs['build-core'].strategy.matrix.variant.pop(); }, 'four core build variants'],
+  ['missing image bridge staleness check', (jobs) => {
+    const step = jobs.checks.steps.find((step) => step.name === 'Validate JS bridge build');
+    step.run = step.run.replace(/^git diff --exit-code -- js\/llama_webgpu_image_bridge.*$/m, '');
+  }, 'tracked generated image bridge outputs are current'],
   ['missing Qwen runtime cell', (jobs) => {
     jobs['smoke-grammar-qwen'].strategy.matrix.exclude = [{ memory: 'wasm64', runtime: 'direct' }];
   }, 'four Qwen grammar cells'],

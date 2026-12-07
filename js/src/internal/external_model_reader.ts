@@ -75,12 +75,19 @@ export interface SyncModelFile {
   close(): void;
 }
 
+// With `readAheadBytes`, reads smaller than the window are served from one
+// larger read: stable-diffusion.cpp's loader reads through a 4 KiB stream
+// buffer, and each OPFS read is a cross-thread call (llamadart#969 Phase 0, E4).
 export function opfsModelReader(
   syncHandle: SyncModelFile,
   size: number,
   signal: AbortSignal | null,
+  readAheadBytes = 0,
 ): ExternalModelReader {
   let bounce: Uint8Array<ArrayBuffer> | null = null;
+  let window: Uint8Array<ArrayBuffer> | null = null;
+  let windowStart = 0;
+  let windowLength = 0;
   let handle: typeof syncHandle | null = syncHandle;
   return {
     mode: 0,
@@ -89,6 +96,20 @@ export function opfsModelReader(
     read(offset, length, copy) {
       if (!handle) throw new Error('The OPFS model reader is closed.');
       throwIfAborted(signal, 'Model read was cancelled.');
+      if (length < readAheadBytes && offset + length <= size) {
+        const from = offset - windowStart;
+        if (!window || from < 0 || from + length > windowLength) {
+          window ??= new Uint8Array(Math.min(size, readAheadBytes));
+          windowLength = Math.min(window.byteLength, size - offset);
+          windowStart = offset;
+          if (handle.read(window.subarray(0, windowLength), { at: offset }) !== windowLength) {
+            windowLength = 0;
+            throw new Error('OPFS model returned a short read.');
+          }
+        }
+        copy(window.subarray(offset - windowStart, offset - windowStart + length));
+        return;
+      }
       // Browser implementations do not uniformly accept SharedArrayBuffer views.
       bounce ??= new Uint8Array(Math.min(size, EXTERNAL_MODEL_READ_BYTES));
       const chunk = bounce.subarray(0, length);
@@ -100,6 +121,8 @@ export function opfsModelReader(
       handle = null;
       releaseBuffer(bounce?.buffer);
       bounce = null;
+      releaseBuffer(window?.buffer);
+      window = null;
       ownedHandle?.close();
     },
   };

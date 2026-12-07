@@ -101,7 +101,7 @@ async function sweepOrphans(store: Store): Promise<void> {
 }
 
 export async function openOpfsModel(
-  cacheName: string, cacheKey: string, worker: boolean, signal: AbortSignal | null,
+  cacheName: string, cacheKey: string, worker: boolean, signal: AbortSignal | null, readAheadBytes = 0,
 ): Promise<ExternalModelReader | null> {
   const store = await directories(false);
   if (!store) return null;
@@ -118,7 +118,7 @@ export async function openOpfsModel(
       try {
         sync = await handle.createSyncAccessHandle({ mode: 'read-only' });
         if (sync.getSize() === manifest.decodedBytes) {
-          reader = opfsModelReader(sync, manifest.decodedBytes, signal);
+          reader = opfsModelReader(sync, manifest.decodedBytes, signal, readAheadBytes);
           sync = null;
         }
       } catch (_) {
@@ -145,15 +145,21 @@ export async function openOpfsModel(
 }
 
 export async function hasOpfsModel(cacheName: string, cacheKey: string): Promise<boolean> {
+  return (await opfsModelSize(cacheName, cacheKey)) !== null;
+}
+
+// The decoded size of a committed entry, or null when there is none.
+export async function opfsModelSize(cacheName: string, cacheKey: string): Promise<number | null> {
   const store = await directories(false);
-  if (!store) return false;
-  const manifest = await manifestFor(store, await keyFor(cacheName, cacheKey));
-  if (!manifest) return false;
+  if (!store) return null;
+  const key = await keyFor(cacheName, cacheKey);
+  const manifest = await manifestFor(store, key);
+  if (!manifest) return null;
   try {
-    await store.files.getFileHandle(dataName(await keyFor(cacheName, cacheKey), manifest.record));
-    return true;
+    await store.files.getFileHandle(dataName(key, manifest.record));
+    return manifest.decodedBytes;
   } catch (_) {
-    return false;
+    return null;
   }
 }
 

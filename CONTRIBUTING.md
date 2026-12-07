@@ -57,6 +57,23 @@ The browser test's model-free case runs in any Chromium. On a host with a
 generate an SDXS image. [patches/stable-diffusion.cpp](patches/stable-diffusion.cpp/README.md)
 describes its carried patches.
 
+The image generation entry (`js/llama_webgpu_image_bridge.js` and its worker)
+runs on that core. Its smoke runs the model-free cases in any Chromium; CI runs
+them in the `build-sd-core` job. `--gpu` adds SDXS and SD-Turbo with TAESD
+generation, unload and reload from OPFS, and cancellation between steps on a
+host with a `shader-f16` adapter. It downloads the checksum-pinned models
+unless `--sdxs-model`, `--turbo-model` and `--taesd` name local copies, and
+compares each image with a stable-diffusion-native `v0.4.0-2` image for the
+same request (prompt `a red fox in autumn leaves`, seed 42, 512x512, cfg 1;
+SDXS 1 step, SD-Turbo with TAESD 4 steps) as a binary PPM:
+
+```bash
+node scripts/smoke/image_generation.mjs --dist-dir dist
+node scripts/smoke/image_generation.mjs --dist-dir dist --gpu \
+  --sdxs-reference /path/to/sdxs_metal.ppm \
+  --turbo-reference /path/to/sdturbo_taesd_metal.ppm
+```
+
 Bridge wrapper source lives under `js/src/`. `npm run build:js` regenerates the
 checked-in minified browser ESM bundles and declarations under `js/` and
 preserves the Vite and webpack ignore comments on the runtime core import.
