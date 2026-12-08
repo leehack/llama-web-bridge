@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
 
 import {
   coreFileStem, coreWithoutWorkerHook, parseArgs, renderHarness, verifyScenario,
@@ -44,6 +45,29 @@ test('the harness serves bridge and core from the CDN and monitors security viol
   assert.match(renderHarness('old-core', cdn, 'wasm64'), /\/old\/llama_webgpu_core_mem64\.js/);
 });
 
+test('the harness waits for queued CSP events before publishing the result', async () => {
+  const window = {};
+  const error = Object.assign(new Error('CSP denied a pthread worker'), {
+    name: 'BlobWorkerBlockedError', code: 'BLOB_WORKER_BLOCKED', reason: 'csp', target: 'pthread',
+  });
+  let onViolation;
+  class LlamaWebGpuBridge {
+    async loadModelFromUrl() { throw error; }
+    async dispose() {
+      setTimeout(() => onViolation({ effectiveDirective: 'worker-src', blockedURI: 'blob' }), 0);
+    }
+  }
+  const source = renderHarness('csp-threaded', 'http://cdn.test', 'wasm64')
+    .replace(/const \{ .+ \} = await import\(.+\);/, '');
+  await runInNewContext(`(async () => {${source}})()`, {
+    window, LlamaWebGpuBridge, BlobWorkerBlockedError: Error, crossOriginIsolated: true,
+    addEventListener: (_name, listener) => { onViolation = listener; },
+    clearInterval, setInterval, setTimeout, performance,
+  });
+  assert.equal(window.__crossOriginSmoke.violations.length, 1);
+  assert.equal(window.__crossOriginSmoke.error.typed, true);
+});
+
 test('the legacy control removes the generated hook and keeps the direct worker branch', () => {
   const direct = 'worker=new Worker(new URL("llama_webgpu_core.js",import.meta.url),{type:"module"});';
   const compiled = 'var Worker=Module[Symbol.for("llamadart.pthreadWorker")]||globalThis.Worker;var worker;' + direct;
@@ -81,6 +105,21 @@ test('CSP acceptance requires a prompt typed pthread rejection', () => {
   assert.throws(() => verifyScenario('csp-threaded', 'wasm32', slow, [], 0), /did not reject promptly/);
   const untyped = { ...blocked, error: { ...blocked.error, typed: false } };
   assert.throws(() => verifyScenario('csp-threaded', 'wasm32', untyped, [], 0));
+});
+
+test('Firefox CSP checks cap pthread attempts even when some violations are unreported', () => {
+  const blocked = {
+    isolated: true,
+    sharedMemory: 'function',
+    violations: Array(7).fill({ directive: 'worker-src', blocked: 'blob' }),
+    error: { name: 'BlobWorkerBlockedError', code: 'BLOB_WORKER_BLOCKED', reason: 'csp', target: 'pthread', typed: true, elapsedMs: 50 },
+  };
+  const workers = ['http://cdn.test/worker.js', ...Array(8).fill('blob:http://app.test/pthread')];
+  verifyScenario('csp-threaded-worker', 'wasm64', blocked, workers, 2, 'firefox');
+  assert.throws(() => verifyScenario('csp-threaded-worker', 'wasm64',
+    blocked, [...workers, workers.at(-1)], 2, 'firefox'), /unexpected blob worker/);
+  assert.throws(() => verifyScenario('csp-threaded-worker', 'wasm64',
+    { ...blocked, violations: [] }, workers, 2, 'firefox'), /worker-src CSP violations/);
 });
 
 test('a worker response CSP reports csp in Chromium and unavailable in Firefox', () => {

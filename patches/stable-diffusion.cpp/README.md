@@ -9,12 +9,15 @@ own source or build settings. Upstream reports are filed by the maintainer.
 The series uses the same format and tooling as the
 [llama.cpp series](../llama.cpp/README.md), through
 `scripts/build/stable_diffusion_cpp_patches.mjs`: one `tracking` issue, an
-upstream issue, PR or pinned `leejet/stable-diffusion.cpp` permalink, the
+upstream issue, PR or pinned source permalink, the
 CMake `target`, and a `wasm_marker` per patch. Unlike the llama.cpp series, a
 patch may edit a header. The tool then compiles every `.c` or `.cpp` file next
 to that header that includes it by its quoted name from the patched copy, and
 refuses the patch when anything else under the header's top-level directory
-includes a file of that name.
+includes a file of that name. A patch against the bundled WebGPU shaders
+links the pinned `leejet/ggml` source. CMake embeds those patches in the SD core
+using the bundled shader generator and a copy of the shader inputs in the build
+directory.
 
 To check a local build against the pinned checkout:
 
@@ -47,3 +50,14 @@ Emscripten and runs a single loader thread on the caller instead of a
 a weight upload from a worker fails (`reading 'writeBuffer'`). Hosted CI has
 no WebGPU adapter with `shader-f16`; the WebGPU case of
 `tests/bridge/sd_core_browser_test.mjs` checks this patch locally.
+
+## Two-dimensional WebGPU tensor copies (#387)
+
+`0003-webgpu-copy-2d-dispatch.patch` flattens the two dispatch dimensions before
+copying a tensor. At 512 × 512, SD-Turbo's full VAE copies 67,108,864 floats in
+its final upsample. A device running 1,024 threads per workgroup dispatches
+32,768 × 2 workgroups for that tensor. The old shader wrote the first half
+twice and left the rest unwritten. The patch carries the indexing fix from
+[llama.cpp #32576](https://github.com/ggml-org/llama.cpp/pull/32576). Run the
+image-generation smoke with `--gpu --full-vae --full-vae-reference` to qualify
+this path against a native reference.

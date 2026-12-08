@@ -38,6 +38,43 @@ function(llamadart_apply_source_patches label tool upstream_dir patches_dir outp
         llamadart_replace_patched_source("${label}" "${target}" "${upstream_dir}" "${relative}" "${output_dir}")
         math(EXPR index "${index} + 1")
     endwhile()
+
+    string(JSON shader_count LENGTH "${configuration}" webgpuShaders)
+    if (shader_count GREATER 0)
+        set(shaders "")
+        set(index 0)
+        while (index LESS shader_count)
+            string(JSON relative GET "${configuration}" webgpuShaders "${index}")
+            list(APPEND shaders "${output_dir}/${relative}")
+            math(EXPR index "${index} + 1")
+        endwhile()
+        llamadart_embed_patched_webgpu_shaders("${upstream_dir}" "${output_dir}" ${shaders})
+    endif()
+endfunction()
+
+function(llamadart_embed_patched_webgpu_shaders upstream_dir output_dir)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    set(shader_dir "${upstream_dir}/ggml/src/ggml-webgpu/wgsl-shaders")
+    set(embed_script "${shader_dir}/embed_wgsl.py")
+    file(GLOB shader_inputs CONFIGURE_DEPENDS "${shader_dir}/*.wgsl" "${shader_dir}/*.tmpl")
+    set(staged_dir "${output_dir}/webgpu-inputs")
+    set(header_dir "${output_dir}/webgpu-generated")
+    set(header "${header_dir}/ggml-wgsl-shaders.hpp")
+    set(inputs "${output_dir}/webgpu-inputs.txt")
+    file(GENERATE OUTPUT "${inputs}" CONTENT "${shader_inputs}\n${ARGN}\n")
+    add_custom_command(OUTPUT "${header}"
+        COMMAND "${CMAKE_COMMAND}" -E rm -rf "${staged_dir}"
+        COMMAND "${CMAKE_COMMAND}" -E copy_directory "${shader_dir}" "${staged_dir}"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${ARGN} "${staged_dir}"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${header_dir}"
+        COMMAND "${CMAKE_COMMAND}" -E env PYTHONIOENCODING=utf-8 "${Python3_EXECUTABLE}"
+            "${embed_script}" --input_dir "${staged_dir}" --output_file "${header}"
+        DEPENDS "${embed_script}" "${inputs}" ${shader_inputs} ${ARGN}
+        VERBATIM)
+    add_custom_target(llamadart_generate_patched_webgpu_shaders DEPENDS "${header}")
+    add_dependencies(ggml-webgpu llamadart_generate_patched_webgpu_shaders)
+    # The upstream target also generates this header from its original shaders.
+    target_include_directories(ggml-webgpu BEFORE PRIVATE "${header_dir}")
 endfunction()
 
 function(llamadart_replace_patched_source label target upstream_dir relative output_dir)

@@ -403,6 +403,42 @@ export async function drainResponseWithProgress(
   return loaded;
 }
 
+export async function requireNonemptyPrefetchResponse(response: Response, chunkTimeoutMs: number) {
+  const body = response.body;
+  const empty = () => new Error('Cannot prefetch a model with an empty response body.');
+  if (response.status === 204 || !body || typeof body.getReader !== 'function') throw empty();
+
+  const reader = body.getReader();
+  let first: Uint8Array | undefined;
+  try {
+    do {
+      const { done, value } = await readStreamChunkWithTimeout(reader, chunkTimeoutMs, 'prefetch response read');
+      if (done) throw empty();
+      first = value;
+    } while (first.byteLength === 0);
+  } catch (error) {
+    void reader.cancel(error).catch(() => {});
+    throw error;
+  }
+
+  const stream = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      if (first) {
+        controller.enqueue(first);
+        first = undefined;
+        return;
+      }
+      const { done, value } = await reader.read();
+      if (done) controller.close();
+      else controller.enqueue(value);
+    },
+    cancel: (reason) => reader.cancel(reason),
+  }, { highWaterMark: 0 });
+  const checked = new Response(stream, response);
+  Object.defineProperty(checked, 'url', { value: response.url });
+  return checked;
+}
+
 export const DEFAULT_CACHE_TEE_LAG_BYTES = 8 * 1024 * 1024;
 
 export interface CacheTee {
@@ -698,6 +734,65 @@ export async function deleteModelCacheParts(cache: Cache, cacheKey: string, lock
   return removed;
 }
 
+async function invalidateModelCacheRecord(
+  cache: Cache,
+  digest: string,
+  record: string,
+  lockScope: string,
+): Promise<boolean> {
+  let acquired = false;
+  try {
+    await withModelCacheLock(lockScope, digest, async (lock) => {
+      if (!lock) return;
+      if ((await readModelCacheManifest(cache, digest))?.record === record) {
+        await cache.delete(modelCacheManifestUrl(digest));
+        await deleteModelCachePartEntries(cache, digest, (partRecord) => partRecord === record);
+      }
+      acquired = true;
+    });
+  } catch (_) {
+    // An uncached retry can proceed even if the damaged entry could not be removed.
+  }
+  return acquired;
+}
+
+async function pruneOrphanModelCacheParts(cache: Cache, digest: string, record: string, lockScope: string) {
+  try {
+    const entries = await cache.keys(modelCachePartsUrl(digest), { ignoreSearch: true });
+    const stale = entries.filter((entry) => new URL(entry.url).searchParams.get('record') !== record);
+    if (stale.length === 0) return;
+    await withModelCacheLock(lockScope, digest, async (lock) => {
+      // A concurrent writer may already have committed one of these records.
+      if (!lock || (await readModelCacheManifest(cache, digest))?.record !== record) return;
+      await Promise.all(stale.map((entry) => cache.delete(entry)));
+    });
+  } catch (_) {
+    // A cleanup failure does not affect the committed record.
+  }
+}
+
+async function hasAllModelCachePartKeys(cache: Cache, digest: string, manifest: ModelCacheManifest): Promise<boolean> {
+  const keys = new Set((await cache.keys(modelCachePartsUrl(digest), { ignoreSearch: true })).map(({ url }) => url));
+  for (let index = 0; index < manifest.partCount; index += 1) {
+    if (!keys.has(modelCachePartUrl(digest, manifest.record, index))) return false;
+  }
+  return true;
+}
+
+async function checkModelCachePartKeys(cache: Cache, digest: string, initial: ModelCacheManifest | null) {
+  let manifest = initial;
+  while (manifest) {
+    if (await hasAllModelCachePartKeys(cache, digest, manifest)) return { manifest, complete: true };
+
+    // A refresh can commit and remove the old parts between the manifest read
+    // and key enumeration. Check the new generation before reporting a miss.
+    const current = await readModelCacheManifest(cache, digest);
+    if (current?.record === manifest.record) return { manifest, complete: false };
+    manifest = current;
+  }
+  return null;
+}
+
 export interface CachedModelParts {
   response: Response;
   decodedBytes: number;
@@ -717,6 +812,7 @@ export async function openModelCacheParts(
   const manifest = await readModelCacheManifest(cache, digest);
   if (!manifest) return null;
   const { record, decodedBytes, partCount, partBytes } = manifest;
+  await pruneOrphanModelCacheParts(cache, digest, record, lockScope);
   const readPart = async (index: number) => {
     const expected = index === partCount - 1 ? decodedBytes - partBytes * index : partBytes;
     let bytes: ArrayBuffer | null = null;
@@ -728,19 +824,7 @@ export async function openModelCacheParts(
     }
     if (bytes?.byteLength === expected) return bytes;
 
-    let retryWithoutCache = true;
-    try {
-      await withModelCacheLock(lockScope, digest, async (lock) => {
-        if (!lock) return;
-        if ((await readModelCacheManifest(cache, digest))?.record === record) {
-          await cache.delete(modelCacheManifestUrl(digest));
-          await deleteModelCachePartEntries(cache, digest, (partRecord) => partRecord === record);
-        }
-        retryWithoutCache = false;
-      });
-    } catch (_) {
-      // An uncached retry can proceed even if the damaged entry could not be removed.
-    }
+    const retryWithoutCache = !await invalidateModelCacheRecord(cache, digest, record, lockScope);
     throw new ModelCacheEntryError('Cached model part ' + index + ' is missing or damaged.', retryWithoutCache);
   };
   let index = 0;
@@ -765,13 +849,24 @@ export async function openModelCacheParts(
   return { response: new Response(body, { status: 200, headers }), decodedBytes, partBytes, readPart };
 }
 
-export async function readCachedModelPartsSize(cache: Cache, cacheKey: string): Promise<number | null> {
-  return (await readModelCacheManifest(cache, await modelCacheKeyDigest(cacheKey)))?.decodedBytes ?? null;
+export async function readCachedModelPartsSize(
+  cache: Cache,
+  cacheKey: string,
+  lockScope: string,
+): Promise<number | 'incomplete' | null> {
+  const digest = await modelCacheKeyDigest(cacheKey);
+  const parts = await checkModelCachePartKeys(cache, digest, await readModelCacheManifest(cache, digest));
+  if (!parts) return null;
+  if (parts.complete) return parts.manifest.decodedBytes;
+  await invalidateModelCacheRecord(cache, digest, parts.manifest.record, lockScope);
+  return 'incomplete';
 }
 
-export async function hasCommittedModelCacheManifest(cache: CacheStorage, cacheKey: string, cacheName: string) {
+export async function hasCommittedModelCacheManifest(storage: CacheStorage, cacheKey: string, cacheName: string) {
   const digest = await modelCacheKeyDigest(cacheKey);
-  return (await readModelCacheManifest(cache, digest, { cacheName })) !== null;
+  const manifest = await readModelCacheManifest(storage, digest, { cacheName });
+  if (!manifest) return false;
+  return (await checkModelCachePartKeys(await storage.open(cacheName), digest, manifest))?.complete === true;
 }
 
 export interface ModelCachePartStore {

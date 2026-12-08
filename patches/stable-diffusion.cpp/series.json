@@ -13,6 +13,14 @@
       "tracking": "https://github.com/leehack/llama-web-bridge/issues/381",
       "upstream": "https://github.com/leejet/stable-diffusion.cpp/blob/5dcfa79801213f23e27b3e83617350ebb8ea93aa/src/model_loader.cpp#L1177-L1189",
       "wasm_marker": "loading tensors on the calling thread for WebGPU"
+    },
+    {
+      "file": "0003-webgpu-copy-2d-dispatch.patch",
+      "target": "ggml-webgpu",
+      "tracking": "https://github.com/leehack/llama-web-bridge/issues/387",
+      "upstream": "https://github.com/leejet/ggml/blob/eeda9ec48fc84a3df0bb9dcc19ae9053075a2539/src/ggml-webgpu/wgsl-shaders/cpy.wgsl#L53-L71",
+      "wasm_marker": "let linear_cpy_index = gid.x + num_wg.x * WG_SIZE * gid.y;",
+      "upstream_fix": "let idx = gid.x + num_wg.x * WG_SIZE * gid.y;"
     }
   ]
 }

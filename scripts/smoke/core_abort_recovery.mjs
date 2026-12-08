@@ -975,6 +975,20 @@ async function runBrowserCase(settings) {
       // The Qwen projector's embedding width does not match the tiny text model.
       await rejectRepeatedly('wrong', mmprojUrl);
       await bridge.loadModelFromUrl(multimodalUrl, options);
+      await bridge.loadMultimodalProjector(mmprojUrl);
+      const audio = bridge.supportsAudio();
+      await expectError(() => bridge.loadMultimodalProjector('/missing-projector.gguf'),
+        (error) => /404/.test(error.message));
+      assert(bridge.supportsVision() && bridge.supportsAudio() === audio,
+        'A failed projector download changed the active projector capabilities');
+      const parts = [{ type: 'image', width: 28, height: 28, bytes: new Uint8Array(28 * 28 * 3).fill(128) }];
+      await complete({ parts, nPredict: 1 });
+      await expectError(() => bridge.loadMultimodalProjector(truncatedMmproj),
+        (error) => error.message.startsWith('Failed to load multimodal projector'));
+      assert(!bridge.supportsVision() && !bridge.supportsAudio() && bridge._loadedMmProjUrl === null,
+        'Native replacement failure did not clear the active projector');
+      await expectError(() => complete({ parts, nPredict: 1 }),
+        (error) => error.message.includes('requires a loaded projector'));
       await rejectRepeatedly('truncated', truncatedMmproj);
       await rejectRepeatedly('missing-tensor', missingTensorUrl);
       await bridge.loadMultimodalProjector(mmprojUrl);

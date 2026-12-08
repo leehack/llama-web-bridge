@@ -745,10 +745,11 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
           : (operationFailed ? 'failed' : 'completed');
         operation.state = terminalState === 'completed' ? 'settling' : terminalState;
         try {
-          // Refresh the snapshot on success and failure alike, while this
-          // operation still owns the slot, so synchronous getters never have to
-          // read the runtime themselves.
-          this._captureDirectRuntimeState();
+          // A failed replacement can leave the same projector active. Keep
+          // its published snapshot even if staging added diagnostic notes.
+          const projectorUnchanged = operationFailed && operation.kind === 'projector-load'
+            && this._runtime === operation.runtime && this._runtime?._mmProjPath;
+          if (!projectorUnchanged) this._captureDirectRuntimeState();
         } catch (error) {
           terminalState = 'failed';
           throw error;
@@ -2593,17 +2594,55 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
       : undefined;
     const workerArgs = cacheOptions ? [url, cacheOptions] : [url];
     const startedWithWorker = this._workerProxy != null;
+    let rejectedReplacement = false;
     const invokeRuntimeLoad = async () => {
       if (!this._runtime) {
         this._runtime = this._createRuntime();
       }
 
       await this._ensureRuntimeReadyAfterWorkerFallback({}, null);
-      const result = await this._runtime.loadMultimodalProjector(url, cacheOptions);
-      this._rememberLoadedMmProj(url, cacheOptions);
-      this._supportsVision = this._runtime.supportsVision();
-      this._supportsAudio = this._runtime.supportsAudio();
-      return result;
+      try {
+        const result = await this._runtime.loadMultimodalProjector(url, cacheOptions);
+        this._rememberLoadedMmProj(url, cacheOptions);
+        return result;
+      } catch (error) {
+        if (!this._runtime._mmProjPath) {
+          this._loadedMmProjUrl = null;
+          this._loadedMmProjOptions = undefined;
+        }
+        throw error;
+      }
+    };
+    const invokeWorkerLoad = async () => {
+      const proxy = this._workerProxy;
+      try {
+        const result = await this._callWorker('loadMultimodalProjector', workerArgs);
+        this._rememberLoadedMmProj(url, cacheOptions);
+        return result;
+      } catch (error) {
+        const retired = isCoreRetiredError(error);
+        const hasProjector = (error as WorkerRequestError | null)?.state?.hasMultimodalProjector;
+        if (retired) {
+          this._supportsVision = false;
+          this._supportsAudio = false;
+          this._metadata = {
+            ...this._metadata,
+            'llamadart.webgpu.mmproj_loaded': '0',
+            'llamadart.webgpu.supports_vision': '0',
+            'llamadart.webgpu.supports_audio': '0',
+          };
+        }
+        if (retired || (proxy === this._workerProxy && this._loadedMmProjUrl !== null && typeof hasProjector === 'boolean')) {
+          // The worker answered this replacement. Restarting it would discard
+          // a projector that survived staging or replay one native loading freed.
+          rejectedReplacement = true;
+          if (retired || !hasProjector) {
+            this._loadedMmProjUrl = null;
+            this._loadedMmProjOptions = undefined;
+          }
+        }
+        throw error;
+      }
     };
 
     try {
@@ -2612,15 +2651,14 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
       }
 
       await this._ensureWorkerMultimodalCpuMode({ nonRetryableTyped: true });
-      const result = await this._callWorker('loadMultimodalProjector', workerArgs);
-      this._rememberLoadedMmProj(url, cacheOptions);
-      return result;
+      return await invokeWorkerLoad();
     } catch (error) {
       this._throwIfOperationCancelled(error, 'Projector operation was cancelled.');
       this._throwIfWorkerCoreRetired(error);
       const reason = serializeWorkerError(error);
       if (
         !startedWithWorker
+        || rejectedReplacement
         || this._isNonRetryableLoadError(error)
         || reason.startsWith(PROJECTOR_LOAD_FAILED_TEXT)
       ) {
@@ -2634,14 +2672,13 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
         try {
           await this._replaceWorkerProxyForMultimodalCpuMode();
           await this._ensureWorkerMultimodalCpuMode({ nonRetryableTyped: true });
-          const retryResult = await this._callWorker('loadMultimodalProjector', workerArgs);
-          this._rememberLoadedMmProj(url, cacheOptions);
+          const retryResult = await invokeWorkerLoad();
           this._emitBridgeWarn(
             'llamadart: CPU multimodal worker setup recovered after worker restart.',
           );
           return retryResult;
         } catch (retryError) {
-          if (this._isNonRetryableLoadError(retryError)) {
+          if (rejectedReplacement || this._isNonRetryableLoadError(retryError)) {
             throw retryError;
           }
           const retryReason = serializeWorkerError(retryError);

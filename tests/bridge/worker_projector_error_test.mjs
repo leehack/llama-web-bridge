@@ -5,7 +5,9 @@ import { createModelTransferLengthError } from '../../js/src/internal/download.t
 import { LlamaWebGpuBridge, ModelStagingError } from '../../js/src/llama_webgpu_bridge.js';
 import { LlamaWebGpuBridgeRuntime } from '../../js/src/runtime.ts';
 import { installBridgeWorkerHost } from '../../js/src/worker_host.ts';
-import { createRealWorkerBridge, withStubWorkerEnvironment } from './bridge_operation_queue_fixtures.mjs';
+import {
+  createDirectBridge, createRealWorkerBridge, createStubCore, withStubWorkerEnvironment,
+} from './bridge_operation_queue_fixtures.mjs';
 
 const MODEL = 'https://models.test/model.gguf';
 const PROJECTOR = 'https://models.test/mmproj.gguf';
@@ -22,17 +24,19 @@ const stagingCodes = [
   'MODEL_STAGING_UNSUPPORTED',
 ];
 
-async function withWorkerProjector(t, nGpuLayers, loadProjector, run) {
-  t.mock.method(LlamaWebGpuBridgeRuntime.prototype, 'loadModelFromUrl', async () => 1);
+async function withWorkerProjector(t, nGpuLayers, loadProjector, run, loadModel = async () => 1) {
+  t.mock.method(LlamaWebGpuBridgeRuntime.prototype, 'loadModelFromUrl', loadModel);
   const load = t.mock.method(LlamaWebGpuBridgeRuntime.prototype, 'loadMultimodalProjector', loadProjector);
   await withStubWorkerEnvironment(async ({ workers }) => {
     const bridge = createRealWorkerBridge({ jsBackedModelStaging: true, logLevel: 0 });
     const oldSelf = globalThis.self;
+    const replies = [];
     const errorReplies = [];
     const connectHost = async (worker) => {
       const host = {
         postMessage: (reply) => {
           const data = structuredClone(reply);
+          replies.push(data);
           if (data.type === 'error') errorReplies.push(data);
           worker.onmessage({ data });
         },
@@ -56,7 +60,7 @@ async function withWorkerProjector(t, nGpuLayers, loadProjector, run) {
       assert.equal(bridge._isCpuModelMode(), nGpuLayers === 0);
       const workerLoads = () => workers.flatMap((worker) => worker.posted)
         .filter((request) => request.method === 'loadMultimodalProjector').length;
-      await run({ bridge, workers, workerLoads, totalLoads: () => load.mock.callCount(), errorReplies });
+      await run({ bridge, workers, workerLoads, totalLoads: () => load.mock.callCount(), errorReplies, replies });
     } finally {
       try {
         await bridge.dispose();
@@ -183,18 +187,25 @@ for (const [code, makeError] of [
 test('worker projector preserves a transfer length error during the CPU retry restore', async (t) => {
   const nextProjector = 'https://models.test/next-mmproj.gguf';
   let rememberedLoads = 0;
-  await withWorkerProjector(t, 0, async (url) => {
-    if (url === nextProjector) throw new Error('Worker request timed out');
+  await withWorkerProjector(t, 0, async () => {
     if (++rememberedLoads > 1) throw transferError();
     return 1;
   }, async ({ bridge, workers, workerLoads }) => {
     await bridge.loadMultimodalProjector(PROJECTOR);
+    const proxy = bridge._workerProxy;
+    const call = proxy.call.bind(proxy);
+    t.mock.method(proxy, 'call', (method, args, ...rest) => {
+      if (method === 'loadMultimodalProjector' && args[0] === nextProjector) {
+        return Promise.reject(new Error('Worker request timed out'));
+      }
+      return call(method, args, ...rest);
+    });
     await assert.rejects(bridge.loadMultimodalProjector(nextProjector), {
       name: 'ModelTransferLengthError', code: transferCode,
     });
     assert.equal(rememberedLoads - 1, 1, 'remembered projector restore attempts');
     assert.equal(workers.length, 2, 'only the initial projector failure should restart the worker');
-    assert.equal(workerLoads(), 3);
+    assert.equal(workerLoads(), 2);
   });
 });
 
@@ -245,4 +256,135 @@ for (const [code, makeError, , name] of [
       await bridge.dispose();
     }
   });
+}
+
+
+const REPLACEMENT = 'https://models.test/replacement.gguf';
+const PROJECTOR_OPTIONS = { useCache: true, cacheName: 'projectors' };
+const IMAGE = { type: 'image', bytes: [255, 0, 0], width: 1, height: 1 };
+
+function projectorCore(runtime, core, replacement, nativeLoads, media) {
+  runtime._core = core;
+  runtime._modelBytes = 1;
+  runtime._config.jsBackedModelStaging = false;
+  core.FS.open = (path) => path;
+  core.FS.write = (file, _bytes, _offset, length) => {
+    if (replacement === 'staging' && file === '/mmproj/replacement.gguf') throw transferError();
+    return length;
+  };
+  runtime._fetchWithTimeout = async (url) => {
+    if (url === PROJECTOR) return new Response('old');
+    if (replacement === 'http') return new Response(null, { status: 404, statusText: 'Not Found' });
+    return new Response('replacement');
+  };
+  let activeProjector = null;
+  const call = core.ccall;
+  core.ccall = (name, type, types, args) => {
+    switch (name) {
+      case 'llamadart_webgpu_mmproj_load':
+        nativeLoads.push(args[0]);
+        if (replacement === 'retired' && args[0] === '/mmproj/replacement.gguf') {
+          activeProjector = null;
+          const error = new Error('Failed to load multimodal projector: core aborted');
+          runtime._handleCoreRetired(error);
+          throw error;
+        }
+        activeProjector = args[0] === '/mmproj/mmproj.gguf' ? 'old'
+          : replacement === 'native' ? null : 'new';
+        return activeProjector ? 0 : -3;
+      case 'llamadart_webgpu_mmproj_supports_vision':
+        return Number(activeProjector === 'old');
+      case 'llamadart_webgpu_mmproj_supports_audio':
+        return Number(activeProjector === 'old');
+      case 'llamadart_webgpu_media_add_rgb':
+        media.push(activeProjector);
+        return activeProjector === 'old' ? 0 : -1;
+      default:
+        return call(name, type, types, args);
+    }
+  };
+}
+
+for (const worker of [false, true]) {
+  for (const replacement of ['http', 'staging', 'native', 'retired', 'success']) {
+    test(`${worker ? 'worker' : 'direct'} projector replacement state after ${replacement}`, async (t) => {
+      const nativeLoads = [];
+      const media = [];
+      let runtime;
+      const setup = (target, core) => {
+        core.scripts.hello = ['image'];
+        runtime = target;
+        projectorCore(target, core, replacement, nativeLoads, media);
+      };
+      const run = async ({ bridge, replies, workers }) => {
+        assert.equal(await bridge.loadMultimodalProjector(PROJECTOR, PROJECTOR_OPTIONS), 1);
+        assert.equal(bridge.supportsVision(), true);
+        assert.equal(bridge.supportsAudio(), true);
+        const previousPath = runtime._mmProjPath;
+        const previousState = replies?.at(-1).state;
+        const previousMetadata = bridge.getModelMetadata();
+        const preNative = replacement === 'http' || replacement === 'staging';
+        const success = replacement === 'success';
+        const mediaOptions = { parts: [IMAGE], nPredict: 1 };
+        if (success) {
+          assert.equal(await bridge.loadMultimodalProjector(REPLACEMENT), 1);
+        } else {
+          const message = replacement === 'http' ? /404 Not Found/
+            : replacement === 'staging' ? /ended before its declared byte length/
+              : /Failed to load multimodal projector/;
+          const options = replacement === 'http' ? { useCache: true, cacheName: 'replacement-cache' } : undefined;
+          await assert.rejects(bridge.loadMultimodalProjector(REPLACEMENT, options), message);
+        }
+        assert.deepEqual(nativeLoads, preNative ? [previousPath] : [previousPath, '/mmproj/replacement.gguf']);
+        assert.equal(runtime._mmProjPath, preNative ? previousPath : success ? '/mmproj/replacement.gguf' : null);
+        assert.equal(runtime._mmProjSourceUrl, preNative ? PROJECTOR : success ? REPLACEMENT : null);
+        assert.deepEqual(runtime._mmProjSourceOptions, preNative ? PROJECTOR_OPTIONS : undefined);
+        assert.equal(runtime.supportsVision(), preNative);
+        assert.equal(runtime.supportsAudio(), preNative);
+        assert.equal(bridge.supportsVision(), preNative);
+        assert.equal(bridge.supportsAudio(), preNative);
+        assert.equal(bridge.getModelMetadata()['llamadart.webgpu.mmproj_loaded'], preNative || success ? '1' : '0');
+        assert.equal(bridge._loadedMmProjUrl, preNative ? PROJECTOR : success ? REPLACEMENT : null);
+        assert.deepEqual(bridge._loadedMmProjOptions, preNative ? PROJECTOR_OPTIONS : undefined);
+        if (worker) {
+          const state = replies.findLast((reply) => reply.state).state;
+          assert.equal(state.hasMultimodalProjector, preNative || success);
+          assert.equal(state.supportsVision, preNative);
+          assert.equal(state.supportsAudio, preNative);
+          if (preNative) assert.deepEqual(state, previousState);
+          assert.equal(workers.length, replacement === 'retired' ? 2 : 1);
+        }
+
+        if (preNative) {
+          assert.deepEqual(bridge.getModelMetadata(), previousMetadata);
+          assert.equal(await bridge.createCompletion('hello', mediaOptions), 'image');
+          assert.deepEqual(media, ['old']);
+        } else if (!success) {
+          await assert.rejects(runtime._stageMultimodalParts([IMAGE]), /requires a loaded projector/);
+          if (worker) {
+            if (replacement !== 'retired') await bridge._replaceWorkerProxyForMultimodalCpuMode();
+            await bridge._ensureWorkerMultimodalCpuMode({ nonRetryableTyped: true });
+            assert.ok(workers[1].posted.some(({ method }) => method === 'loadModelFromUrl'));
+            assert.ok(!workers[1].posted.some(({ method }) => method === 'loadMultimodalProjector'));
+          }
+        }
+      };
+
+      if (worker) {
+        await withWorkerProjector(t, 0, LlamaWebGpuBridgeRuntime.prototype.loadMultimodalProjector, run,
+          async function () {
+            setup(this, createStubCore());
+            return 1;
+          });
+      } else {
+        const { bridge, core } = createDirectBridge();
+        setup(bridge._runtime, core);
+        try {
+          await run({ bridge });
+        } finally {
+          await bridge.dispose();
+        }
+      }
+    });
+  }
 }

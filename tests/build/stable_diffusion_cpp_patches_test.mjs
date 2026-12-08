@@ -54,15 +54,17 @@ function fixture(t, files) {
   return { dir, upstream, patches };
 }
 
-test('the series carries the two Phase 0 patches with resolved owner issues and pinned upstream lines', () => {
+test('the series names the owner issues and pins each patch to its upstream source', () => {
   const pin = readPin();
   const series = loadSeries();
   assert.deepEqual(series.map(({ file }) => file),
-    ['0001-gguf-tensor-offset-uint64.patch', '0002-loader-calling-thread.patch']);
+    ['0001-gguf-tensor-offset-uint64.patch', '0002-loader-calling-thread.patch', '0003-webgpu-copy-2d-dispatch.patch']);
   verifyReleaseLinks();
   for (const entry of series) {
-    assert.equal(entry.target, 'stable-diffusion');
-    assert.ok(entry.upstream.startsWith(`https://github.com/leejet/stable-diffusion.cpp/blob/${pin.upstream_commit}/`),
+    const upstreamPath = entry.target === 'ggml-webgpu'
+      ? `leejet/ggml/blob/${pin.ggml_commit}/src/ggml-webgpu/wgsl-shaders/`
+      : `leejet/stable-diffusion.cpp/blob/${pin.upstream_commit}/`;
+    assert.ok(entry.upstream.startsWith(`https://github.com/${upstreamPath}`),
       `${entry.file} must link the pinned upstream commit`);
   }
 });
@@ -79,6 +81,64 @@ test('patch 0002 loads tensors on the calling thread on Emscripten', () => {
     .split('\n').filter((line) => line.startsWith('+')).map((line) => line.slice(1)).join('\n');
   assert.match(added, /#ifdef __EMSCRIPTEN__[\s\S]*n_threads = 1;[\s\S]*#endif/);
   assert.match(added, /if \(n_threads == 1\) \{\s+load_worker\(\);\s+\} else \{/);
+});
+
+test('the copy shader uses the same flattened index for bounds, input and output', () => {
+  const { file, wasm_marker: marker } = loadSeries().find(({ target }) => target === 'ggml-webgpu');
+  const added = readFileSync(path.join(seriesDir, file), 'utf8')
+    .split('\n').filter((line) => line.startsWith('+')).map((line) => line.slice(1)).join('\n');
+  assert.ok(added.includes('@builtin(num_workgroups) num_wg: vec3<u32>'));
+  assert.ok(added.includes(marker));
+  assert.match(added, /if \(linear_cpy_index >= params\.ne\)/);
+  assert.match(added, /var i = linear_cpy_index;/);
+  assert.match(added, /var j = linear_cpy_index;/);
+});
+
+test('the patch tool stages WebGPU shader changes for the embedder without rewriting the upstream file', (t) => {
+  const { dir, upstream, patches } = fixture(t);
+  const relative = 'ggml/src/ggml-webgpu/wgsl-shaders/sample.wgsl';
+  const original = path.join(upstream, relative);
+  mkdirSync(path.dirname(original), { recursive: true });
+  writeFileSync(original, 'let index = gid.x;\n');
+  const entry = {
+    file: '0002-sample-copy.patch',
+    target: 'ggml-webgpu',
+    tracking: 'https://github.com/leehack/llama-web-bridge/issues/387',
+    upstream: `https://github.com/leejet/ggml/blob/${'a'.repeat(40)}/src/ggml-webgpu/wgsl-shaders/sample.wgsl#L1`,
+    wasm_marker: 'let index = gid.x + gid.y;',
+    upstream_fix: 'let upstream_index = gid.x + gid.y;',
+  };
+  const seriesPath = path.join(patches, 'series.json');
+  const series = JSON.parse(readFileSync(seriesPath, 'utf8'));
+  series.patches.push(entry);
+  writeFileSync(seriesPath, JSON.stringify(series));
+  writeFileSync(path.join(patches, entry.file), `--- a/${relative}
++++ b/${relative}
+@@ -1 +1 @@
+-let index = gid.x;
++${entry.wasm_marker}
+`);
+  const output = path.join(dir, 'patched');
+  const configure = () => spawnSync(process.execPath, [
+    path.join(root, 'scripts/build/stable_diffusion_cpp_patches.mjs'), 'configure', upstream, patches, output,
+  ], { encoding: 'utf8' });
+  const result = configure();
+  assert.equal(result.status, 0, result.stderr);
+  const { webgpuShaders, replacements } = JSON.parse(result.stdout);
+  assert.deepEqual(webgpuShaders, [relative]);
+  assert.deepEqual(replacements, [{ relative: 'src/io/reader.cpp', target: 'stable-diffusion' }]);
+  assert.equal(readFileSync(path.join(output, relative), 'utf8'), entry.wasm_marker + '\n');
+  assert.equal(readFileSync(original, 'utf8'), 'let index = gid.x;\n');
+
+  writeFileSync(original, entry.upstream_fix + '\n');
+  const alreadyFixed = configure();
+  assert.equal(alreadyFixed.status, 0, alreadyFixed.stderr);
+  assert.deepEqual(JSON.parse(alreadyFixed.stdout).webgpuShaders, []);
+
+  entry.target = 'stable-diffusion';
+  entry.upstream = `https://github.com/leejet/stable-diffusion.cpp/blob/${'a'.repeat(40)}/src/placeholder.cpp#L1`;
+  writeFileSync(seriesPath, JSON.stringify(series));
+  assert.match(configure().stderr, /WebGPU shader patches must use the ggml-webgpu target/);
 });
 
 test('the series applies to the pinned stable-diffusion.cpp checkout', { skip: !process.env.SD_CPP_DIR }, () => {

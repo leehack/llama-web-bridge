@@ -163,12 +163,7 @@ export declare class LlamaWebGpuImageBridge {
   imageModelSize(url: string): Promise<number | null>;
   /** Reads at most 16 MiB from the OPFS copy of a model file. */
   readImageModelRange(url: string, offset: number, length: number): Promise<Uint8Array>;
-  /**
-   * Mounts prefetched files and loads them. The bridge does not inspect the
-   * checkpoint. Decoding with a full VAE on WebGPU produces all-white images
-   * (SD-Turbo without `taesd` is the measured case; SDXS, with its built-in
-   * tiny decoder, is fine), so refuse such a model before calling.
-   */
+  /** Mounts prefetched files and loads them. SD-Turbo can use the checkpoint's full VAE or a separate TAESD file. */
   loadImageModel(options: ImageModelLoadOptions): Promise<ImageModelLoadResult>;
   generateImage(request: ImageGenerationRequest, options?: ImageGenerationOptions): Promise<GeneratedImage>;
   /**
