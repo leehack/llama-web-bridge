@@ -13,6 +13,13 @@
       "tracking": "https://github.com/leehack/llama-web-bridge/issues/346",
       "upstream": "https://github.com/ggml-org/llama.cpp/blob/1579b02545274244eb159d204218d8dfab37baf0/src/llama-model-loader.cpp#L1985-L2011",
       "wasm_marker": "chunked WebAssembly tensor read"
+    },
+    {
+      "file": "0003-gguf-close-file-on-reader-exception.patch",
+      "target": "ggml-base",
+      "tracking": "https://github.com/leehack/llama-web-bridge/issues/369",
+      "upstream": "https://github.com/ggml-org/llama.cpp/blob/1579b02545274244eb159d204218d8dfab37baf0/ggml/src/gguf.cpp#L1013-L1024",
+      "wasm_marker": "after a GGUF reader exception"
     }
   ]
 }

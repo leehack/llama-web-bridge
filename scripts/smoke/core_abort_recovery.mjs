@@ -16,13 +16,19 @@ const LATE_READER_CASES = ['reader-late-mmap', 'reader-late-no-mmap'];
 const READER_CASES = ['reader-header', 'reader-tensor', 'reader-tensor-no-mmap', 'reader-cancel', 'reader-cold', ...LATE_READER_CASES];
 const SOURCE_CASES = ['source-blob', 'source-opfs', 'source-large', 'source-fault', 'source-cancel', 'source-restart', 'source-busy', 'source-lock', 'source-rejected'];
 const LEAK_CASE = 'failed-load-leak';
-const DEFAULT_CASES = ['load', 'cpp-throw', 'next-token', 'cancel-cleanup', 'state-write', ...STAGED_CASES, 'healthy', LEAK_CASE, ...READER_CASES, ...SOURCE_CASES];
+const GGUF_CASE = 'gguf-throw';
+const DEFAULT_CASES = ['load', 'cpp-throw', 'next-token', 'cancel-cleanup', 'state-write', ...STAGED_CASES, 'healthy', LEAK_CASE, GGUF_CASE, ...READER_CASES, ...SOURCE_CASES];
 const LARGE_MODEL_CASES = [...LATE_READER_CASES, 'source-large', 'source-fault', 'source-cancel'];
 const IFRAME_CASES = ['iframe', 'older-iframe'];
 // Needs the multimodal fixtures, which the default run does not download.
 const PROJECTOR_CASE = 'projector';
 const PROJECTOR_FAILURES = 5;
 const PROJECTOR_LEAK_TOLERANCE = 4096;
+const IMAGE_FAILURES = 20;
+// The preprocessor frames in mtmd-image.cpp stay unlisted, so a rejected 65,600 x 1
+// image leaves its resize target (65,600 x 32 x 3 bytes) in the heap. The bitmap
+// copy that add_media owns, at least 196,800 bytes, must not stay as well.
+const IMAGE_LEAK_TOLERANCE = 65600 * 32 * 3 + 64 * 1024;
 const DEFAULT_MULTIMODAL_CACHE = '~/.cache/llama-web-bridge/multimodal-smoke-models';
 const MODEL = 'abort-smoke.gguf';
 const TRUNCATED = 'abort-smoke-truncated.gguf';
@@ -158,6 +164,7 @@ async function instrumentCore(createCore, settings, options) {
       return originalBind(handle, mountId, wrapped);
     };
   }
+  const rawFS = core.FS;
   core.FS = new Proxy(core.FS, {
     get(target, name) {
       const value = Reflect.get(target, name);
@@ -193,7 +200,15 @@ async function instrumentCore(createCore, settings, options) {
     }
     if (data.command === 'snapshot') {
       const headroom = Number(originalCcall('llamadart_webgpu_heap_headroom_bytes', 'number', [], []));
-      report('snapshot', { request: data.request, created, terminated, headroom });
+      // WasmFS gives out the lowest free descriptor, so a leaked FILE shows as a higher one.
+      let fd = -1;
+      if (!retired) {
+        const probe = rawFS.open('/core-abort-fd-probe', 'w+');
+        fd = probe.fd;
+        rawFS.close(probe);
+        rawFS.unlink('/core-abort-fd-probe');
+      }
+      report('snapshot', { request: data.request, created, terminated, headroom, fd });
     }
   };
   report('created', { created, terminated });
@@ -891,11 +906,58 @@ async function runBrowserCase(settings) {
       Object.assign(result, { ok: true, growth });
       return;
     }
+    if (scenario === 'gguf-throw') {
+      // A string array that cannot be allocated throws inside gguf.cpp, outside any catch
+      // the Wasm core compiles. gguf_init_from_file must still close its file.
+      const kvHeader = (key, elementType, count) => {
+        const bytes = new Uint8Array(8 + 1 + 4 + 4 + 8);
+        const view = new DataView(bytes.buffer);
+        view.setBigUint64(0, 1n, true);
+        bytes[8] = key.charCodeAt(0);
+        view.setUint32(9, 9, true);
+        view.setUint32(13, elementType, true);
+        view.setBigUint64(17, BigInt(count), true);
+        return bytes;
+      };
+      const fileHeader = new Uint8Array(24);
+      fileHeader.set(new TextEncoder().encode('GGUF'), 0);
+      new DataView(fileHeader.buffer).setUint32(4, 3, true);
+      new DataView(fileHeader.buffer).setBigUint64(16, 2n, true);
+      // 357,913,942 strings is one past vector<std::string>::max_size() on wasm32. On wasm64
+      // 600,000,000 24-byte strings need more than the 12 GiB heap.
+      const count = memory64 ? 600_000_000 : 357_913_942;
+      const chunk = 64 * 1024 * 1024;
+      const zero = new Blob([new Uint8Array(chunk)]);
+      // The bridge scans the metadata in JavaScript until it has passed 512 MiB, string by
+      // string. A first array that long ends the scan before the array under test.
+      const parts = [fileHeader, kvHeader('a', 0, 512 * 1024 * 1024), ...Array(8).fill(zero), kvHeader('b', 8, count)];
+      for (let size = 0; size < count * 8 + 4096; size += chunk) parts.push(zero);
+      const corrupt = new Blob(parts);
+      let rejected = 0;
+      const rejectCorrupt = async () => {
+        window.__smokeStage = `gguf-throw:reject-${rejected += 1}`;
+        await expectError(() => bridge.loadModelFromSource(corrupt, options),
+          (error) => error.message.startsWith('Failed to load GGUF model'));
+      };
+      await rejectCorrupt();
+      const warm = await snapshot(first.id);
+      for (let i = 1; i < 5; i += 1) await rejectCorrupt();
+      const settled = await snapshot(first.id);
+      const leakedDescriptors = settled.fd - warm.fd;
+      assert(leakedDescriptors === 0, `4 rejected GGUF headers kept ${leakedDescriptors} files open`);
+      await load();
+      const text = await complete();
+      assert(typeof text === 'string' && text.length > 0, 'Generation failed after the rejected headers');
+      assert(!events.some(({ type }) => type === 'abort' || type === 'retired'), 'A rejected GGUF header aborted or retired the core');
+      assert(events.filter(({ type }) => type === 'created').length === 1, 'A rejected GGUF header replaced the core');
+      Object.assign(result, { ok: true, leakedDescriptors });
+      return;
+    }
     if (scenario === 'projector') {
       // llama.cpp rejects a projector it cannot read or use by unwinding through
       // its own catch. The core, the worker and the heap stay as they were.
       const { modelUrl: multimodalUrl, mmprojUrl, truncatedUrl: truncatedMmproj, missingTensorUrl,
-        failures, leakTolerance } = projectorSettings;
+        failures, leakTolerance, imageFailures, imageLeakTolerance } = projectorSettings;
       const growth = {};
       const rejectRepeatedly = async (key, url) => {
         const reject = () => expectError(() => bridge.loadMultimodalProjector(url),
@@ -931,7 +993,25 @@ async function runBrowserCase(settings) {
       await rejectRepeatedly('missing-tensor', missingTensorUrl);
       await bridge.loadMultimodalProjector(mmprojUrl);
       assert(bridge.supportsVision(), 'The valid projector did not report vision support after the rejections');
-      await snapshot(first.id);
+      // The image is wider than the preprocessor accepts, so tokenizing it throws.
+      // The core must reject the call, keep the worker and then serve a valid image.
+      const rejectImage = () => expectError(() => bridge.createCompletion('describe', {
+        nPredict: 4, temp: 0, seed: 1, disableImageDownscale: true,
+        parts: [{ type: 'image', bytes: new Uint8Array(65600 * 3), width: 65600, height: 1 }],
+      }), (error) => !/^Aborted\(/.test(error.message));
+      await rejectImage();
+      const warmImage = await snapshot(first.id);
+      for (let i = 1; i < imageFailures; i += 1) await rejectImage();
+      const settledImage = await snapshot(first.id);
+      growth.image = warmImage.headroom - settledImage.headroom;
+      assert(growth.image <= imageLeakTolerance * (imageFailures - 1),
+        `${imageFailures - 1} rejected images used ${growth.image} bytes of heap headroom`);
+      const pixels = new Uint8Array(64 * 64 * 3);
+      for (let i = 0; i < pixels.length; i += 1) pixels[i] = (i * 7) & 255;
+      const described = await bridge.createCompletion('describe', {
+        nPredict: 4, temp: 0, seed: 1, parts: [{ type: 'image', bytes: pixels, width: 64, height: 64 }],
+      });
+      assert(typeof described === 'string' && described.length > 0, 'A valid image failed after the rejected images');
       assert(!events.some(({ type }) => type === 'abort' || type === 'retired'), 'A rejected projector aborted or retired the core');
       assert(!bridge._coreRetirements, 'A rejected projector retired the core');
       assert(events.filter(({ type }) => type === 'created').length === 1, 'A rejected projector replaced the core');
@@ -1116,6 +1196,7 @@ async function runDist(args, distDir, modelPath, cases, projectorFiles = null) {
                 modelUrl: '/' + MULTIMODAL_MODEL, mmprojUrl: '/' + MMPROJ, truncatedUrl: '/' + MMPROJ_TRUNCATED,
                 missingTensorUrl: '/' + MMPROJ_MISSING_TENSOR,
                 failures: PROJECTOR_FAILURES, leakTolerance: PROJECTOR_LEAK_TOLERANCE,
+                imageFailures: IMAGE_FAILURES, imageLeakTolerance: IMAGE_LEAK_TOLERANCE,
               },
             } : {}),
           }));
@@ -1127,7 +1208,8 @@ async function runDist(args, distDir, modelPath, cases, projectorFiles = null) {
             stagePrefix: key,
           });
           assert.equal(payload.ok, true, `${key}: ${payload.error || payload.disposeError}\n${JSON.stringify(payload.events)}`);
-          results[key] = scenario === 'parity' ? payload.parity : scenario === PROJECTOR_CASE ? payload.growth : {
+          results[key] = scenario === 'parity' ? payload.parity : scenario === PROJECTOR_CASE ? payload.growth
+            : scenario === GGUF_CASE ? { leakedDescriptors: payload.leakedDescriptors } : {
             pthreadsCreated: payload.pthreadsCreated,
             pthreadsTerminated: payload.pthreadsTerminated,
             stagedBytes: payload.stagedBytes,

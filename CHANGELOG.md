@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep the WebGPU core usable when llama.cpp's multimodal tokenizer or encoder throws, for example on an image wider than the preprocessor accepts. `mtmd_tokenize`, `mtmd_tokenize_from_parts`, `mtmd_encode_chunk`, `mtmd_encode`, `mtmd_gen_audio_process` and `mtmd_batch_encode` now return their error instead of aborting and retiring the core, and a rejected image frees its bitmap copy.
+- Close the GGUF file when llama.cpp cannot parse a model header (for example a string array larger than the heap), so repeated rejected loads no longer leave file handles open. Carried patch `0003-gguf-close-file-on-reader-exception.patch` does this in `gguf_init_from_file`.
 - Keep the active multimodal projector when a replacement fails before native loading, and clear its capabilities and remembered source when native loading rejects the replacement.
 - Repair incomplete WebKit model caches on prefetch, reject empty prefetch responses, and report damaged cache retries accurately.
 - Fix all-white SD-Turbo full-VAE images by indexing both WebGPU copy dispatch dimensions. The SD core Wasm remains below 48 MiB.

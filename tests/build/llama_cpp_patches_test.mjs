@@ -269,6 +269,45 @@ test('the carried loader patch bounds the tensor read buffer and keeps WebGPU up
   assert.match(added, new RegExp(entry.wasm_marker));
 });
 
+test('the carried gguf patch closes the file when the header parser throws', (t) => {
+  const file = path.join(root, 'patches/llama.cpp/0003-gguf-close-file-on-reader-exception.patch');
+  const text = readFileSync(file, 'utf8');
+  const added = text.split('\n').filter((line) => line.startsWith('+') && !line.startsWith('+++'))
+    .map((line) => line.slice(1)).join('\n');
+  assert.match(added, /try \{\s+result = gguf_init_from_file_ptr\(file, params\);\s+\} catch \(\.\.\.\) \{[^}]*fclose\(file\);\s+throw;\s+\}/);
+  assert.match(added, /after a GGUF reader exception/);
+
+  const upstream = mkdtempSync(path.join(tmpdir(), 'llama-cpp-gguf-upstream-'));
+  t.after(() => rmSync(upstream, { recursive: true, force: true }));
+  const target = path.join(upstream, 'ggml/src/gguf.cpp');
+  mkdirSync(path.dirname(target), { recursive: true });
+  writeFileSync(target, `int unrelated;
+struct gguf_context * gguf_init_from_file(const char * fname, struct gguf_init_params params) {
+    FILE * file = ggml_fopen(fname, "rb");
+
+    if (!file) {
+        GGML_LOG_ERROR("%s: failed to open GGUF file '%s' (%s)\\n", __func__, fname, strerror(errno));
+        return nullptr;
+    }
+
+    struct gguf_context * result = gguf_init_from_file_ptr(file, params);
+    fclose(file);
+    return result;
+}
+`);
+  const patches = path.join(upstream, 'patches');
+  mkdirSync(patches);
+  writeFileSync(path.join(patches, path.basename(file)), text);
+  const entry = JSON.parse(readFileSync(path.join(root, 'patches/llama.cpp/series.json'), 'utf8'))
+    .patches.find(({ file: name }) => name === path.basename(file));
+  writeFileSync(path.join(patches, 'series.json'), JSON.stringify({ patches: [entry] }));
+  const result = applySeries(upstream, patches);
+  assert.equal(result.applied.length, 1);
+  assert.equal(result.applied[0].relative, 'ggml/src/gguf.cpp');
+  assert.ok(result.applied[0].text.includes(entry.wasm_marker));
+  assert.ok(!result.applied[0].text.includes('struct gguf_context * result = gguf_init_from_file_ptr'));
+});
+
 test('a replaced llama.cpp source keeps its compile options and stays out of unity builds', () => {
   const cmake = readFileSync(path.join(root, 'CMakeLists.txt'), 'utf8');
   assert.match(cmake, /get_target_property\(llama_sources llama SOURCES\)\s+set\(patched "\$\{CMAKE_CURRENT_BINARY_DIR\}\/llama\.cpp-patched\/src\/\$\{filename\}"\)\s+if \("\$\{patched\}" IN_LIST llama_sources\)\s+set\(source "\$\{patched\}"\)/);
