@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Keep the active multimodal projector when a replacement fails before native loading, and clear its capabilities and remembered source when native loading rejects the replacement.
+- Repair incomplete WebKit model caches on prefetch, reject empty prefetch responses, and report damaged cache retries accurately.
+
 ## v0.1.98 - 2026-12-07
 
 - Publish the image generation entry: release assets and the npm package now carry `llama_webgpu_image_bridge.js`, its worker and declaration, and the stable-diffusion.cpp core `sd_webgpu_core.{js,wasm}` (npm subpaths `llama-web-bridge/image`, `llama-web-bridge/image-worker`, `llama-web-bridge/sd-core` and `llama-web-bridge/sd-core.wasm`). The manifest advertises worker-only wasm32 `capabilities.image_generation`, records the stable-diffusion-native release, the stable-diffusion.cpp and ggml commits and the carried patches under `stable_diffusion`, and lists `image_generation_webgpu` as unproven on hosted runners, which have no WebGPU adapter. The candidate and asset publication workflows take the stable-diffusion-native tag and the SHA-256 of its `manifest.json` and verify both against that release and `stable_diffusion_cpp.version`; `HARNESS_VERSION` is `5.6.0`.
