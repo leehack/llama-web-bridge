@@ -36,6 +36,7 @@ import type { WorkerEventHandler, WorkerResponse } from './worker_protocol.ts';
 
 // A request waiting for the worker's result.
 interface PendingRequest {
+  operationId?: unknown;
   resolve: (message: WorkerResponse) => void;
   reject: (error: unknown) => void;
   onEvent: WorkerEventHandler;
@@ -316,7 +317,8 @@ export class BridgeWorkerProxy {
   // in flight when no operation is named. A load whose handle has not arrived yet
   // is cancelled when it does.
   cancelRemoteFetch(operationId?: unknown) {
-    if (operationId !== undefined) {
+    // A marker is only useful while a call of the operation is left to settle it.
+    if (operationId !== undefined && this._hasPendingOperation(operationId)) {
       this._remoteFetchCancelled.add(operationId);
     }
     for (const entry of this._remoteFetchHandles.values()) {
@@ -324,6 +326,13 @@ export class BridgeWorkerProxy {
         cancelRemoteFetchHandle(entry.handle);
       }
     }
+  }
+
+  _hasPendingOperation(operationId: unknown) {
+    for (const pending of this._pending.values()) {
+      if (pending.operationId === operationId) return true;
+    }
+    return false;
   }
 
   _settleRemoteFetch(id: number, operationId: unknown) {
@@ -398,12 +407,16 @@ export class BridgeWorkerProxy {
 
         timeoutHandle = globalThis.setTimeout(() => {
           this._pending.delete(id);
+          const entry = this._remoteFetchHandles.get(id);
+          if (entry) cancelRemoteFetchHandle(entry.handle);
+          this._settleRemoteFetch(id, operationMeta?.operationId);
           reject(new Error(`Worker request timeout (${method}, ${timeoutMs}ms)`));
         }, timeoutMs);
       };
 
       armTimer();
       this._pending.set(id, {
+        operationId: operationMeta?.operationId,
         resolve: (value: WorkerResponse) => {
           clearTimer();
           this._settleRemoteFetch(id, operationMeta?.operationId);

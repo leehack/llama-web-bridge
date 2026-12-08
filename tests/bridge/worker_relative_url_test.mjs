@@ -180,6 +180,8 @@ test('a source the browser cannot clone to the worker is a typed error and leave
   proxy._supportsCorePreflight = true;
   proxy._config = { workerRequestTimeoutMs: 60000 };
   proxy._pending = new Map();
+  proxy._remoteFetchHandles = new Map();
+  proxy._remoteFetchCancelled = new Set();
   proxy._nextId = 1;
   proxy._worker = {
     postMessage() { throw new DOMException('not cloneable', 'DataCloneError'); },

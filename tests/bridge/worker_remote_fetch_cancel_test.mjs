@@ -39,7 +39,7 @@ function createProxy(t, handles = []) {
   stubGlobals(t, { Worker: FakeWorker });
   const proxy = new BridgeWorkerProxy({
     moduleUrl: 'https://cdn.test/llama_webgpu_bridge_worker.js',
-    config: { workerRequestTimeoutMs: 600000 },
+    config: { workerRequestTimeoutMs: 5000 },
   });
   t.after(() => { proxy._clearReadyTimeout(); });
   const reply = (data) => proxy._worker.onmessage({ data });

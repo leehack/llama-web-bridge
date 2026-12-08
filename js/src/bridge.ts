@@ -2153,6 +2153,7 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
       const workerOptions = { ...options };
       delete workerOptions.progressCallback;
       delete workerOptions.signal;
+      delete workerOptions.onRemoteFetchCancelHandle;
 
       const proxy = this._workerProxy;
       attempt.proxy = proxy;

@@ -346,6 +346,7 @@ export class LlamaWebGpuBridgeRuntime {
   declare _mediaMaxImageEdge: number;
   declare _disableImageDownscale: boolean;
   declare _activeTransferAbortController: AbortController | null;
+  declare _remoteFetchProbeAbortController: AbortController | null;
   declare _lastCoreErrorText: string;
   declare _lastCoreErrorHint: string;
   declare _logLevel: number;
@@ -465,6 +466,7 @@ export class LlamaWebGpuBridgeRuntime {
       : 1280;
     this._disableImageDownscale = config.disableImageDownscale === true;
     this._activeTransferAbortController = null;
+    this._remoteFetchProbeAbortController = null;
     this._lastCoreErrorText = '';
     this._lastCoreErrorHint = '';
     this._logLevel = Number.isFinite(config.logLevel)
@@ -1178,17 +1180,20 @@ export class LlamaWebGpuBridgeRuntime {
       return { loaded: false, sizeBytes: null };
     }
 
-    // cancel() aborts the transfer controller, the caller's signal aborts it too.
+    // Not the transfer controller: prefetchModelToCache is unqueued and shares it.
     const operationSignal = options.signal || null;
-    const controller = this._beginTransferAbortController();
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
     const onCallerAbort = () => controller?.abort();
     operationSignal?.addEventListener('abort', onCallerAbort, { once: true });
+    this._remoteFetchProbeAbortController = controller;
     try {
       return await this._loadModelFromRemoteFetchBackend(
         core, url, options, controller?.signal ?? operationSignal);
     } finally {
       operationSignal?.removeEventListener('abort', onCallerAbort);
-      this._clearTransferAbortController(controller);
+      if (this._remoteFetchProbeAbortController === controller) {
+        this._remoteFetchProbeAbortController = null;
+      }
     }
   }
 
@@ -6235,6 +6240,8 @@ export class LlamaWebGpuBridgeRuntime {
   cancel() {
     this._abortRequested = true;
 
+    this._abortRemoteFetchProbes();
+
     if (this._activeTransferAbortController) {
       try {
         this._activeTransferAbortController.abort();
@@ -6251,7 +6258,18 @@ export class LlamaWebGpuBridgeRuntime {
     }
   }
 
+  _abortRemoteFetchProbes() {
+    const controller = this._remoteFetchProbeAbortController;
+    this._remoteFetchProbeAbortController = null;
+    try {
+      controller?.abort();
+    } catch (_) {
+      // ignore best-effort probe abort failures
+    }
+  }
+
   async dispose() {
+    this._abortRemoteFetchProbes();
     this._releaseCallerSourceHold();
     this._corePreflight = null;
     this._pthreadStartGeneration += 1;
