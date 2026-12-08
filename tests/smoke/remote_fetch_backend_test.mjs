@@ -4,8 +4,8 @@ import path from 'node:path';
 import { test } from 'node:test';
 
 import {
-  assertModelRequests, parseArgs, renderAppWorker, renderHarness, renderTrackedCore,
-  repeatedLoads, withModelRangeServer,
+  CANCEL_CASES, assertCancelScenario, assertModelRequests, parseArgs, renderAppCancelWorker, renderAppWorker,
+  renderHarness, renderTrackedCore, repeatedLoads, withModelRangeServer,
 } from '../../scripts/smoke/remote_fetch_backend.mjs';
 import { withTempDir } from '../../scripts/smoke/support.mjs';
 
@@ -118,4 +118,115 @@ test('the smoke requires the exact model URL and both native range requests', ()
   }
   assert.throws(() => assertModelRequests(expected.slice(1), url), /missing WasmFS HEAD/);
   assert.throws(() => assertModelRequests(expected.slice(0, 1), url), /missing WasmFS chunk GET/);
+});
+
+test('the hold server holds one response per cancel tag and reports it to the page', async () => {
+  const model = Buffer.alloc(300_000, 7);
+  await withTempDir('remote-fetch-hold-test-', (webRoot) => withModelRangeServer(webRoot, model, async (url, requests, mounts, events) => {
+    const at = (pathname, options) => fetch(new URL(pathname, url), options);
+    const status = async (name) => (await (await at(`/hold-status?name=${name}`)).json()).held;
+    const head = { method: 'HEAD', headers: { Range: 'bytes=0-' } };
+
+    // The size probe and the other modes are never held.
+    assert.equal((await at('/mm/tiny.gguf?cancel=probe&hold=head', { headers: { Range: 'bytes=0-0' } })).status, 206);
+    assert.equal(await status('probe'), false);
+    assert.equal((await at('/mm/tiny.gguf?cancel=off&hold=none', head)).status, 200);
+    assert.equal((await at('/mm/tiny.gguf?load=plain', head)).status, 200);
+
+    const controller = new AbortController();
+    const held = at('/mm/tiny.gguf?cancel=h&hold=head', { ...head, signal: controller.signal }).catch((error) => error.name);
+    while (!(await status('h'))) await new Promise((resolve) => setTimeout(resolve, 5));
+    await at('/hold-mark?name=h&event=cancel');
+    controller.abort();
+    assert.equal(await held, 'AbortError');
+    while (!events.some(({ event }) => event === 'held-closed')) await new Promise((resolve) => setTimeout(resolve, 5));
+    await at('/hold-release?name=h');
+    assert.deepEqual(events.filter(({ name }) => name === 'h').map(({ event, finished }) => [event, finished]), [
+      ['request', undefined], ['held', undefined], ['cancel', undefined], ['held-closed', false], ['release', undefined],
+    ]);
+
+    // The body mode sends part of the first range GET and the second mode holds the second one.
+    const body = await at('/mm/tiny.gguf?cancel=b&hold=body', { headers: { Range: 'bytes=0-65535' } });
+    assert.equal(body.status, 206);
+    const reader = body.body.getReader();
+    assert.equal((await reader.read()).value.length, 1000);
+    await at('/hold-release?name=b');
+    let total = 1000;
+    for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) total += chunk.value.length;
+    assert.equal(total, 65536);
+    assert.equal((await at('/mm/tiny.gguf?cancel=s&hold=second', { headers: { Range: 'bytes=0-65535' } })).status, 206);
+    const second = at('/mm/tiny.gguf?cancel=s&hold=second', { headers: { Range: 'bytes=65536-131071' } });
+    while (!(await status('s'))) await new Promise((resolve) => setTimeout(resolve, 5));
+    await at('/hold-release?name=s');
+    assert.equal((await second).status, 206);
+  }));
+});
+
+function cancelResult(scenario, mutate = () => {}) {
+  const snapshot = { notes: ['model_fetch_backend_cancel_armed', 'model_fetch_backend_cancelled'], retirements: 0 };
+  const tokens = [1, 2];
+  const holdEvents = [];
+  const cases = CANCEL_CASES.map((spec) => {
+    const name = `${scenario}.${spec.name}`;
+    holdEvents.push({ name, event: 'case-start' }, { name, event: 'request', method: 'GET', range: 'bytes=0-0' });
+    if (!spec.early) {
+      holdEvents.push(
+        { name, event: 'request', method: spec.hold === 'head' ? 'HEAD' : 'GET', range: 'bytes=0-' },
+        { name, event: 'held', method: spec.hold === 'head' ? 'HEAD' : 'GET' },
+        { name, event: 'cancel' },
+        { name, event: 'held-closed', finished: false },
+      );
+    }
+    holdEvents.push({ name, event: 'release' });
+    return {
+      ...spec, outcome: { name: 'AbortError' }, before: snapshot, after: snapshot, next: { name: 'ok' },
+      nextSnapshot: { ...snapshot, tokens },
+    };
+  });
+  const result = {
+    ok: true, crossOriginIsolated: true, cases, holdEvents, baseline: { outcome: { name: 'ok' }, snapshot: { ...snapshot, tokens } },
+  };
+  mutate(result);
+  return result;
+}
+
+test('the cancel smoke accepts a timeline that stops at the cancel and rejects every deviation', () => {
+  for (const scenario of ['bridge-worker-cancel', 'app-worker-cancel']) {
+    const entry = { scenario, cases: CANCEL_CASES };
+    assert.doesNotThrow(() => assertCancelScenario(cancelResult(scenario), entry));
+    const mutations = {
+      'a request after the cancel': (result) => result.holdEvents.splice(
+        result.holdEvents.findIndex(({ event }) => event === 'cancel') + 1, 0,
+        { name: `${scenario}.held-head`, event: 'request', method: 'GET', range: 'bytes=0-65535' }),
+      'a held response that was released rather than aborted': (result) => {
+        result.holdEvents.find(({ event }) => event === 'held-closed').finished = true;
+      },
+      'no close before the release': (result) => {
+        result.holdEvents = result.holdEvents.filter(({ event }) => event !== 'held-closed');
+      },
+      'a resolved load': (result) => { result.cases[1].outcome = { name: 'ok' }; },
+      'a failed following load': (result) => { result.cases[2].next = { name: 'Error' }; },
+      'different tokens after the cancel': (result) => { result.cases[0].nextSnapshot.tokens = [9]; },
+      'a retired core': (result) => { result.cases[0].after = { ...result.cases[0].after, retirements: 1 }; },
+      'a staged fallback note': (result) => {
+        result.cases[0].after = { ...result.cases[0].after, notes: ['model_fs_write_abort'] };
+      },
+      'an unarmed load': (result) => { result.cases[0].after = { ...result.cases[0].after, notes: [] }; },
+      'a WasmFS request before an early cancel': (result) => result.holdEvents.splice(
+        result.holdEvents.findIndex(({ event, name }) => event === 'case-start' && name.endsWith('before-load')) + 1, 0,
+        { name: `${scenario}.before-load`, event: 'request', method: 'HEAD', range: 'bytes=0-' }),
+    };
+    for (const [label, mutate] of Object.entries(mutations)) {
+      assert.throws(() => assertCancelScenario(cancelResult(scenario, mutate), entry), undefined, `${scenario}: ${label}`);
+    }
+  }
+});
+
+test('the cancel scenarios render their own harness and app worker', () => {
+  const harness = renderHarness({ scenario: 'app-worker-cancel', cancel: true, cases: CANCEL_CASES });
+  assert.match(harness, /runCancelScenario\(settings\)/);
+  assert.doesNotMatch(harness, /runBrowserCase\(/);
+  const worker = renderAppCancelWorker();
+  assert.match(worker, /onRemoteFetchCancelHandle/);
+  assert.match(worker, /cancelRemoteFetch\(handle\)/);
 });

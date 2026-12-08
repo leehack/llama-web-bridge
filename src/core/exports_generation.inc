@@ -278,6 +278,7 @@ EMSCRIPTEN_KEEPALIVE void llamadart_webgpu_end_generation() {
 
 EMSCRIPTEN_KEEPALIVE void llamadart_webgpu_request_cancel() {
   g_cancel_requested = true;
+  llamadart_webgpu::cancel_active_remote_fetch();
   llama_webgpu_tts_cancel(g_tts);
 }
 

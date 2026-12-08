@@ -29,7 +29,11 @@ export interface WorkerResponse {
   supportsJsBackedModelStaging?: boolean;
   supportsCorePreflight?: boolean;
   supportsCallerModelSource?: boolean;
+  supportsRemoteFetchAbort?: boolean;
   id?: number;
+  // `remote-fetch-cancel`: the cancel handle of the fetch-backed load of call `id`.
+  handle?: unknown;
+  operationId?: unknown;
   value?: unknown;
   state?: BridgeStateSnapshot;
   message?: string;
@@ -54,6 +58,8 @@ export interface WorkerRequest {
   id?: number;
   config?: LlamaWebGpuBridgeConfig;
   coreWorkerUrls?: string[];
+  // `init`: the facade holds the cancel handle and acknowledges it (`remote-fetch-ack`) before the worker blocks.
+  supportsRemoteFetchAbort?: boolean;
   method?: unknown;
   args?: unknown;
   // The facade operation that made the call; on a `cancel`, the one it targets.

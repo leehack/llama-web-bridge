@@ -16,6 +16,7 @@ export const UNQUEUED_SYNC_METHODS = new Set([
   'setLogLevel',
   'supportsVision',
   'supportsAudio',
+  'supportsRemoteFetchAbort',
   'getModelMetadata',
   'getContextSize',
   'isGpuActive',

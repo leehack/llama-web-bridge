@@ -61,9 +61,26 @@ export interface BridgeProgressEvent {
   [key: string]: unknown;
 }
 
+/**
+ * Opaque handle to the shared cancel word of one fetch-backed model load. It structured-clones to
+ * another thread and `LlamaWebGpuBridge.cancelRemoteFetch` accepts it there. Its `view` is backed by
+ * the core's whole Wasm memory, so hand it only to code that already trusts the core.
+ */
+export interface RemoteFetchCancelHandle {
+  readonly view: Int32Array;
+  readonly token: number;
+}
+
 export interface LoadModelOptions {
   progressCallback?: (progress: BridgeProgressEvent) => void;
   signal?: AbortSignal;
+  /**
+   * Called before each fetch-backed native load, in the realm that hosts the core, and awaited. Pass the handle
+   * to a thread that stays free while the load blocks this one, which then calls
+   * `LlamaWebGpuBridge.cancelRemoteFetch(handle)`. The bridge-owned worker sets this itself. Without a core that
+   * supports it the callback is not called.
+   */
+  onRemoteFetchCancelHandle?: (handle: RemoteFetchCancelHandle) => void | Promise<void>;
   /** Signed 32-bit GPU layer count for this load. Zero selects CPU. A negative value requests full offload. */
   nGpuLayers?: number;
   remoteFetchThresholdBytes?: number;
@@ -620,6 +637,13 @@ export class LlamaWebGpuBridge {
   static supportsCorePreflight: boolean;
   /** This bridge has `loadModelFromSource()`. The core must also report `externalModelReader` from `preflightCore()`. */
   static supportsCallerModelSource: boolean;
+  /** This bridge can cancel a fetch-backed (WasmFS) model load while its network requests are in flight. See `cancelRemoteFetch`. */
+  static supportsRemoteFetchAbort: boolean;
+  /**
+   * Cancels the fetch-backed load that issued `handle`. Callable from any thread; returns false for a malformed handle.
+   * Once raised, that load and every earlier one stay cancelled. A load that already finished is unaffected.
+   */
+  static cancelRemoteFetch(handle: RemoteFetchCancelHandle): boolean;
 
   constructor(config?: LlamaWebGpuBridgeConfig);
 
@@ -686,6 +710,8 @@ export class LlamaWebGpuBridge {
   unloadMultimodalProjector(): Promise<unknown>;
   supportsVision(): boolean;
   supportsAudio(): boolean;
+  /** `true` when a fetch-backed model load can be cancelled through this instance: always in direct mode, and in worker mode once the worker declares it (false until it is ready). */
+  supportsRemoteFetchAbort(): boolean;
   getTextToSpeechCapabilities(): Promise<TextToSpeechCapabilities>;
   synthesizeSpeech(options: TextToSpeechOptions): Promise<TextToSpeechResult>;
   getDecisionCapabilities(): Promise<DecisionCapabilities>;

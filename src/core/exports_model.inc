@@ -87,6 +87,12 @@ EMSCRIPTEN_KEEPALIVE int32_t llamadart_webgpu_free_model() {
   return 0;
 }
 
+// Hands the host realm a cancel handle for the next fetch-backed load and
+// returns its token; 0 on a core without pthreads.
+EMSCRIPTEN_KEEPALIVE int32_t llamadart_webgpu_remote_fetch_cancel_begin() {
+  return llamadart_webgpu::begin_remote_fetch_cancel();
+}
+
 EMSCRIPTEN_KEEPALIVE int32_t llamadart_webgpu_load_model_from_url(
     const char * model_url,
     int32_t n_ctx,
@@ -136,6 +142,15 @@ EMSCRIPTEN_KEEPALIVE int32_t llamadart_webgpu_load_model_from_url(
     return -4;
   }
 
+  llamadart_webgpu::enter_remote_fetch_load();
+  struct leave_load {
+    ~leave_load() { llamadart_webgpu::leave_remote_fetch_load(); }
+  } leave;
+  if (llamadart_webgpu::remote_fetch_cancelled()) {
+    set_error("Fetch-backed model load was cancelled");
+    return -8;
+  }
+
   const uint32_t effective_chunk_size = chunk_size > 0
       ? static_cast<uint32_t>(chunk_size)
       : static_cast<uint32_t>(16 * 1024 * 1024);
@@ -180,9 +195,14 @@ EMSCRIPTEN_KEEPALIVE int32_t llamadart_webgpu_load_model_from_url(
           main_gpu,
           load_mtp != 0,
           n_rs_seq);
+  const bool cancelled = llamadart_webgpu::remote_fetch_cancelled();
   if (unlink(fetch_file_path.c_str()) != 0 && errno != ENOENT) {
     // best-effort cleanup of temporary fetch path
   }
 
+  if (rc != 0 && cancelled) {
+    set_error("Fetch-backed model load was cancelled");
+    return -8;
+  }
   return rc;
 }

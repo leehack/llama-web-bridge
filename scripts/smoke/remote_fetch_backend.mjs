@@ -75,19 +75,84 @@ function sendModel(req, res, model) {
   res.end(model.subarray(start, end + 1));
 }
 
+// A model URL with `?cancel=<name>&hold=<mode>` has one response held back, so a
+// test can cancel while it is in flight: `head` holds the first HEAD, `body` the
+// first range GET after it sent part of its body, and `second` the second range
+// GET. The size probe (`bytes=0-0`) is never held. `/hold-*` endpoints let the
+// page see and release the held response and put marks in the event timeline.
+function createHolds(model) {
+  const events = [];
+  const states = new Map();
+  const stateOf = (name, mode) => {
+    if (!states.has(name)) states.set(name, { mode, gets: 0, held: false, release: null });
+    return states.get(name);
+  };
+  const intercept = (name, mode, req, res) => {
+    const state = stateOf(name, mode);
+    const { method } = req;
+    const { range } = req.headers;
+    events.push({ name, event: 'request', method, range });
+    if (range === 'bytes=0-0' || state.held) return false;
+    if (method === 'GET' && range) state.gets += 1;
+    const hold = (state.mode === 'head' && method === 'HEAD')
+      || (state.mode === 'body' && method === 'GET' && range && state.gets === 1)
+      || (state.mode === 'second' && method === 'GET' && range && state.gets === 2);
+    if (!hold) return false;
+    state.held = true;
+    const partial = state.mode === 'body';
+    if (partial) {
+      const match = /^bytes=(\d+)-(\d+)$/.exec(range);
+      const start = Number(match[1]);
+      const end = Math.min(Number(match[2]), model.length - 1);
+      res.writeHead(206, {
+        'Accept-Ranges': 'bytes',
+        'Content-Type': 'application/octet-stream',
+        'Content-Range': `bytes ${start}-${end}/${model.length}`,
+        'Content-Length': end - start + 1,
+      });
+      res.write(model.subarray(start, start + 1000));
+      state.rest = model.subarray(start + 1000, end + 1);
+    }
+    res.on('close', () => events.push({ name, event: 'held-closed', finished: res.writableFinished }));
+    state.release = () => {
+      if (res.destroyed) return;
+      if (partial) res.end(state.rest);
+      else sendModel(req, res, model);
+    };
+    events.push({ name, event: 'held', method, range });
+    return true;
+  };
+  const control = (pathname, searchParams, res) => {
+    const name = searchParams.get('name');
+    const state = states.get(name);
+    if (pathname === '/hold-mark') events.push({ name, event: searchParams.get('event') });
+    if (pathname === '/hold-release') {
+      events.push({ name, event: 'release' });
+      state?.release?.();
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ held: state?.held === true }));
+  };
+  return { events, intercept, control };
+}
+
 export async function withModelRangeServer(webRoot, model, run) {
   const requests = [];
   const mounts = [];
+  const holds = createHolds(model);
   const server = http.createServer(async (req, res) => {
     for (const [name, value] of ISOLATION_HEADERS) res.setHeader(name, value);
     try {
       const { method, url } = req;
       const { pathname, searchParams } = new URL(url, 'http://localhost');
       if (pathname.startsWith('/mm')) requests.push({ method, url, pathname, range: req.headers.range });
-      if (method !== 'GET' && method !== 'HEAD') {
+      if (pathname.startsWith('/hold-')) {
+        holds.control(pathname, searchParams, res);
+      } else if (method !== 'GET' && method !== 'HEAD') {
         res.writeHead(405, { Allow: 'GET, HEAD' }).end();
       } else if (pathname === MODEL_PATH) {
-        sendModel(req, res, model);
+        const name = searchParams.get('cancel');
+        if (!name || !holds.intercept(name, searchParams.get('hold'), req, res)) sendModel(req, res, model);
       } else if (pathname === MOUNT_PROBE_PATH) {
         mounts.push({
           core: searchParams.get('core'),
@@ -115,7 +180,7 @@ export async function withModelRangeServer(webRoot, model, run) {
     server.listen(0, '127.0.0.1', resolve);
   });
   try {
-    return await run(`http://127.0.0.1:${server.address().port}/index.html`, requests, mounts);
+    return await run(`http://127.0.0.1:${server.address().port}/index.html`, requests, mounts, holds.events);
   } finally {
     await new Promise((resolve) => {
       server.close(resolve);
@@ -245,6 +310,189 @@ async function runBrowserCase(settings, disableWorker) {
   return result;
 }
 
+export const CANCEL_CASES = Object.freeze([
+  { name: 'held-head', hold: 'head' },
+  { name: 'held-body', hold: 'body' },
+  { name: 'held-second-range', hold: 'second' },
+  { name: 'before-load', hold: 'none', early: true },
+]);
+
+// Cancels fetch-backed loads at four points and checks that each rejects with an
+// AbortError while the native load is blocked, then that the same bridge loads
+// again. A bridge-owned worker is cancelled through `signal`. An app-owned
+// worker is blocked in the load, so it hands the cancel handle to the page,
+// which calls LlamaWebGpuBridge.cancelRemoteFetch.
+async function runCancelScenario(settings) {
+  const result = { ok: false, crossOriginIsolated, cases: [] };
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  // The server keeps its hold state per tag for its whole life.
+  const tagOf = (name) => `${settings.scenario}.${name}`;
+  const control = async (verb, name, event = '') =>
+    (await fetch(`/hold-${verb}?name=${tagOf(name)}&event=${event}`)).json();
+  const urlOf = (name, hold = 'none') =>
+    `${location.origin}${settings.modelPath}?cancel=${tagOf(name)}&hold=${hold}`;
+  const within = (promise, ms, what) => Promise.race([
+    promise,
+    new Promise((_, reject) => setTimeout(() => reject(new Error(`timed out waiting for ${what}`)), ms)),
+  ]);
+  let driver;
+  try {
+    if (!crossOriginIsolated) throw new Error('Expected cross-origin isolation');
+    const { LlamaWebGpuBridge } = await import('/llama_webgpu_bridge.js');
+    const wasm64 = settings.memoryMode === 'wasm64';
+    const config = {
+      preferMemory64: wasm64,
+      coreModuleUrl: '/llama_webgpu_core.js',
+      wasmUrl: '/llama_webgpu_core.wasm',
+      coreModuleUrlMem64: '/llama_webgpu_core_mem64.js',
+      wasmUrlMem64: '/llama_webgpu_core_mem64.wasm',
+    };
+    const options = {
+      nCtx: 64, nThreads: 4, nGpuLayers: 0, useCache: false, forceRemoteFetchBackend: true,
+      remoteFetchChunkBytes: settings.chunkSize, modelBytesHint: settings.modelBytes,
+    };
+    const outcomeOf = (promise) => promise.then(
+      () => ({ name: 'ok' }), (error) => ({ name: error.name, message: error.message }));
+    if (settings.scenario === 'app-worker-cancel') {
+      const worker = new Worker('/app_cancel_worker.mjs', { type: 'module' });
+      const calls = new Map();
+      let nextId = 0;
+      worker.onmessage = ({ data }) => calls.get(data.id)?.[data.type](data);
+      const send = (message) => {
+        const id = ++nextId;
+        const call = {};
+        const handle = new Promise((resolve) => { call.handle = resolve; });
+        const done = new Promise((resolve) => { call.done = resolve; });
+        calls.set(id, call);
+        worker.postMessage({ ...message, id });
+        return { handle, done };
+      };
+      await send({ cmd: 'init', config: { ...config, disableWorker: true } }).done;
+      driver = {
+        load(url, early) {
+          const call = send({ cmd: 'load', url, early, options });
+          return {
+            cancel: async () => LlamaWebGpuBridge.cancelRemoteFetch((await call.handle).handle),
+            settled: call.done.then(({ outcome }) => outcome),
+          };
+        },
+        snapshot: (withTokens) => send({ cmd: 'snapshot', withTokens }).done,
+        dispose: async () => { await send({ cmd: 'dispose' }).done; worker.terminate(); },
+      };
+    } else {
+      const bridge = new LlamaWebGpuBridge({ ...config, disableWorker: false });
+      driver = {
+        load(url, early) {
+          const abort = new AbortController();
+          return {
+            cancel: async () => abort.abort(),
+            settled: outcomeOf(bridge.loadModelFromUrl(url, {
+              ...options,
+              signal: abort.signal,
+              ...(early ? { progressCallback: () => abort.abort() } : {}),
+            })),
+          };
+        },
+        async snapshot(withTokens) {
+          const metadata = bridge.getModelMetadata();
+          return {
+            notes: (metadata['llamadart.webgpu.runtime_notes'] || '').split(';'),
+            retirements: bridge._coreRetirements ?? 0,
+            execution: metadata['llamadart.webgpu.execution'],
+            ...(withTokens ? { tokens: Array.from(await bridge.tokenize('Hello', true)) } : {}),
+          };
+        },
+        dispose: () => bridge.dispose(),
+      };
+    }
+
+    window.__smokeStage = 'baseline';
+    const baseline = driver.load(urlOf('baseline'), false);
+    result.baseline = { outcome: await within(baseline.settled, 60000, 'the baseline load') };
+    result.baseline.snapshot = await driver.snapshot(true);
+    for (const spec of settings.cases) {
+      window.__smokeStage = spec.name;
+      console.log(`REMOTE_FETCH_SMOKE ${settings.scenario} ${spec.name}`);
+      const before = await driver.snapshot(false);
+      await control('mark', spec.name, 'case-start');
+      const run = driver.load(urlOf(spec.name, spec.hold), spec.early === true);
+      if (!spec.early) {
+        for (let attempt = 0; !(await control('status', spec.name)).held; attempt += 1) {
+          if (attempt > 3000) throw new Error(`${spec.name}: the request was never held`);
+          await sleep(10);
+        }
+        await control('mark', spec.name, 'cancel');
+        await run.cancel();
+      }
+      const outcome = await within(run.settled, 20000, `${spec.name} to settle`);
+      await sleep(400);
+      await control('release', spec.name);
+      await sleep(200);
+      const after = await driver.snapshot(false);
+      const next = await within(driver.load(urlOf(`${spec.name}-next`), false).settled, 60000, 'the next load');
+      result.cases.push({
+        ...spec, outcome, before, after, next, nextSnapshot: await driver.snapshot(true),
+      });
+    }
+    await driver.dispose();
+    driver = null;
+    result.ok = true;
+  } catch (error) {
+    result.error = String(error?.stack || error);
+  } finally {
+    try {
+      await driver?.dispose();
+    } catch (error) {
+      result.ok = false;
+      result.disposeError = String(error?.stack || error);
+    }
+  }
+  return result;
+}
+
+export function renderAppCancelWorker() {
+  return `import { LlamaWebGpuBridge } from '/llama_webgpu_bridge.js';
+let bridge;
+const snapshot = async (withTokens) => {
+  const metadata = bridge.getModelMetadata();
+  return {
+    notes: (metadata['llamadart.webgpu.runtime_notes'] || '').split(';'),
+    retirements: bridge._coreRetirements ?? 0,
+    execution: metadata['llamadart.webgpu.execution'],
+    ...(withTokens ? { tokens: Array.from(await bridge.tokenize('Hello', true)) } : {}),
+  };
+};
+self.onmessage = async ({ data }) => {
+  const { id, cmd } = data;
+  try {
+    if (cmd === 'init') {
+      bridge = new LlamaWebGpuBridge(data.config);
+      self.postMessage({ id, type: 'done' });
+    } else if (cmd === 'load') {
+      const onRemoteFetchCancelHandle = (handle) => {
+        if (data.early) LlamaWebGpuBridge.cancelRemoteFetch(handle);
+        else self.postMessage({ id, type: 'handle', handle });
+      };
+      let outcome = { name: 'ok' };
+      try {
+        await bridge.loadModelFromUrl(data.url, { ...data.options, onRemoteFetchCancelHandle });
+      } catch (error) {
+        outcome = { name: error.name, message: error.message };
+      }
+      self.postMessage({ id, type: 'done', outcome });
+    } else if (cmd === 'snapshot') {
+      self.postMessage({ id, type: 'done', ...(await snapshot(data.withTokens)) });
+    } else if (cmd === 'dispose') {
+      await bridge?.dispose();
+      self.postMessage({ id, type: 'done' });
+    }
+  } catch (error) {
+    self.postMessage({ id, type: 'done', outcome: { name: 'HarnessError', message: String(error?.stack || error) } });
+  }
+};
+`;
+}
+
 export function renderAppWorker() {
   return `const runBrowserCase = ${runBrowserCase.toString()};
 self.onmessage = async ({ data: settings }) => self.postMessage(await runBrowserCase(settings, true));
@@ -252,7 +500,9 @@ self.onmessage = async ({ data: settings }) => self.postMessage(await runBrowser
 }
 
 export function renderHarness(settings) {
-  const run = settings.scenario === 'bridge-worker' ? `
+  const run = settings.cancel ? `
+const runCancelScenario = ${runCancelScenario.toString()};
+window.__smokeResult = await runCancelScenario(settings);` : settings.scenario === 'bridge-worker' ? `
 const runBrowserCase = ${runBrowserCase.toString()};
 window.__smokeResult = await runBrowserCase(settings, false);` : `
 const worker = new Worker('/app_worker.mjs', { type: 'module' });
@@ -276,6 +526,52 @@ ${run}
 `;
 }
 
+// Asserts one cancel scenario from its page result and the server's event timeline.
+export function assertCancelScenario(result, { scenario, cases }) {
+  assert.equal(result.ok, true, [result.error, result.disposeError].filter(Boolean).join('\n'));
+  assert.equal(result.crossOriginIsolated, true);
+  assert.equal(result.baseline.outcome.name, 'ok');
+  assert.ok(result.baseline.snapshot.tokens.length > 0);
+  assert.equal(result.cases.length, cases.length);
+  for (const spec of cases) {
+    const entry = result.cases.find(({ name }) => name === spec.name);
+    const events = result.holdEvents.filter(({ name }) => name === `${scenario}.${spec.name}`);
+    const index = (event) => events.findIndex((candidate) => candidate.event === event);
+    const label = `${scenario} ${spec.name}`;
+    assert.ok(entry, `${label}: no result`);
+    assert.equal(entry.outcome.name, 'AbortError', `${label}: ${JSON.stringify(entry.outcome)}`);
+    assert.equal(entry.next.name, 'ok', `${label}: the next load failed ${JSON.stringify(entry.next)}`);
+    assert.deepEqual(entry.nextSnapshot.tokens, result.baseline.snapshot.tokens, `${label}: tokens differ`);
+    assert.equal(entry.after.retirements, entry.before.retirements, `${label}: a core was retired`);
+    for (const note of ['model_fs_write_abort', 'model_fetch_backend_failed', 'model_staging_js_backed']) {
+      assert.ok(!entry.after.notes.includes(note), `${label}: unexpected note ${note}`);
+    }
+    assert.ok(entry.after.notes.includes('model_fetch_backend_cancel_armed'), `${label}: the load was not armed`);
+    // The bridge-owned facade keeps the previous model's notes; the app-owned worker reports the failed load's.
+    if (scenario === 'app-worker-cancel') {
+      assert.ok(entry.after.notes.includes('model_fetch_backend_cancelled'), `${label}: no cancelled note`);
+    }
+    // Nothing the cancelled load did may follow the cancel mark. An early cancel
+    // lands before the native call, so only the JS size probe may precede it.
+    const mark = index(spec.early ? 'case-start' : 'cancel');
+    assert.ok(mark >= 0, `${label}: no cancel mark`);
+    const afterMark = events.slice(mark + 1).filter(({ event }) => event === 'request');
+    const allowed = spec.early ? (request) => request.method === 'GET' && request.range === 'bytes=0-0' : () => false;
+    assert.deepEqual(afterMark.filter((request) => !allowed(request)), [], `${label}: requests after the cancel`);
+    if (!spec.early) {
+      const held = events.find(({ event }) => event === 'held');
+      assert.ok(held, `${label}: no held request`);
+      assert.equal(held.method, spec.hold === 'head' ? 'HEAD' : 'GET');
+      const closed = index('held-closed');
+      assert.ok(closed > index('cancel') && closed < index('release'), `${label}: held response did not close before release`);
+      assert.equal(events[closed].finished, false, `${label}: held response was released, not aborted`);
+    } else {
+      assert.ok(!events.some(({ method, range }) => method === 'HEAD' || (method === 'GET' && range !== 'bytes=0-0')),
+        `${label}: a WasmFS request was issued`);
+    }
+  }
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   const model = await fsp.readFile(await resolvePinnedModel(args));
@@ -285,6 +581,15 @@ async function main() {
   const scenarios = [
     { scenario: 'app-worker', loads: repeatedLoads(MODEL_PATH), nThreads: 4, abortLoad, recoveryLoad },
     { scenario: 'bridge-worker', loads: repeatedLoads(SIGNED_MODEL_PATH), nThreads: 4, abortLoad, recoveryLoad },
+    ...['bridge-worker-cancel', 'app-worker-cancel'].map((scenario) => ({
+      scenario,
+      cancel: true,
+      cases: CANCEL_CASES,
+      modelPath: MODEL_PATH,
+      modelBytes: model.length,
+      chunkSize: CHUNK_SIZE,
+      loads: [],
+    })),
     {
       scenario: 'app-worker-collision',
       loads: [{ modelPath: MODEL_PATH, chunkSize: CHUNK_SIZE }],
@@ -296,15 +601,17 @@ async function main() {
     await copyBridgeArtifacts(args.distDir, webRoot);
     if (args.memoryMode === 'wasm64') await copyMemory64Artifacts(args.distDir, webRoot);
     await fsp.writeFile(path.join(webRoot, 'app_worker.mjs'), renderAppWorker());
+    await fsp.writeFile(path.join(webRoot, 'app_cancel_worker.mjs'), renderAppCancelWorker());
     await fsp.writeFile(path.join(webRoot, 'tracked-core.js'), renderTrackedCore('llama_webgpu_core'));
     if (args.memoryMode === 'wasm64') {
       await fsp.writeFile(path.join(webRoot, 'tracked-core-mem64.js'), renderTrackedCore('llama_webgpu_core_mem64'));
     }
-    return withModelRangeServer(webRoot, model, async (url, requests, mounts) => {
+    return withModelRangeServer(webRoot, model, async (url, requests, mounts, holdEvents) => {
       const cases = {};
       for (const entry of scenarios) {
         requests.length = 0;
         mounts.length = 0;
+        holdEvents.length = 0;
         const { scenario } = entry;
         const settings = { ...entry, memoryMode: args.memoryMode };
         await fsp.writeFile(path.join(webRoot, 'index.html'), renderHarness(settings));
@@ -315,6 +622,7 @@ async function main() {
           transform(payload) {
             payload.requests = requests.slice();
             payload.mounts = mounts.slice();
+            payload.holdEvents = holdEvents.slice();
           },
         }).catch((error) => ({ ok: false, error: String(error?.stack || error), requests: requests.slice() }));
         cases[scenario] = result;
@@ -339,6 +647,14 @@ async function main() {
   for (const entry of scenarios) {
     const { scenario, loads, occupiedPaths, abortLoad, recoveryLoad } = entry;
     const result = results[scenario];
+    if (entry.cancel) {
+      try {
+        assertCancelScenario(result, entry);
+      } catch (error) {
+        failures.push(`${scenario}: ${error.message}\nHold events: ${JSON.stringify(result.holdEvents)}`);
+      }
+      continue;
+    }
     try {
       assert.equal(result.ok, true, [result.error, result.disposeError].filter(Boolean).join('\n'));
       assert.equal(result.crossOriginIsolated, true);
@@ -376,6 +692,9 @@ async function main() {
     }
   }
   assert.equal(failures.length, 0, failures.join('\n'));
+  for (const scenario of ['bridge-worker-cancel', 'app-worker-cancel']) {
+    assert.deepEqual(results[scenario].baseline.snapshot.tokens, results['app-worker'].loads[0].tokens);
+  }
   assert.deepEqual(results['bridge-worker'].loads[0].tokens, results['app-worker'].loads[0].tokens);
   assert.deepEqual(results['app-worker-collision'].loads[0].tokens, results['app-worker'].loads[0].tokens);
   console.log(JSON.stringify({ ok: true, memoryMode: args.memoryMode, scenarios: Object.keys(results) }));

@@ -352,6 +352,23 @@ source load, and rejects with `ModelStagingError` (`MODEL_SOURCE_UNSUPPORTED`)
 when the scripts come from different releases. The core must support it too:
 check `externalModelReader` in the `preflightCore()` result.
 
+#### `LlamaWebGpuBridge.supportsRemoteFetchAbort`
+
+`true` when the bridge can cancel a fetch-backed (WasmFS) model load while its
+network requests are in flight, see
+[cancelling a fetch-backed load](#cancelling-a-fetch-backed-load). In worker
+mode the worker declares the same flag in its handshake; `supportsRemoteFetchAbort()`
+on an instance returns `true` in direct mode and the worker's answer in worker
+mode (`false` until the worker is ready). A bridge script and worker script from
+different releases never fail a load: it runs unarmed and cancellation behaves
+as before, waiting for the whole transfer.
+
+#### `LlamaWebGpuBridge.cancelRemoteFetch(handle)`
+
+Cancels the fetch-backed load that issued `handle` and returns `true`, or
+returns `false` for a malformed handle. It can be called from any thread that
+holds the handle.
+
 #### `LlamaWebGpuBridge.supportsCorePreflight`
 
 `true` when the bridge exposes `preflightCore()`. Bridges before v0.1.93 lack
@@ -476,7 +493,8 @@ Common `options` keys:
 | Option | Description |
 | --- | --- |
 | `progressCallback(progress)` | Receives aggregate `{ loaded, total }` events. Split models may also include shard progress metadata. `loaded` can decrease when a shard restarts from zero. |
-| `signal` | `AbortSignal` used to cancel model transfer. |
+| `signal` | `AbortSignal` used to cancel model transfer. A fetch-backed load blocks its worker, see [cancelling a fetch-backed load](#cancelling-a-fetch-backed-load). |
+| `onRemoteFetchCancelHandle(handle)` | Called, and awaited, before each fetch-backed native load in the realm that hosts the core. See [cancelling a fetch-backed load](#cancelling-a-fetch-backed-load). The bridge-owned worker sets it itself. |
 | `nCtx` | Context size. Defaults to the bridge runtime default, initially 4096. |
 | `nThreads`, `nThreadsBatch` | Per-load thread overrides, capped to the active runtime. |
 | `nGpuLayers` | GPU layer request as a signed 32-bit integer. An invalid value rejects the load with `RangeError`. Use `0` for CPU/WASM mode or a negative value to request full offload. With no configured or previously set count in the runtime, an omitted value requests full offload. Apple Safari applies the per-load cap to the request without changing the stored count. An effective count of `0` or `1` selects heap staging for eligible JS-backed model loads. Uncapped full offload uses JS chunks when JS-backed staging is enabled. |
@@ -490,6 +508,46 @@ Common `options` keys:
 | `forceRemoteFetchBackend` | Force the native fetch backend for a single-file model in a worker. On a single-thread worker, the load rejects with `SingleThreadCoreError` (`code: 'SINGLE_THREAD_CORE_UNSUPPORTED'`, `feature: 'remote_fetch_backend'`). Page-thread loads use streamed staging. |
 | `loadMtp` | Loads the model's MTP layers, which `draft-mtp` speculative decoding needs. Defaults to `false`. |
 | `speculativeRollbackTokenMax` | llama.cpp's `n_rs_seq`: rollback snapshots per sequence. A model with recurrent state, such as Qwen3.5, needs at least the draft length for `draft-*` speculative decoding. Defaults to `0`. |
+
+#### Cancelling a fetch-backed load
+
+A fetch-backed load runs one native call that blocks the thread hosting the
+core until every WasmFS request has finished. No JavaScript runs on that thread
+meanwhile, so neither a `cancel` message, an `AbortSignal` listener nor
+`cancel()` can act inside the worker. The load is cancelled through a shared
+cancel word in the core's Wasm memory instead: any thread raises it, and the
+core's proxy thread polls it while a request is in flight, aborts that request,
+and starts no further one. The load rejects with an `AbortError`, never falls
+back to streamed staging, and the core and a following load are unaffected.
+
+- **Bridge-owned worker** (the default): the bridge hands the handle to the
+  page before the worker blocks, and `signal`, `cancel()` and `dispose()` raise the word.
+  Nothing else is needed.
+- **Application-owned worker** (`disableWorker: true` inside your own worker):
+  `signal` works at every point where the worker's event loop runs: before the load and
+  while `onRemoteFetchCancelHandle` is awaited. It cannot fire while WasmFS blocks the worker.
+  For that window, pass the handle to a thread that stays free (`postMessage` it to the page)
+  and call `LlamaWebGpuBridge.cancelRemoteFetch(handle)` there.
+
+```js
+// in the application's worker
+await bridge.loadModelFromUrl(url, {
+  forceRemoteFetchBackend: true,
+  onRemoteFetchCancelHandle: (handle) => postMessage({ type: 'cancel-handle', handle }),
+});
+
+// on the page
+cancelButton.onclick = () => LlamaWebGpuBridge.cancelRemoteFetch(handle);
+```
+
+Treat the handle as opaque: its `view` is backed by the core's whole Wasm
+memory, so pass it only to code that already trusts the core. A cancel after the
+load finished has no effect, and a handle only ever cancels the load that issued
+it or an earlier one. The poll period is 20 ms while the page is in the
+foreground; a hidden tab can throttle timers and delay the abort of a request
+that is already in flight. No request starts after the cancel in any case.
+A core built before this release has no handle: the callback is not called, the
+load runs unarmed, and the note `model_fetch_backend_cancel_unavailable` is recorded.
 
 The default Safari cap uses the major version from a standalone numeric
 `Version/` product in the Apple Safari user agent. Safari-like user agents
@@ -1687,6 +1745,9 @@ include:
 | `pthread_start:direct`, `pthread_start:blob` | The bridge forwarded the core's pthread worker URL or supplied a module blob. |
 | `worker_start_blocked:<reason>` | A blocked bridge worker blob start can leave this note on the page-thread runtime. |
 | `model_fetch_backend_requires_pthreads` | Automatic fetch-backed loading on a single-thread worker uses streamed staging. |
+| `model_fetch_backend_cancel_armed` | The fetch-backed load handed its cancel handle to the caller before it blocked: facade, worker and core all took part. |
+| `model_fetch_backend_cancel_unavailable` | The core has no cancel handle (built before it existed) or the handle could not be handed out, so the fetch-backed load cannot be cancelled while it blocks. |
+| `model_fetch_backend_cancelled` | A fetch-backed load was cancelled and rejected with `AbortError`. |
 | `model_staging_js_backed` | The load uses JS-backed staging. |
 | `model_staging_js_backed_default_unavailable` | WebKit used standard WASMFS staging because the core lacked a required export or supported staging API version. |
 | `model_staging_heap_resident` | A wasm heap block backs the staged model file. |

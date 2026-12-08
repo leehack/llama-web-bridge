@@ -24,8 +24,9 @@ import {
   resolveCoreInitTimeoutMs,
 } from './internal/core_preflight.ts';
 import { ModelStagingError, isModelStagingErrorCode, jsBackedStagingMode } from './internal/model_staging.ts';
+import { cancelRemoteFetchHandle, isRemoteFetchCancelHandle } from './internal/remote_fetch.ts';
 import { TextToSpeechStreamingUnsupportedError } from './internal/text_to_speech.ts';
-import type { LlamaWebGpuBridgeConfig, TextToSpeechOptions } from './llama_webgpu_bridge.d.ts';
+import type { LlamaWebGpuBridgeConfig, RemoteFetchCancelHandle, TextToSpeechOptions } from './llama_webgpu_bridge.d.ts';
 import {
   BLOB_WORKER_BLOCKED, BlobWorkerBlockedError, blobStartBlockReason, markBlobStartBlocked, watchBlobWorkerCsp,
 } from './internal/worker_start.ts';
@@ -35,6 +36,7 @@ import type { WorkerEventHandler, WorkerResponse } from './worker_protocol.ts';
 
 // A request waiting for the worker's result.
 interface PendingRequest {
+  operationId?: unknown;
   resolve: (message: WorkerResponse) => void;
   reject: (error: unknown) => void;
   onEvent: WorkerEventHandler;
@@ -104,6 +106,11 @@ export class BridgeWorkerProxy {
   declare _supportsJsBackedModelStaging: boolean;
   declare _supportsCorePreflight: boolean;
   declare _supportsCallerModelSource: boolean;
+  declare _supportsRemoteFetchAbort: boolean;
+  // Cancel handles of the fetch-backed loads in flight, by call id, and the
+  // operations cancelled before their handle arrived.
+  declare _remoteFetchHandles: Map<number, { operationId: unknown; handle: RemoteFetchCancelHandle }>;
+  declare _remoteFetchCancelled: Set<unknown>;
   // Set once the worker reports that its core aborted. It never clears: the
   // facade replaces this worker.
   declare coreRetired: boolean;
@@ -119,6 +126,9 @@ export class BridgeWorkerProxy {
     this._supportsJsBackedModelStaging = false;
     this._supportsCorePreflight = false;
     this._supportsCallerModelSource = false;
+    this._supportsRemoteFetchAbort = false;
+    this._remoteFetchHandles = new Map();
+    this._remoteFetchCancelled = new Set();
     this.coreRetired = false;
 
     let workerInitError: unknown = null;
@@ -194,6 +204,7 @@ export class BridgeWorkerProxy {
         this._supportsJsBackedModelStaging = message.supportsJsBackedModelStaging === true;
         this._supportsCorePreflight = message.supportsCorePreflight === true;
         this._supportsCallerModelSource = message.supportsCallerModelSource === true;
+        this._supportsRemoteFetchAbort = message.supportsRemoteFetchAbort === true;
         this._clearReadyTimeout();
         this._endCspWatch();
         this._readyResolve?.();
@@ -201,6 +212,10 @@ export class BridgeWorkerProxy {
       }
       if (type === 'core-retired') {
         this.coreRetired = true;
+        return;
+      }
+      if (type === 'remote-fetch-cancel') {
+        this._acceptRemoteFetchHandle(message);
         return;
       }
 
@@ -275,7 +290,56 @@ export class BridgeWorkerProxy {
 
     this._worker.postMessage({
       type: 'init', config: { ...config, workerStart: this.startMode }, coreWorkerUrls: [...workerUrls],
+      supportsRemoteFetchAbort: true,
     });
+  }
+
+  // Out of band, not through the call's event callback: the facade drops the
+  // events of a cancelling operation, and that is when the handle matters.
+  // The worker blocks in the native load once it gets the ack, so a cancel that
+  // arrived first is applied before the ack is posted.
+  _acceptRemoteFetchHandle(message: WorkerResponse) {
+    const id = Number(message.id || 0);
+    try {
+      if (isRemoteFetchCancelHandle(message.handle)) {
+        const entry = { operationId: message.operationId, handle: message.handle };
+        this._remoteFetchHandles.set(id, entry);
+        if (this._remoteFetchCancelled.has(entry.operationId)) {
+          cancelRemoteFetchHandle(entry.handle);
+        }
+      }
+    } finally {
+      this._worker.postMessage({ type: 'remote-fetch-ack', id });
+    }
+  }
+
+  // Raises the cancel word of the operation's fetch-backed load, or of every load
+  // in flight when no operation is named. A load whose handle has not arrived yet
+  // is cancelled when it does.
+  cancelRemoteFetch(operationId?: unknown) {
+    // A marker is only useful while a call of the operation is left to settle it.
+    if (operationId !== undefined && this._hasPendingOperation(operationId)) {
+      this._remoteFetchCancelled.add(operationId);
+    }
+    for (const entry of this._remoteFetchHandles.values()) {
+      if (operationId === undefined || entry.operationId === operationId) {
+        cancelRemoteFetchHandle(entry.handle);
+      }
+    }
+  }
+
+  _hasPendingOperation(operationId: unknown) {
+    for (const pending of this._pending.values()) {
+      if (pending.operationId === operationId) return true;
+    }
+    return false;
+  }
+
+  _settleRemoteFetch(id: number, operationId: unknown) {
+    this._remoteFetchHandles.delete(id);
+    if (operationId !== undefined) {
+      this._remoteFetchCancelled.delete(operationId);
+    }
   }
 
   async call(
@@ -343,18 +407,24 @@ export class BridgeWorkerProxy {
 
         timeoutHandle = globalThis.setTimeout(() => {
           this._pending.delete(id);
+          const entry = this._remoteFetchHandles.get(id);
+          if (entry) cancelRemoteFetchHandle(entry.handle);
+          this._settleRemoteFetch(id, operationMeta?.operationId);
           reject(new Error(`Worker request timeout (${method}, ${timeoutMs}ms)`));
         }, timeoutMs);
       };
 
       armTimer();
       this._pending.set(id, {
+        operationId: operationMeta?.operationId,
         resolve: (value: WorkerResponse) => {
           clearTimer();
+          this._settleRemoteFetch(id, operationMeta?.operationId);
           resolve(value);
         },
         reject: (error: unknown) => {
           clearTimer();
+          this._settleRemoteFetch(id, operationMeta?.operationId);
           reject(error);
         },
         onEvent: (event: WorkerResponse) => {
@@ -499,6 +569,8 @@ export class BridgeWorkerProxy {
       pending.reject(new Error('Bridge worker disposed'));
     }
     this._pending.clear();
+    this._remoteFetchHandles.clear();
+    this._remoteFetchCancelled.clear();
 
     this._worker.terminate();
     if (this._workerBlobUrl) {
