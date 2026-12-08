@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep the active multimodal projector when a replacement fails before native loading, and clear its capabilities and remembered source when native loading rejects the replacement.
+- Repair incomplete WebKit model caches on prefetch, reject empty prefetch responses, and report damaged cache retries accurately.
 - Fix all-white SD-Turbo full-VAE images by indexing both WebGPU copy dispatch dimensions. The SD core Wasm remains below 48 MiB.
 
 ## v0.1.98 - 2026-12-07

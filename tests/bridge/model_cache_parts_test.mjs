@@ -316,7 +316,8 @@ const CASES = [
     const activity = () => [caches.calls.open.length, caches.calls.put.length, caches.calls.delete.length, caches.calls.keys, locks.requests.length];
     const before = activity();
     assert.equal(await runtime.isModelCached(MODEL_URL + '#x', cacheOptions), true);
-    assert.deepEqual(activity(), before);
+    assert.deepEqual(activity(), [before[0] + 1, before[1], before[2], before[3] + 1, before[4]]);
+    assert.ok(caches.calls.match.every((url) => !url.startsWith(PART)), 'presence checks read no part bodies');
     assert.deepEqual([...targetCacheFields(runtime), runtime._runtimeNotes], metadata);
     assert.deepEqual(fetches, [MODEL_URL]);
     assert.equal(await runtime.evictModelFromCache(MODEL_URL, cacheOptions), true);
@@ -341,16 +342,16 @@ const CASES = [
     }
   })],
 
-  ['isModelCached validates the WebKit manifest without looking up parts', () => withFakes({}, async (caches) => {
+  ['isModelCached checks WebKit part keys without matching part bodies', () => withFakes({}, async (caches) => {
     await storeParts(caches);
     const [manifest] = caches.urls(MANIFEST);
     await caches.cache.delete(caches.urls(PART)[0]);
     const lookups = caches.calls.match.length;
     const keyScans = caches.calls.keys;
     const { runtime } = createRuntime(() => assert.fail('unexpected fetch'), SAFARI);
-    assert.equal(await runtime.isModelCached(MODEL_URL, cacheOptions), true);
-    assert.deepEqual(caches.calls.match.slice(lookups), [manifest]);
-    assert.equal(caches.calls.keys, keyScans);
+    assert.equal(await runtime.isModelCached(MODEL_URL, cacheOptions), false);
+    assert.deepEqual(caches.calls.match.slice(lookups), [manifest, manifest, MODEL_URL]);
+    assert.equal(caches.calls.keys, keyScans + 1);
     caches.manifest().set('x-llamadart-part-count', '999');
     assert.equal(await runtime.isModelCached(MODEL_URL, cacheOptions), false);
   })],
@@ -992,7 +993,8 @@ const CASES = [
     try {
       assert.equal(await runtime.loadModelFromUrl(MODEL_URL, loadOptions()), 1);
       assert.ok(runtime._runtimeNotes.includes('model_stream_restart:cache'));
-      assert.equal(runtime._modelCacheState, 'disabled');
+      assert.equal(runtime._modelCacheState, 'bypassed');
+      assert.ok(runtime._runtimeNotes.includes('model_cache_busy_bypass'));
       assert.deepEqual(loads[0], newBytes);
       assert.equal(fetches.length, 1);
       assert.equal(caches.calls.put.length, writes);
@@ -1097,6 +1099,113 @@ const CASES = [
     assert.deepEqual(await readAll((await openModelCacheParts(caches.cache, MODEL_URL, CACHE_NAME)).response), TEN);
     assert.equal(await runtime.evictModelFromCache(MODEL_URL, options), true);
     assert.equal(caches.entries.size, 0);
+  })],
+
+  ['WebKit prefetch repairs an incomplete record using a key-only presence check', () => withFakes({}, async (caches) => {
+    const { runtime, fetches } = createRuntime(() => bodyOf(TEN), SAFARI);
+    await storeParts(caches);
+    const part = caches.urls(PART)[0];
+    await caches.cache.delete(part);
+    const before = caches.calls.match.length;
+    assert.equal(await runtime.isModelCached(MODEL_URL, cacheOptions), false);
+    assert.equal(await runtime.prefetchModelToCache(MODEL_URL, cacheOptions), 1);
+    assert.equal(runtime._modelCacheState, 'stored');
+    assert.deepEqual(fetches, [MODEL_URL]);
+    assert.equal(await runtime.isModelCached(MODEL_URL, cacheOptions), true);
+    assert.ok(caches.calls.match.slice(before).every((url) => !url.startsWith(PART)));
+    assert.equal(caches.entries.size, 2);
+    assert.deepEqual(await readAll((await openModelCacheParts(caches.cache, MODEL_URL, CACHE_NAME)).response), TEN);
+  })],
+
+  ['cache queries and prefetch follow a committed refresh during the part-key check', async () => {
+    for (const lookup of ['isModelCached', 'prefetchModelToCache']) {
+      await withFakes({}, async (caches) => {
+        await storeParts(caches);
+        const { runtime, fetches } = createRuntime(() => assert.fail('unexpected fetch'), SAFARI);
+        const seen = Promise.withResolvers();
+        const refreshed = Promise.withResolvers();
+        caches.hooks.afterMatch = (url) => {
+          if (!url.startsWith(MANIFEST)) return;
+          caches.hooks.afterMatch = null;
+          seen.resolve();
+          return refreshed.promise;
+        };
+        const checking = runtime[lookup](MODEL_URL, cacheOptions);
+        await seen.promise;
+        try {
+          await storeParts(caches, [21, 22, 23]);
+        } finally {
+          refreshed.resolve();
+        }
+        assert.equal(await checking, lookup === 'isModelCached' ? true : 1);
+        assert.deepEqual(fetches, []);
+      });
+    }
+  }],
+
+  ['prefetch replaces a bodyless entry saved by an older bridge', async () => {
+    for (const userAgent of [SAFARI, 'Chrome']) {
+      await withFakes({}, async (caches) => {
+        const match = caches.cache.match;
+        caches.cache.match = (url) => url === MODEL_URL && caches.calls.put.length === 0
+          ? new Response(null, { status: 204 }) : match(url);
+        const { runtime, fetches } = createRuntime(() => bodyOf(TEN), userAgent);
+        assert.equal(await runtime.isModelCached(MODEL_URL, cacheOptions), false);
+        assert.equal(await runtime.prefetchModelToCache(MODEL_URL, cacheOptions), 1);
+        assert.deepEqual(fetches, [MODEL_URL]);
+        assert.equal(runtime._modelCacheState, 'stored');
+        assert.equal(await runtime.isModelCached(MODEL_URL, cacheOptions), true);
+      });
+    }
+  }],
+
+  ['prefetch rejects empty bodies and leaves the cache empty', async () => {
+    for (const agent of [SAFARI, 'Chrome']) {
+      for (const response of [
+        () => new Response(null, { status: 204 }),
+        () => new Response(null, { status: 200 }),
+        () => bodyOf([]),
+      ]) {
+        await withFakes({}, async (caches) => {
+          const { runtime } = createRuntime(response, agent);
+          await assert.rejects(runtime.prefetchModelToCache(MODEL_URL, cacheOptions), /prefetch.*empty/i);
+          assert.equal(caches.entries.size, 0);
+          assert.equal(await runtime.isModelCached(MODEL_URL, cacheOptions), false);
+        });
+      }
+    }
+  }],
+
+  ['a model cache hit prunes orphan parts only with the lock', () => withFakes({}, async (caches, locks) => {
+    await storeParts(caches);
+    const part = new URL(caches.urls(PART)[0]);
+    part.searchParams.set('record', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+    const orphan = part.href;
+    await caches.cache.put(orphan, bodyOf([255]));
+    const lock = locks.requests[0].name;
+    locks.held.add(lock);
+    try {
+      const cached = await openModelCacheParts(caches.cache, MODEL_URL, CACHE_NAME);
+      assert.deepEqual(await readAll(cached.response), TEN);
+      assert.equal(caches.entries.has(orphan), true);
+    } finally {
+      locks.held.delete(lock);
+    }
+    const cached = await openModelCacheParts(caches.cache, MODEL_URL, CACHE_NAME);
+    assert.deepEqual(await readAll(cached.response), TEN);
+    await locks.whenIdle();
+    assert.equal(caches.entries.has(orphan), false);
+  })],
+
+  ['exhausting retries after a damaged cache hit reports the cache fault', () => withFakes({}, async (caches) => {
+    await storeParts(caches);
+    await caches.cache.delete(caches.urls(PART)[0]);
+    const { runtime, fetches } = createRuntime(() => bodyOf(TEN), SAFARI);
+    await assert.rejects(
+      runtime.loadModelFromUrl(MODEL_URL, loadOptions({ streamResumeRetries: 0 })),
+      /cached model.*damaged.*retry limit/i,
+    );
+    assert.deepEqual(fetches, []);
   })],
 
   ['WebKit prefetch, cache hit and eviction use the part entries', () => withFakes({}, async (caches) => {

@@ -618,6 +618,8 @@ worker-backed. Use it to warm the browser cache before calling
 `loadModelFromUrl()`. After a successful cache-enabled HTTP(S) prefetch with
 Cache Storage available, [`isModelCached()`](#ismodelcachedurl-options) reports
 the committed record in the same cache. Other URL schemes load uncached.
+Prefetch rejects empty responses, including HTTP 204, before storing them.
+If a committed WebKit record is missing a part, prefetch downloads it again.
 
 If a WebKit prefetch needs to download a model and cannot acquire its cache
 lock or generate a UUID, it downloads the body and then rejects with the
@@ -646,9 +648,9 @@ isModelCached(url: string | string[], options?: ModelCacheQueryOptions): Promise
 ```
 
 Resolves `true` when the bridge cache holds a committed record for every HTTP(S)
-URL. A committed OPFS file counts on every engine. A WebKit manifest or a
-whole-body entry counts on WebKit. On other engines, only the whole-body entry
-counts. Pass `options.cacheName` to select a cache.
+URL. A committed OPFS file counts on every engine. WebKit also counts a
+whole-body entry or a committed manifest with every expected part key. On other
+engines, only the whole-body entry counts in Cache Storage. Pass `options.cacheName` to select a cache.
 The default is the bridge's configured `cacheName`.
 
 An explicit shard array or a split GGUF filename requires every shard. Relative
@@ -660,9 +662,9 @@ The query leaves Cache Storage and loaded-model metadata unchanged. It uses no
 Web Lock and consumes no response bodies. It can run during another bridge
 operation, including when the bridge is worker-backed. An in-progress part store
 becomes visible after its manifest commits. An older committed manifest stays
-visible during a refresh. The query does not verify individual parts. A later
-cache-enabled model load that finds a missing or damaged part can recover from
-the network.
+visible during a refresh. The query checks part keys without reading their
+contents. A cache-enabled model load that finds a damaged part can recover
+from the network.
 
 ## Text generation
 
@@ -1285,7 +1287,10 @@ capability helpers. A relative URL resolves against the page's base URL, as
 for `loadModelFromUrl()`. Once loaded, the downloaded file is freed from the
 core filesystem, so it does not occupy the WASM heap. Multimodal generation uses `createCompletion(prompt,
 { parts })` after this succeeds. The bridge may restart or switch worker/direct
-execution modes to satisfy projector constraints. In worker mode,
+execution modes to satisfy projector constraints. If a replacement fails during
+download, validation or staging, the previous projector stays usable. If native
+loading rejects the replacement, the bridge clears the remembered projector and
+its vision/audio capabilities. In worker mode,
 `ModelTransferLengthError` bypasses recovery in every staging mode.
 `ModelStagingError` bypasses it when JS-backed staging is enabled or automatic.
 This applies to errors from restoring a remembered projector as well as the
