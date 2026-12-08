@@ -2,7 +2,33 @@
 addToLibrary({
   $llamadartFetchFsFiles: () => (llamadartFetchFsFiles.files ??= new Map()),
 
-  $llamadartFetchFsEnsureRange: async (entry, offset, length) => {
+  $llamadartFetchFsCancelled: (entry) => (
+    entry.token !== 0 && Atomics.load(HEAP32, entry.cancelIndex) >= entry.token
+  ),
+
+  // Runs one operation with an AbortController that a 20 ms poll of the shared
+  // cancel word aborts. The host worker is blocked in proxySync while this
+  // runs, so nothing but a write into that word can reach it; the timer exists
+  // only while an operation is in flight.
+  $llamadartFetchFsScoped__deps: ['$llamadartFetchFsCancelled'],
+  $llamadartFetchFsScoped: async (entry, operation) => {
+    if (llamadartFetchFsCancelled(entry)) throw { cancelled: true };
+    const controller = new AbortController();
+    const timer = setInterval(() => {
+      if (llamadartFetchFsCancelled(entry)) controller.abort();
+    }, 20);
+    try {
+      return await operation(controller.signal);
+    } finally {
+      clearInterval(timer);
+    }
+  },
+
+  $llamadartFetchFsEnsureRange__deps: ['$llamadartFetchFsCancelled'],
+  $llamadartFetchFsEnsureRange: async (entry, offset, length, signal) => {
+    const checkCancelled = () => {
+      if (llamadartFetchFsCancelled(entry)) throw { cancelled: true };
+    };
     if (entry.size === undefined) {
       if (!entry.url.includes('://')) {
         try {
@@ -11,14 +37,15 @@ addToLibrary({
           throw { status: 404 };
         }
       }
-      const head = await fetch(entry.url, { method: 'HEAD', headers: { Range: 'bytes=0-' } });
+      const head = await fetch(entry.url, { method: 'HEAD', headers: { Range: 'bytes=0-' }, signal });
       const contentLength = head.headers.get('Content-Length');
       const size = /^\d+$/.test(contentLength) ? Number(contentLength) : NaN;
       if (head.ok && head.headers.get('Accept-Ranges') === 'bytes' &&
           Number.isSafeInteger(size) && size > entry.chunkSize * 2) {
         entry.size = size;
       } else {
-        const response = await fetch(entry.url);
+        checkCancelled();
+        const response = await fetch(entry.url, { signal });
         if (!response.ok) throw response;
         const bytes = new Uint8Array(await response.arrayBuffer());
         entry.size = bytes.length;
@@ -43,7 +70,8 @@ addToLibrary({
 
       const start = firstMissing * chunkSize;
       const end = Math.min(index * chunkSize, entry.size);
-      const response = await fetch(entry.url, { headers: { Range: `bytes=${start}-${end - 1}` } });
+      checkCancelled();
+      const response = await fetch(entry.url, { headers: { Range: `bytes=${start}-${end - 1}` }, signal });
       if (!response.ok) throw response;
       const bytes = new Uint8Array(await response.arrayBuffer());
       if (response.status === 200 && bytes.length === entry.size) {
@@ -61,14 +89,26 @@ addToLibrary({
     }
   },
 
-  _llamadart_fetch_fs_alloc_file__sig: 'vpipi',
+  _llamadart_fetch_fs_publish_cancel_handle__sig: 'vpi',
+  _llamadart_fetch_fs_publish_cancel_handle__deps: ['$wasmMemory'],
+  _llamadart_fetch_fs_publish_cancel_handle: (cancelWord, token) => {
+    // The view belongs to the host realm, which can post it to another thread.
+    Module['llamadartRemoteFetchCancelHandle'] = {
+      view: new Int32Array(wasmMemory.buffer, Number(cancelWord), 1),
+      token,
+    };
+  },
+
+  _llamadart_fetch_fs_alloc_file__sig: 'vpipipi',
   _llamadart_fetch_fs_alloc_file__deps: ['$llamadartFetchFsFiles', '$UTF8ToString', 'emscripten_proxy_finish'],
-  _llamadart_fetch_fs_alloc_file: (ctx, fileId, url, chunkSize) => {
+  _llamadart_fetch_fs_alloc_file: (ctx, fileId, url, chunkSize, cancelWord, token) => {
     try {
       llamadartFetchFsFiles().set(fileId >>> 0, {
         url: UTF8ToString(url),
         chunkSize: (chunkSize >>> 0) || (16 * 1024 * 1024),
         chunks: [],
+        cancelIndex: Number(cancelWord) / 4,
+        token: token | 0,
       });
     } catch (_) {
       // An allocation failure leaves no entry for subsequent reads.
@@ -94,7 +134,7 @@ addToLibrary({
 
   _llamadart_fetch_fs_read__sig: 'vpipijp',
   _llamadart_fetch_fs_read__i53abi: true,
-  _llamadart_fetch_fs_read__deps: ['$llamadartFetchFsFiles', '$llamadartFetchFsEnsureRange', 'emscripten_proxy_finish'],
+  _llamadart_fetch_fs_read__deps: ['$llamadartFetchFsFiles', '$llamadartFetchFsEnsureRange', '$llamadartFetchFsScoped', '$llamadartFetchFsCancelled', 'emscripten_proxy_finish'],
   _llamadart_fetch_fs_read: async (ctx, fileId, buffer, length, offset, resultPtr) => {
     let result = 0;
     try {
@@ -109,7 +149,8 @@ addToLibrary({
         result = -{{{ cDefs.EBADF }}};
         return;
       }
-      await llamadartFetchFsEnsureRange(entry, offset, requested);
+      await llamadartFetchFsScoped(
+        entry, (signal) => llamadartFetchFsEnsureRange(entry, offset, requested, signal));
       const end = offset + Math.min(requested, entry.size - offset);
       const chunkSize = entry.chunkSize;
       for (let start = offset; start < end;) {
@@ -121,7 +162,11 @@ addToLibrary({
         result = start - offset;
       }
     } catch (error) {
-      result = error?.status === 404 ? -{{{ cDefs.ENOENT }}} : -{{{ cDefs.EBADF }}};
+      const entry = llamadartFetchFsFiles().get(fileId >>> 0);
+      result = error?.cancelled === true || error?.name === 'AbortError'
+        || (entry && llamadartFetchFsCancelled(entry))
+        ? -{{{ cDefs.ECANCELED }}}
+        : error?.status === 404 ? -{{{ cDefs.ENOENT }}} : -{{{ cDefs.EBADF }}};
     } finally {
       try {
         {{{ makeSetValue('resultPtr', 0, 'result', 'i32') }}};
@@ -132,15 +177,21 @@ addToLibrary({
   },
 
   _llamadart_fetch_fs_get_size__sig: 'vpip',
-  _llamadart_fetch_fs_get_size__deps: ['$llamadartFetchFsFiles', '$llamadartFetchFsEnsureRange', 'emscripten_proxy_finish'],
+  _llamadart_fetch_fs_get_size__deps: ['$llamadartFetchFsFiles', '$llamadartFetchFsEnsureRange', '$llamadartFetchFsScoped', '$llamadartFetchFsCancelled', 'emscripten_proxy_finish'],
   _llamadart_fetch_fs_get_size: async (ctx, fileId, outSizePtr) => {
     let size = 0;
     try {
       const entry = llamadartFetchFsFiles().get(fileId >>> 0);
       if (!entry) return;
-      await llamadartFetchFsEnsureRange(entry, 0, 0);
+      await llamadartFetchFsScoped(
+        entry, (signal) => llamadartFetchFsEnsureRange(entry, 0, 0, signal));
       size = entry.size;
-    } catch (_) {
+    } catch (error) {
+      const entry = llamadartFetchFsFiles().get(fileId >>> 0);
+      if (error?.cancelled === true || error?.name === 'AbortError'
+          || (entry && llamadartFetchFsCancelled(entry))) {
+        size = -{{{ cDefs.ECANCELED }}};
+      }
     } finally {
       try {
         {{{ makeSetValue('outSizePtr', 0, 'size', 'i64') }}};

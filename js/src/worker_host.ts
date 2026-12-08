@@ -83,6 +83,10 @@ export function installBridgeWorkerHost() {
     });
   };
 
+  // Whether the facade acknowledges cancel handles, and the acks it owes.
+  let facadeAcksRemoteFetchHandle = false;
+  const remoteFetchAcks = new Map<number, () => void>();
+
   // Calls running per facade operation id; untagged calls count under `undefined`.
   const callsInFlight = new Map<unknown, number>();
   const isCallInFlight = (operationId: unknown) => (
@@ -95,6 +99,7 @@ export function installBridgeWorkerHost() {
 
     try {
       if (type === 'init') {
+        facadeAcksRemoteFetchHandle = message.supportsRemoteFetchAbort === true;
         const config = message.config || {};
         const workerUrls = Array.isArray(message.coreWorkerUrls)
           ? message.coreWorkerUrls.filter((url) => typeof url === 'string') : [];
@@ -114,7 +119,13 @@ export function installBridgeWorkerHost() {
           supportsJsBackedModelStaging: true,
           supportsCorePreflight: true,
           supportsCallerModelSource: true,
+          supportsRemoteFetchAbort: true,
         });
+        return;
+      }
+
+      if (type === 'remote-fetch-ack') {
+        remoteFetchAcks.get(id)?.();
         return;
       }
 
@@ -153,8 +164,30 @@ export function installBridgeWorkerHost() {
         options.progressCallback = (progress: unknown) => {
           self.postMessage({ type: 'event', id, event: 'progress', payload: progress || {} });
         };
+        // The load blocks this worker, so the facade must hold the handle and
+        // acknowledge it before the native call starts.
+        if (facadeAcksRemoteFetchHandle) {
+          options.onRemoteFetchCancelHandle = async (handle) => {
+            const acknowledged = new Promise<void>((resolve) => remoteFetchAcks.set(id, resolve));
+            try {
+              self.postMessage({
+                type: 'remote-fetch-cancel', id, operationId: message.operationId, handle,
+              });
+            } catch (error) {
+              // A handle that cannot be cloned leaves the load unarmed.
+              remoteFetchAcks.delete(id);
+              throw error;
+            }
+            await acknowledged;
+          };
+        }
 
-        const value = await bridge.loadModelFromUrl(url, options);
+        let value;
+        try {
+          value = await bridge.loadModelFromUrl(url, options);
+        } finally {
+          remoteFetchAcks.delete(id);
+        }
         self.postMessage({ type: 'result', id, value, state: snapshotBridgeState(bridge) });
         return;
       }

@@ -1,5 +1,6 @@
 // Public bridge facade: picks the worker or direct runtime and owns the operation queue.
 
+import { cancelRemoteFetchHandle } from './internal/remote_fetch.ts';
 import { createAbortError, throwIfAborted } from './internal/abort.ts';
 import { embeddingAssetVersion, embeddingCapabilitiesFrom, missingEmbeddingCapability, snapshotEmbedInput } from './internal/embedding.ts';
 import { NO_COMPLETION_CAPABILITIES, completionCapabilitiesFrom, requireCompletionCapabilities, resolveCompletionSamplingOptions } from './internal/completion_options.ts';
@@ -69,6 +70,7 @@ import type {
   NextTokenScoreOptions,
   NextTokenScores,
   LlamaWebGpuBridge as PublicLlamaWebGpuBridge,
+  RemoteFetchCancelHandle,
   StateLoadResult,
   TextToSpeechCapabilities,
   TextToSpeechOptions,
@@ -277,6 +279,11 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
   static supportsJsBackedModelStaging = true;
   static supportsCorePreflight = true;
   static supportsCallerModelSource = true;
+  static supportsRemoteFetchAbort = true;
+
+  static cancelRemoteFetch(handle: RemoteFetchCancelHandle): boolean {
+    return cancelRemoteFetchHandle(handle);
+  }
 
   constructor(config: BridgeConfig = {}) {
     validateGpuLayerRequest(config.nGpuLayers);
@@ -463,6 +470,13 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
         }
       }
       return;
+    }
+
+    try {
+      // Before the worker message: a worker blocked in a fetch-backed load never reads it.
+      proxy.cancelRemoteFetch?.(operation?.id);
+    } catch (_) {
+      // Best-effort cancellation must never throw into the caller.
     }
 
     try {
@@ -921,6 +935,7 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
     const sanitized = { ...source };
     delete sanitized.progressCallback;
     delete sanitized.signal;
+    delete sanitized.onRemoteFetchCancelHandle;
     return sanitized;
   }
 
@@ -2857,6 +2872,10 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
 
   supportsAudio() {
     return this._supportsAudio;
+  }
+
+  supportsRemoteFetchAbort() {
+    return this._workerProxy ? this._workerProxy._supportsRemoteFetchAbort === true : true;
   }
 
   async getTextToSpeechCapabilities() {

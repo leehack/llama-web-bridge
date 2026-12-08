@@ -80,8 +80,10 @@ const harness = `
 #include <sys/mman.h>
 #include "llama_webgpu_fetch_fs.cpp"
 
-struct FetchFile { std::string url; uint32_t chunk_size; };
+struct FetchFile { std::string url; uint32_t chunk_size; int32_t * cancel_word; int32_t token; };
 std::map<uint32_t, FetchFile> files;
+std::vector<std::pair<int32_t *, int32_t>> published;
+unsigned proxy_calls = 0;
 std::shared_ptr<wasmfs::DataFile> mounted;
 std::vector<uint32_t> freed;
 std::function<int32_t(uint8_t *, uint32_t, int64_t)> proxy_read;
@@ -94,8 +96,12 @@ int wasmfs_create_file(const char * path, mode_t mode, backend_t backend) {
 }
 
 extern "C" void _llamadart_fetch_fs_alloc_file(
-    em_proxying_ctx *, uint32_t file_id, const char * url, uint32_t chunk_size) {
-  assert(files.emplace(file_id, FetchFile{url, chunk_size}).second);
+    em_proxying_ctx *, uint32_t file_id, const char * url, uint32_t chunk_size,
+    int32_t * cancel_word, int32_t token) {
+  assert(files.emplace(file_id, FetchFile{url, chunk_size, cancel_word, token}).second);
+}
+extern "C" void _llamadart_fetch_fs_publish_cancel_handle(int32_t * cancel_word, int32_t token) {
+  published.emplace_back(cancel_word, token);
 }
 extern "C" void _llamadart_fetch_fs_free_file(em_proxying_ctx *, uint32_t file_id) {
   assert(files.erase(file_id) == 1);
@@ -105,11 +111,13 @@ extern "C" void _llamadart_fetch_fs_read(
     em_proxying_ctx *, uint32_t file_id, uint8_t * buffer,
     uint32_t length, int64_t offset, int32_t * result) {
   assert(files.count(file_id) == 1);
+  ++proxy_calls;
   *result = proxy_read(buffer, length, offset);
 }
 extern "C" void _llamadart_fetch_fs_get_size(
     em_proxying_ctx *, uint32_t file_id, int64_t * out_size) {
   assert(files.count(file_id) == 1);
+  ++proxy_calls;
   *out_size = 0x200000003;
 }
 
@@ -148,6 +156,82 @@ void test_mounts() {
     assert(files.empty());
     assert(freed.size() == index + 1 && freed.back() == id);
   }
+}
+
+void test_cancellation() {
+  using namespace llamadart_webgpu;
+  // No active load: a cancel is a no-op and a file created now can never be cancelled.
+  assert(!remote_fetch_cancelled());
+  cancel_active_remote_fetch();
+  assert(!remote_fetch_cancelled());
+  published.clear();
+  assert(create_shared_fetch_file("/idle", "https://example.test/idle.gguf", 0) == 3);
+  assert(files.rbegin()->second.token == 0);
+  uint8_t idle_byte = 0;
+  proxy_read = [&](uint8_t *, uint32_t, int64_t) { return 1; };
+  assert(mounted->read(&idle_byte, 1, 0) == 1);
+  mounted.reset();
+
+  // Tokens grow, and begin publishes the one word with the token it returns.
+  const int32_t first = begin_remote_fetch_cancel();
+  assert(first > 0 && published.size() == 1 && published[0].second == first);
+  int32_t * word = published[0].first;
+  assert(*word == 0);
+  enter_remote_fetch_load();
+  assert(!remote_fetch_cancelled());
+  assert(create_shared_fetch_file("/first", "https://example.test/first.gguf", 0) == 3);
+  assert(files.rbegin()->second.token == first && files.rbegin()->second.cancel_word == word);
+
+  uint8_t byte = 0;
+  proxy_read = [&](uint8_t * buffer, uint32_t, int64_t) { *buffer = 7; return 1; };
+  proxy_calls = 0;
+  assert(mounted->read(&byte, 1, 0) == 1 && proxy_calls == 1);
+  assert(mounted->getSize() == 0x200000003 && proxy_calls == 2);
+
+  // JS raises the word from another thread; the next read and size query never reach the proxy.
+  reinterpret_cast<std::atomic<int32_t> *>(word)->store(first);
+  assert(remote_fetch_cancelled());
+  assert(mounted->read(&byte, 1, 0) == -ECANCELED);
+  assert(mounted->read(&byte, 0, 0) == 0);
+  assert(mounted->getSize() == -ECANCELED);
+  // A word above the token cancels too, and a cancel never lowers it.
+  reinterpret_cast<std::atomic<int32_t> *>(word)->store(first + 40);
+  assert(remote_fetch_cancelled());
+  assert(mounted->read(&byte, 1, 0) == -ECANCELED);
+  cancel_active_remote_fetch();
+  assert(*word == first + 40);
+  reinterpret_cast<std::atomic<int32_t> *>(word)->store(first);
+  assert(proxy_calls == 2);
+  mounted.reset();
+  leave_remote_fetch_load();
+  assert(!remote_fetch_cancelled());
+
+  // A stale cancel never cancels the next load, which gets a larger token.
+  const int32_t second = begin_remote_fetch_cancel();
+  assert(second > first && *published.back().first == first);
+  enter_remote_fetch_load();
+  assert(!remote_fetch_cancelled());
+  assert(create_shared_fetch_file("/second", "https://example.test/second.gguf", 0) == 3);
+  proxy_calls = 0;
+  assert(mounted->read(&byte, 1, 0) == 1 && proxy_calls == 1);
+
+  // A load with no handle (an unarmed caller) takes a fresh token above every cancel issued so far.
+  cancel_active_remote_fetch();
+  assert(remote_fetch_cancelled() && *word == second);
+  cancel_active_remote_fetch();
+  assert(*word == second);
+  mounted.reset();
+  leave_remote_fetch_load();
+  enter_remote_fetch_load();
+  assert(!remote_fetch_cancelled());
+  reinterpret_cast<std::atomic<int32_t> *>(word)->store(second - 1);
+  cancel_active_remote_fetch();
+  assert(*word > second - 1 && remote_fetch_cancelled());
+  leave_remote_fetch_load();
+  cancel_active_remote_fetch();
+  const int32_t raised = *word;
+  cancel_active_remote_fetch();
+  assert(*word == raised);
 }
 
 void test_large_reads() {
@@ -227,6 +311,7 @@ int main() {
   test_wasm32_width();
 #else
   test_mounts();
+  test_cancellation();
   test_large_reads();
 #endif
 }
@@ -271,18 +356,37 @@ test('the single-thread backend stub needs no WasmFS or pthread headers', (t) =>
 #include <cerrno>
 #include "llama_webgpu_fetch_fs.h"
 int main() {
-  return llamadart_webgpu::create_shared_fetch_file(nullptr, nullptr, 0) == -ENOSYS ? 0 : 1;
+  using namespace llamadart_webgpu;
+  begin_remote_fetch_cancel();
+  enter_remote_fetch_load();
+  cancel_active_remote_fetch();
+  const bool cancelled = remote_fetch_cancelled();
+  leave_remote_fetch_load();
+  return begin_remote_fetch_cancel() == 0 && !cancelled
+      && create_shared_fetch_file(nullptr, nullptr, 0) == -ENOSYS ? 0 : 1;
 }
 `, false);
 });
 
-const errno = { EBADF: 8, EINVAL: 28, ENOENT: 44 };
+const errno = { EBADF: 8, ECANCELED: 11, EINVAL: 28, ENOENT: 44 };
+const CANCEL_WORD_PTR = 8;
+const CANCEL_WORD_INDEX = CANCEL_WORD_PTR / 4;
 const signedUrl = `https://example.test/mm/tiny.gguf?sig=a/b&token=${'x'.repeat(280)}`;
 const payload = Uint8Array.from({ length: 21 }, (_, index) => index + 1);
 
 function setup(fetch, heapOutput) {
   const requests = [];
+  const signals = [];
   const finished = [];
+  const word = new Int32Array(new SharedArrayBuffer(16));
+  const timers = {
+    created: 0,
+    cleared: 0,
+    callbacks: new Map(),
+    periods: [],
+    get active() { return this.callbacks.size; },
+    tick() { for (const callback of [...this.callbacks.values()]) callback(); },
+  };
   const heap = new Uint8Array(128);
   let files;
   let hooks;
@@ -294,6 +398,20 @@ function setup(fetch, heapOutput) {
   }
   const sandbox = {
     HEAPU8: heapOutput ?? heap,
+    HEAP32: word,
+    Atomics,
+    AbortController,
+    Module: {},
+    wasmMemory: { buffer: word.buffer },
+    setInterval(callback, period) {
+      timers.periods.push(period);
+      timers.callbacks.set(++timers.created, callback);
+      return timers.created;
+    },
+    clearInterval(handle) {
+      ++timers.cleared;
+      timers.callbacks.delete(handle);
+    },
     view: new DataView(heap.buffer),
     Map: TrackedMap,
     URL,
@@ -304,7 +422,8 @@ function setup(fetch, heapOutput) {
       const { method = 'GET', headers } = options;
       const request = { url, method, range: headers?.Range };
       requests.push(request);
-      return fetch(request);
+      signals.push(options.signal);
+      return fetch(request, options.signal);
     },
     addToLibrary(library) {
       hooks = library;
@@ -327,8 +446,10 @@ function setup(fetch, heapOutput) {
     assert.deepEqual(finished.splice(0), [ctx], `${name} must finish exactly once`);
   }
   return {
-    requests, heap, files: () => files, hooks,
-    alloc: (url = signedUrl, chunkSize = 8) => call('alloc_file', 1, url, chunkSize),
+    requests, signals, timers, word, heap, files: () => files, hooks, sandbox,
+    cancel: (token) => Atomics.store(word, CANCEL_WORD_INDEX, token),
+    alloc: (url = signedUrl, chunkSize = 8, token = 0) =>
+      call('alloc_file', 1, url, chunkSize, CANCEL_WORD_PTR, token),
     free: () => call('free_file', 1),
     async size() {
       await call('get_size', 1, 0);
@@ -338,6 +459,9 @@ function setup(fetch, heapOutput) {
       await call('read', 1, 32n, length, offset, 8);
       return sandbox.view.getInt32(8, true);
     },
+    startSize: () => call('get_size', 1, 0).then(() => Number(sandbox.view.getBigInt64(0, true))),
+    startRead: (offset, length) => call('read', 1, 32n, length, offset, 8)
+      .then(() => sandbox.view.getInt32(8, true)),
   };
 }
 
@@ -481,4 +605,172 @@ test('large reads request ranges in batches of at most 64 MiB', async () => {
   assert.equal(written, size);
   assert.deepEqual(fs.requests.map(({ range }) => range), ['bytes=0-', 'bytes=0-67108863', 'bytes=67108864-100663295']);
   await fs.free();
+});
+
+const nextTurns = async () => {
+  for (let turn = 0; turn < 8; ++turn) await new Promise((resolve) => setImmediate(resolve));
+};
+
+function abortedUntil(signal) {
+  return new Promise((_, reject) => {
+    signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })));
+  });
+}
+
+const TOKEN = 5;
+
+test('a cancel word at the load token aborts a pending HEAD and finishes the proxy call once', async () => {
+  const fs = setup(({ method }, signal) => {
+    assert.equal(method, 'HEAD');
+    return abortedUntil(signal);
+  });
+  await fs.alloc(signedUrl, 8, TOKEN);
+  const size = fs.startSize();
+  await nextTurns();
+  assert.equal(fs.timers.active, 1);
+  assert.equal(fs.signals[0].aborted, false);
+  fs.cancel(TOKEN);
+  fs.timers.tick();
+  assert.equal(await size, -errno.ECANCELED);
+  assert.deepEqual(fs.requests.map(({ method }) => method), ['HEAD']);
+  assert.equal(fs.signals[0].aborted, true);
+  assert.equal(fs.timers.active, 0);
+  assert.equal(fs.files().get(1).size, undefined);
+  await fs.free();
+});
+
+test('a cancel aborts a pending range GET and a pending body without caching a chunk', async () => {
+  for (const heldBody of [false, true]) {
+    const fs = setup((request, signal) => {
+      if (request.method === 'HEAD') return rangedResponse(request);
+      if (!heldBody) return abortedUntil(signal);
+      return { status: 206, ok: true, arrayBuffer: () => abortedUntil(signal) };
+    });
+    await fs.alloc(signedUrl, 8, TOKEN);
+    const read = fs.startRead(0, 4);
+    await nextTurns();
+    assert.deepEqual(fs.requests.map(({ method }) => method), ['HEAD', 'GET']);
+    fs.cancel(TOKEN);
+    fs.timers.tick();
+    assert.equal(await read, -errno.ECANCELED);
+    assert.deepEqual(fs.requests.map(({ method }) => method), ['HEAD', 'GET']);
+    assert.equal(fs.signals[1].aborted, true);
+    assert.equal(fs.files().get(1).chunks.length, 0);
+    assert.equal(fs.timers.active, 0);
+    await fs.free();
+  }
+});
+
+test('a cancel that lands while a request ignoring its signal resolves starts no later request', async () => {
+  for (const stage of ['HEAD then range GET', 'HEAD then whole-file GET', 'range GET then range GET']) {
+    let release;
+    let armed = stage !== 'range GET then range GET';
+    const fs = setup((request) => {
+      const held = stage.startsWith('HEAD') ? request.method === 'HEAD'
+        : armed && request.method === 'GET' && request.range;
+      if (!held) return rangedResponse(request);
+      return new Promise((resolve) => {
+        release = () => resolve(stage === 'HEAD then whole-file GET' ? new Response(payload) : rangedResponse(request));
+      });
+    });
+    await fs.alloc(signedUrl, 8, TOKEN);
+    // Chunk 1 is cached, so reading all three chunks needs two separate range requests.
+    if (stage.startsWith('range')) {
+      assert.equal(await fs.read(8, 8), 8);
+      armed = true;
+    }
+    const read = fs.startRead(0, 21);
+    await nextTurns();
+    const issued = fs.requests.length;
+    fs.cancel(TOKEN);
+    release();
+    assert.equal(await read, -errno.ECANCELED, stage);
+    assert.equal(fs.requests.length, issued, stage);
+    assert.equal(fs.timers.active, 0);
+    await fs.free();
+  }
+});
+
+test('a cancel aborts a pending whole-file GET', async () => {
+  const fs = setup((request, signal) => (request.method === 'HEAD' ? new Response() : abortedUntil(signal)));
+  await fs.alloc(signedUrl, 8, TOKEN);
+  const read = fs.startRead(0, 4);
+  await nextTurns();
+  assert.deepEqual(fs.requests.map(({ method, range }) => [method, range]), [['HEAD', 'bytes=0-'], ['GET', undefined]]);
+  fs.cancel(TOKEN);
+  fs.timers.tick();
+  assert.equal(await read, -errno.ECANCELED);
+  assert.equal(fs.signals[1].aborted, true);
+  assert.equal(fs.files().get(1).size, undefined);
+  await fs.free();
+});
+
+test('a load that is already cancelled issues no request and reports a cancelled size', async () => {
+  const fs = setup(() => assert.fail('a cancelled load must not fetch'));
+  await fs.alloc(signedUrl, 8, TOKEN);
+  fs.cancel(TOKEN + 3);
+  assert.equal(await fs.read(0, 4), -errno.ECANCELED);
+  assert.equal(await fs.size(), -errno.ECANCELED);
+  assert.deepEqual(fs.requests, []);
+  assert.equal(fs.timers.created, 0);
+  await fs.free();
+});
+
+test('only a word at or above the token cancels', async () => {
+  const fs = setup(rangedResponse);
+  await fs.alloc(signedUrl, 8, TOKEN);
+  fs.cancel(TOKEN - 1);
+  assert.equal(await fs.read(0, 4), 4);
+  fs.cancel(TOKEN);
+  assert.equal(await fs.read(8, 4), -errno.ECANCELED);
+  fs.cancel(TOKEN + 1);
+  assert.equal(await fs.read(8, 4), -errno.ECANCELED);
+  await fs.free();
+
+  const unarmed = setup(rangedResponse);
+  await unarmed.alloc(signedUrl, 8, 0);
+  unarmed.cancel(2 ** 30);
+  assert.equal(await unarmed.read(0, 4), 4);
+  await unarmed.free();
+});
+
+test('the poll timer runs only while an operation is in flight and is cleared on success, failure and cancel', async () => {
+  const outcomes = [
+    ['success', rangedResponse, 4],
+    ['failure', () => Promise.reject(new Error('network failure')), -errno.EBADF],
+    ['cancel', ({ method }, signal) => (method === 'HEAD' ? abortedUntil(signal) : assert.fail()), -errno.ECANCELED],
+  ];
+  for (const [name, fetch, expected] of outcomes) {
+    const fs = setup(fetch);
+    await fs.alloc(signedUrl, 8, TOKEN);
+    assert.equal(fs.timers.created, 0, 'an idle file holds no timer');
+    const read = fs.startRead(0, 4);
+    await nextTurns();
+    if (name === 'cancel') {
+      fs.cancel(TOKEN);
+      fs.timers.tick();
+    }
+    assert.equal(await read, expected, name);
+    assert.equal(fs.timers.created, 1, name);
+    assert.equal(fs.timers.cleared, 1, name);
+    assert.equal(fs.timers.active, 0, name);
+    assert.deepEqual(fs.timers.periods, [20]);
+    await fs.free();
+  }
+});
+
+test('the core publishes its cancel word as an Int32Array over shared memory', () => {
+  const fs = setup(rangedResponse);
+  const { hooks, sandbox, word } = fs;
+  assert.equal(hooks._llamadart_fetch_fs_alloc_file__sig, 'vpipipi');
+  assert.equal(hooks._llamadart_fetch_fs_publish_cancel_handle__sig, 'vpi');
+  assert.ok(hooks._llamadart_fetch_fs_publish_cancel_handle__deps.includes('$wasmMemory'));
+  hooks._llamadart_fetch_fs_publish_cancel_handle(BigInt(CANCEL_WORD_PTR), 9);
+  const handle = sandbox.Module.llamadartRemoteFetchCancelHandle;
+  assert.equal(handle.token, 9);
+  assert.equal(handle.view.length, 1);
+  assert.equal(handle.view.byteOffset, CANCEL_WORD_PTR);
+  assert.ok(handle.view.buffer instanceof SharedArrayBuffer);
+  Atomics.store(handle.view, 0, 9);
+  assert.equal(word[CANCEL_WORD_INDEX], 9);
 });

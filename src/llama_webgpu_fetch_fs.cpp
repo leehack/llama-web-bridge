@@ -4,6 +4,7 @@
 
 #if defined(__EMSCRIPTEN_PTHREADS__)
 #include <algorithm>
+#include <atomic>
 #include <cassert>
 #include <limits>
 #include <memory>
@@ -22,7 +23,9 @@
 
 extern "C" {
 void _llamadart_fetch_fs_alloc_file(
-    em_proxying_ctx * ctx, uint32_t file_id, const char * url, uint32_t chunk_size);
+    em_proxying_ctx * ctx, uint32_t file_id, const char * url, uint32_t chunk_size,
+    int32_t * cancel_word, int32_t token);
+void _llamadart_fetch_fs_publish_cancel_handle(int32_t * cancel_word, int32_t token);
 void _llamadart_fetch_fs_free_file(em_proxying_ctx * ctx, uint32_t file_id);
 void _llamadart_fetch_fs_read(
     em_proxying_ctx * ctx, uint32_t file_id, uint8_t * buffer,
@@ -34,6 +37,22 @@ void _llamadart_fetch_fs_get_size(
 namespace {
 
 constexpr uint32_t kDefaultChunkSize = 16 * 1024 * 1024;
+
+static_assert(sizeof(std::atomic<int32_t>) == sizeof(int32_t));
+static_assert(std::atomic<int32_t>::is_always_lock_free);
+
+// The word is raised by JS on other threads through Atomics, so it lives in
+// the shared Wasm memory at a fixed address.
+std::atomic<int32_t> g_cancel_word{0};
+std::atomic<int32_t> g_active_token{0};
+int32_t g_next_token = 0;
+int32_t g_pending_token = 0;
+
+void raise_cancel_word(int32_t token) {
+  int32_t current = g_cancel_word.load();
+  while (current < token && !g_cancel_word.compare_exchange_weak(current, token)) {
+  }
+}
 
 template <typename Size, typename ReadStep>
 std::make_signed_t<Size> read_fetch_file(Size length, int64_t offset, ReadStep read_step) {
@@ -73,14 +92,22 @@ std::make_signed_t<Size> read_fetch_file(Size length, int64_t offset, ReadStep r
 class SharedFetchFile : public wasmfs::DataFile {
   emscripten::ProxyWorker & proxy_;
   const uint32_t file_id_;
+  const int32_t token_;
+
+  bool cancelled() const {
+    return token_ != 0 && g_cancel_word.load() >= token_;
+  }
 
 public:
   SharedFetchFile(
       mode_t mode, wasmfs::backend_t backend, emscripten::ProxyWorker & proxy,
       uint32_t file_id, const std::string & url, uint32_t chunk_size)
-      : wasmfs::DataFile(mode, backend), proxy_(proxy), file_id_(file_id) {
+      : wasmfs::DataFile(mode, backend), proxy_(proxy), file_id_(file_id),
+        token_(g_active_token.load()) {
     proxy_([&](auto ctx) {
-      _llamadart_fetch_fs_alloc_file(ctx.ctx, file_id_, url.c_str(), chunk_size);
+      _llamadart_fetch_fs_alloc_file(
+          ctx.ctx, file_id_, url.c_str(), chunk_size,
+          reinterpret_cast<int32_t *>(&g_cancel_word), token_);
     });
   }
 
@@ -98,6 +125,9 @@ public:
     static_assert(std::numeric_limits<ssize_t>::max() ==
                   std::numeric_limits<std::make_signed_t<size_t>>::max());
     return read_fetch_file(length, offset, [&](size_t total, uint32_t step, int64_t step_offset) {
+      if (cancelled()) {
+        return -ECANCELED;
+      }
       int32_t result = -EBADF;
       proxy_([&](auto ctx) {
         _llamadart_fetch_fs_read(
@@ -108,6 +138,9 @@ public:
   }
 
   off_t getSize() override {
+    if (cancelled()) {
+      return -ECANCELED;
+    }
     int64_t size = 0;
     proxy_([&](auto ctx) { _llamadart_fetch_fs_get_size(ctx.ctx, file_id_, &size); });
     return static_cast<off_t>(size);
@@ -178,10 +211,44 @@ namespace llamadart_webgpu {
 int create_shared_fetch_file(const char * path, const char * model_url, uint32_t chunk_size) {
   return get_or_create_shared_fetch_backend().create_mounted_file(path, model_url, chunk_size);
 }
+
+int32_t begin_remote_fetch_cancel() {
+  g_pending_token = ++g_next_token;
+  _llamadart_fetch_fs_publish_cancel_handle(
+      reinterpret_cast<int32_t *>(&g_cancel_word), g_pending_token);
+  return g_pending_token;
+}
+
+void enter_remote_fetch_load() {
+  g_active_token.store(g_pending_token != 0 ? g_pending_token : ++g_next_token);
+  g_pending_token = 0;
+}
+
+void leave_remote_fetch_load() {
+  g_active_token.store(0);
+}
+
+bool remote_fetch_cancelled() {
+  const int32_t token = g_active_token.load();
+  return token != 0 && g_cancel_word.load() >= token;
+}
+
+void cancel_active_remote_fetch() {
+  const int32_t token = g_active_token.load();
+  if (token != 0) {
+    raise_cancel_word(token);
+  }
+}
 #else
 int create_shared_fetch_file(const char *, const char *, uint32_t) {
   return -ENOSYS;
 }
+
+int32_t begin_remote_fetch_cancel() { return 0; }
+void enter_remote_fetch_load() {}
+void leave_remote_fetch_load() {}
+bool remote_fetch_cancelled() { return false; }
+void cancel_active_remote_fetch() {}
 #endif
 
 }  // namespace llamadart_webgpu

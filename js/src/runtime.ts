@@ -150,6 +150,7 @@ import type {
   ModelCacheQueryOptions,
   MultimodalProjectorLoadOptions,
   NextTokenScoreOptions,
+  RemoteFetchCancelHandle,
   TextToSpeechOptions,
   TextToSpeechProgress,
 } from './llama_webgpu_bridge.d.ts';
@@ -252,6 +253,8 @@ const textEncoder = new TextEncoder();
 // A core can outlive a bridge and retain its staging mounts.
 const jsStagingMountCounters = new WeakMap<LlamaCoreModule, number>();
 const MAX_JS_STAGING_PATH_PROBES = 64;
+const REMOTE_FETCH_ABORT_MESSAGE = 'Model load was cancelled.';
+const REMOTE_FETCH_CANCELLED_RC = -8;
 const WASMFS_EEXIST = 20;
 const WASMFS_ENOENT = 44;
 
@@ -951,7 +954,7 @@ export class LlamaWebGpuBridgeRuntime {
     return this._config.allowAutoRemoteFetchBackend === true;
   }
 
-  async _tryHeadContentLength(url: string) {
+  async _tryHeadContentLength(url: string, signal: AbortSignal | null = null) {
     function parseSizeFromHeaders(headers: Headers | null | undefined) {
       if (!headers) {
         return 0;
@@ -983,6 +986,7 @@ export class LlamaWebGpuBridgeRuntime {
       const response = await this._fetchWithTimeout(url, {
         method: 'HEAD',
         cache: 'no-store',
+        ...(signal ? { signal } : {}),
       }, 45000);
       if (!response.ok) {
         throw new Error('HEAD request failed');
@@ -992,8 +996,9 @@ export class LlamaWebGpuBridgeRuntime {
       if (size > 0) {
         return size;
       }
-    } catch (_) {
-      // ignore best-effort HEAD failures
+    } catch (error) {
+      // ignore best-effort HEAD failures, but never a cancelled load
+      throwIfAborted(signal, REMOTE_FETCH_ABORT_MESSAGE);
     }
 
     try {
@@ -1002,6 +1007,7 @@ export class LlamaWebGpuBridgeRuntime {
           Range: 'bytes=0-0',
         },
         cache: 'no-store',
+        ...(signal ? { signal } : {}),
       }, 45000);
 
       if (!(probe.ok || probe.status === 206)) {
@@ -1013,14 +1019,18 @@ export class LlamaWebGpuBridgeRuntime {
         this._runtimeNotes.push('model_fetch_size_probe');
         return size;
       }
-    } catch (_) {
-      // ignore best-effort range probe failures
+    } catch (error) {
+      // ignore best-effort range probe failures, but never a cancelled load
+      throwIfAborted(signal, REMOTE_FETCH_ABORT_MESSAGE);
     }
 
     return null;
   }
 
-  async _resolveRemoteFetchUrl(url: string): Promise<RemoteFetchProbe | null> {
+  async _resolveRemoteFetchUrl(
+    url: string,
+    signal: AbortSignal | null = null,
+  ): Promise<RemoteFetchProbe | null> {
     function parseSizeFromHeaders(headers: Headers | null | undefined) {
       if (!headers) {
         return 0;
@@ -1054,6 +1064,7 @@ export class LlamaWebGpuBridgeRuntime {
           Range: 'bytes=0-0',
         },
         cache: 'no-store',
+        ...(signal ? { signal } : {}),
       }, 45000);
 
       if (!(probe.ok || probe.status === 206)) {
@@ -1070,7 +1081,8 @@ export class LlamaWebGpuBridgeRuntime {
         resolvedUrl,
         sizeBytes: sizeBytes > 0 ? sizeBytes : null,
       };
-    } catch (_) {
+    } catch (error) {
+      throwIfAborted(signal, REMOTE_FETCH_ABORT_MESSAGE);
       return null;
     }
   }
@@ -1166,6 +1178,26 @@ export class LlamaWebGpuBridgeRuntime {
       return { loaded: false, sizeBytes: null };
     }
 
+    // cancel() aborts the transfer controller, the caller's signal aborts it too.
+    const operationSignal = options.signal || null;
+    const controller = this._beginTransferAbortController();
+    const onCallerAbort = () => controller?.abort();
+    operationSignal?.addEventListener('abort', onCallerAbort, { once: true });
+    try {
+      return await this._loadModelFromRemoteFetchBackend(
+        core, url, options, controller?.signal ?? operationSignal);
+    } finally {
+      operationSignal?.removeEventListener('abort', onCallerAbort);
+      this._clearTransferAbortController(controller);
+    }
+  }
+
+  async _loadModelFromRemoteFetchBackend(
+    core: LlamaCoreModule,
+    url: string,
+    options: RuntimeLoadModelOptions,
+    probeSignal: AbortSignal | null,
+  ) {
     const forceRemote = options.forceRemoteFetchBackend === true;
     if (!this._coreSupportsPthreads()) {
       if (forceRemote) throw new SingleThreadCoreError();
@@ -1178,7 +1210,7 @@ export class LlamaWebGpuBridgeRuntime {
 
     let sizeBytes: number | null = Number(options.modelBytesHint);
     if (!Number.isFinite(sizeBytes) || sizeBytes <= 0) {
-      sizeBytes = await this._tryHeadContentLength(url);
+      sizeBytes = await this._tryHeadContentLength(url, probeSignal);
     }
 
     if (!forceRemote) {
@@ -1198,7 +1230,7 @@ export class LlamaWebGpuBridgeRuntime {
     this._lastCoreErrorHint = '';
 
     let remoteFetchUrl = url;
-    const resolvedProbe = await this._resolveRemoteFetchUrl(url);
+    const resolvedProbe = await this._resolveRemoteFetchUrl(url, probeSignal);
     if (resolvedProbe?.resolvedUrl) {
       remoteFetchUrl = resolvedProbe.resolvedUrl;
       if (remoteFetchUrl !== url) {
@@ -1216,35 +1248,8 @@ export class LlamaWebGpuBridgeRuntime {
     }
 
     try {
-      const rc = Number(
-        await core.ccall(
-          'llamadart_webgpu_load_model_from_url',
-          'number',
-          [
-            'string',
-            'number',
-            'number',
-            'number',
-            'number',
-            'number',
-            'number',
-            'number',
-            ...this._nativeLoadOptionTypes(),
-          ],
-          [
-            remoteFetchUrl,
-            this._nCtx,
-            this._threads,
-            this._threadsBatch,
-            this._nBatch,
-            this._nUbatch,
-            this._effectiveGpuLayers,
-            chunkBytes,
-            ...this._nativeLoadOptionValues(),
-          ],
-          { async: true },
-        ),
-      );
+      const rc = await this._callNativeRemoteFetchLoad(
+        core, remoteFetchUrl, this._effectiveGpuLayers, chunkBytes, options);
 
       if (rc === -7) {
         throw new SingleThreadCoreError(this._coreErrorMessage('Fetch-backed model load failed', rc));
@@ -1346,6 +1351,101 @@ export class LlamaWebGpuBridgeRuntime {
 
       throw error;
     }
+  }
+
+  /**
+   * Runs one fetch-backed native load. The host thread blocks inside it, so the
+   * cancel handle is handed out first: any thread holding it can raise the
+   * shared cancel word, and the proxy thread's fetches observe it.
+   */
+  async _callNativeRemoteFetchLoad(
+    core: LlamaCoreModule,
+    url: string,
+    gpuLayers: number,
+    chunkBytes: number,
+    options: RuntimeLoadModelOptions,
+  ): Promise<number> {
+    const operationSignal = options.signal || null;
+    const handleHolder = core as LlamaCoreModule & {
+      llamadartRemoteFetchCancelHandle?: RemoteFetchCancelHandle;
+    };
+    let handle: RemoteFetchCancelHandle | null = null;
+    try {
+      const token = Number(core.ccall('llamadart_webgpu_remote_fetch_cancel_begin', 'number', [], []));
+      const published = handleHolder.llamadartRemoteFetchCancelHandle;
+      handleHolder.llamadartRemoteFetchCancelHandle = undefined;
+      if (token > 0 && published?.token === token && published.view instanceof Int32Array) {
+        handle = published;
+      }
+    } catch (_) {
+      // A core built before the export exists loads unarmed.
+    }
+
+    if (!handle) {
+      this._runtimeNotes.push('model_fetch_backend_cancel_unavailable');
+    } else if (typeof options.onRemoteFetchCancelHandle === 'function') {
+      try {
+        await options.onRemoteFetchCancelHandle(handle);
+        this._runtimeNotes.push('model_fetch_backend_cancel_armed');
+      } catch (error) {
+        throwIfAborted(operationSignal, REMOTE_FETCH_ABORT_MESSAGE);
+        if ((error as Error | null)?.name === 'AbortError') throw error;
+        this._runtimeNotes.push('model_fetch_backend_cancel_unavailable');
+      }
+    }
+
+    // A cancel handled while the handle was handed out must not start the load.
+    throwIfAborted(operationSignal, REMOTE_FETCH_ABORT_MESSAGE);
+    if (this._abortRequested) throw createAbortError(REMOTE_FETCH_ABORT_MESSAGE);
+
+    const requestCancel = () => {
+      try {
+        core.ccall('llamadart_webgpu_request_cancel', null, [], []);
+      } catch (_) {
+        // best-effort: the load keeps running
+      }
+    };
+    operationSignal?.addEventListener('abort', requestCancel, { once: true });
+    let rc: number;
+    try {
+      rc = Number(
+        await core.ccall(
+          'llamadart_webgpu_load_model_from_url',
+          'number',
+          [
+            'string',
+            'number',
+            'number',
+            'number',
+            'number',
+            'number',
+            'number',
+            'number',
+            ...this._nativeLoadOptionTypes(),
+          ],
+          [
+            url,
+            this._nCtx,
+            this._threads,
+            this._threadsBatch,
+            this._nBatch,
+            this._nUbatch,
+            gpuLayers,
+            chunkBytes,
+            ...this._nativeLoadOptionValues(),
+          ],
+          { async: true },
+        ),
+      );
+    } finally {
+      operationSignal?.removeEventListener('abort', requestCancel);
+    }
+
+    if (rc === REMOTE_FETCH_CANCELLED_RC) {
+      this._runtimeNotes.push('model_fetch_backend_cancelled');
+      throw createAbortError(REMOTE_FETCH_ABORT_MESSAGE);
+    }
+    return rc;
   }
 
   _beginTransferAbortController() {
@@ -3027,35 +3127,8 @@ export class LlamaWebGpuBridgeRuntime {
           }
 
           this._runtimeNotes.push(`safari_probe_remote_fetch_retry:${candidateLayers}`);
-          return Number(
-            await core.ccall(
-              'llamadart_webgpu_load_model_from_url',
-              'number',
-              [
-                'string',
-                'number',
-                'number',
-                'number',
-                'number',
-                'number',
-                'number',
-                'number',
-                ...this._nativeLoadOptionTypes(),
-              ],
-              [
-                reloadUrl,
-                this._nCtx,
-                this._threads,
-                this._threadsBatch,
-                this._nBatch,
-                this._nUbatch,
-                candidateLayers,
-                remoteFetchReloadChunkBytes,
-                ...this._nativeLoadOptionValues(),
-              ],
-              { async: true },
-            ),
-          );
+          return this._callNativeRemoteFetchLoad(
+            core, reloadUrl, candidateLayers, remoteFetchReloadChunkBytes, options);
         });
       } else {
       useJsBackedStaging = callerSource ? true : this._usesJsBackedStaging(core);

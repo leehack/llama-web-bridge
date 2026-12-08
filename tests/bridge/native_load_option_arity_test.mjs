@@ -14,7 +14,7 @@ const bridgeSources = ['js/src/runtime.ts', 'js/llama_webgpu_bridge.js'];
 
 const expectedSites = {
   llamadart_webgpu_load_model: 1,
-  llamadart_webgpu_load_model_from_url: 2,
+  llamadart_webgpu_load_model_from_url: 1,
 };
 const typesSpread = '...this._nativeLoadOptionTypes()';
 const valuesSpread = '...this._nativeLoadOptionValues()';
@@ -37,14 +37,14 @@ const optionParameters = [
 
 const leadingValueTokens = {
   model_path: ['this._modelPath'],
-  model_url: ['remoteFetchUrl', 'reloadUrl'],
+  model_url: ['url'],
   n_ctx: ['this._nCtx'],
   n_threads: ['this._threads'],
   n_threads_batch: ['this._threadsBatch'],
   n_batch: ['this._nBatch'],
   n_ubatch: ['this._nUbatch'],
-  n_gpu_layers: ['this._effectiveGpuLayers', 'gpuLayers', 'candidateLayers'],
-  chunk_size: ['chunkBytes', 'remoteFetchReloadChunkBytes'],
+  n_gpu_layers: ['this._effectiveGpuLayers', 'gpuLayers'],
+  chunk_size: ['chunkBytes'],
 };
 
 function nativeParameters(name) {

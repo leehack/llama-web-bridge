@@ -31,7 +31,7 @@ test('the bridge leaves upstream ggml-webgpu exception flags intact for unwind c
 for (const file of ['llama_webgpu_bridge.js', 'llama_webgpu_bridge_worker.js']) {
   test(`${file} is minified and keeps the core import hints`, () => {
     const code = readFileSync(new URL(`js/${file}`, root), 'utf8');
-    assert.ok(Buffer.byteLength(code) < 260 * 1024, 'expected a minified bundle below 260 KiB');
+    assert.ok(Buffer.byteLength(code) < 264 * 1024, 'expected a minified bundle below 264 KiB');
     assert.match(code, /\bimport\(\/\* @vite-ignore \*\/ \/\* webpackIgnore: true \*\/\s*[$\w]+\)/);
   });
 }
