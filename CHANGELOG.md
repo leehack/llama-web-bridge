@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Keep the WebGPU core usable when llama.cpp's multimodal tokenizer or encoder throws, for example on an image wider than the preprocessor accepts. `mtmd_tokenize`, `mtmd_tokenize_from_parts`, `mtmd_encode_chunk`, `mtmd_encode`, `mtmd_gen_audio_process` and `mtmd_batch_encode` now return their error instead of aborting and retiring the core, and a rejected image frees its bitmap copy.
+- Close the GGUF file when llama.cpp cannot parse a model header (for example a string array larger than the heap), so repeated rejected loads no longer leave file handles open. Carried patch `0003-gguf-close-file-on-reader-exception.patch` does this in `gguf_init_from_file`.
+
 ## v0.1.98 - 2026-12-07
 
 - Publish the image generation entry: release assets and the npm package now carry `llama_webgpu_image_bridge.js`, its worker and declaration, and the stable-diffusion.cpp core `sd_webgpu_core.{js,wasm}` (npm subpaths `llama-web-bridge/image`, `llama-web-bridge/image-worker`, `llama-web-bridge/sd-core` and `llama-web-bridge/sd-core.wasm`). The manifest advertises worker-only wasm32 `capabilities.image_generation`, records the stable-diffusion-native release, the stable-diffusion.cpp and ggml commits and the carried patches under `stable_diffusion`, and lists `image_generation_webgpu` as unproven on hosted runners, which have no WebGPU adapter. The candidate and asset publication workflows take the stable-diffusion-native tag and the SHA-256 of its `manifest.json` and verify both against that release and `stable_diffusion_cpp.version`; `HARNESS_VERSION` is `5.6.0`.

@@ -162,9 +162,20 @@ The scripts below live in `scripts/smoke/` unless a different path is shown.
   constructors, `mtmd_model_load` and its load lambda, and the loader's
   `load_tensors`, applied to `tools/mtmd/mtmd.cpp` and `mtmd-model.cpp`, so a
   rejected projector rejects `loadMultimodalProjector()` instead of aborting the
-  core. Configuration fails when their source markers change, and the
-  `llamadart_projector_unwind_symbols` build target fails when `libmtmd.a` no
-  longer defines an allowed mtmd name. Do not widen it with
+  core. It also names the six `mtmd` tokenize and encode entries
+  (`mtmd_tokenize`, `mtmd_tokenize_from_parts`, `mtmd_encode_chunk`,
+  `mtmd_encode`, `mtmd_gen_audio_process`, `mtmd_batch_encode`) and
+  `mtmd_tokenizer::add_media`, so a rejected image or audio input is an error
+  instead of an abort and frees its bitmap copy, and `gguf_init_from_file`,
+  applied to `ggml/src/gguf.cpp` with carried patch `0003`, which closes the
+  GGUF file when the header parser throws. Configuration fails when their
+  source markers change, and the `llamadart_projector_unwind_symbols`
+  (`-DFILTER=mtmd`) and `llamadart_gguf_unwind_symbols`
+  (`-DFILTER=gguf_init_from_file`, never a bare `gguf`, which also selects the
+  model-load frames) build targets fail when `libmtmd.a` or `libggml-base.a` no
+  longer define an allowed name. The GGUF parser frames and the `mtmd-image.cpp`
+  preprocessor frames stay unlisted on purpose: a rejected oversized image can
+  still leave its resize buffer (about 3 to 6 MB) in the heap. Do not widen it with
   `-fexceptions` or `-fwasm-exceptions`: whole-TU catching puts `invoke_*`
   trampolines and their ASYNCIFY instrumentation on hot paths, and Wasm EH
   conflicts with ASYNCIFY.

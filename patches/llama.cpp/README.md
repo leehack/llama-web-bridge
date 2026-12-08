@@ -55,3 +55,12 @@ scratch allocation at 16 MiB. It keeps WebGPU upload offsets four-byte
 aligned and validates complete quantization blocks when tensor checks are
 enabled. Retire it after verifying the original Gemma 4 E2B and Voxtral 4B
 loads against an upstream implementation that bounds this scratch allocation.
+
+## GGUF file close
+
+`0003-gguf-close-file-on-reader-exception.patch` makes `gguf_init_from_file`
+close its `FILE` in a `catch (...)` and rethrow when the header parser throws.
+The bridge cannot reach that `FILE` from its own source: a corrupt or oversized
+header would otherwise leave the staged file open until the core is disposed.
+The rethrow keeps the existing error path to the model and projector loaders.
+Retire it when upstream owns the `FILE` with RAII or catches around the parse.

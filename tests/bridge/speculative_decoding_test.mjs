@@ -638,7 +638,26 @@ const CASES = [
       '_ZZ15mtmd_model_loadPKcRK17mtmd_model_paramsP24ggml_backend_buffer_typeENK3$_0clE13mtmd_modality',
       '_ZN17mtmd_model_loaderC2EPKcbPFbfPvES2_',
       '_ZN17mtmd_model_loader12load_tensorsER10mtmd_modelP24ggml_backend_buffer_typeb',
+      'mtmd_tokenize',
+      'mtmd_tokenize_from_parts',
+      'mtmd_encode_chunk',
+      'mtmd_encode',
+      'mtmd_gen_audio_process',
+      'mtmd_batch_encode',
+      '_ZN14mtmd_tokenizer9add_mediaERNSt3__26vectorIPK11mtmd_bitmapNS0_9allocatorIS4_EEEE',
+      'gguf_init_from_file',
     ]);
+    // The unwind verifiers select names by substring, so each selector must
+    // keep matching exactly the intended set.
+    assert.deepEqual(names.filter((name) => name.includes('gguf_init_from_file')), ['gguf_init_from_file']);
+    assert.equal(names.filter((name) => name.includes('mtmd')).length, 13);
+    assert.deepEqual(names.filter((name) => name.includes('gguf')), [
+      '_ZL31llama_model_load_from_file_implP12gguf_contextPFvP11ggml_tensorPvES3_RKNSt3__212basic_stringIcNS6_11char_traitsIcEENS6_9allocatorIcEEEERNS6_6vectorISC_NSA_ISC_EEEEP8_IO_FILE18llama_model_params',
+      '_ZL16llama_model_loadP12gguf_contextPFvP11ggml_tensorPvES3_RKNSt3__212basic_stringIcNS6_11char_traitsIcEENS6_9allocatorIcEEEERNS6_6vectorISC_NSA_ISC_EEEEP8_IO_FILER18llama_model_params',
+      names.find((name) => name.startsWith('_ZN18llama_model_loaderC1')),
+      names.find((name) => name.startsWith('_ZN18llama_model_loaderC2')),
+      'gguf_init_from_file',
+    ], 'a bare -DFILTER=gguf would select the model-load frames the gguf archive does not define');
     for (const name of speculativeWrappers) {
       assert.match(wrappers, new RegExp(`extern "C" __attribute__\\(\\(noinline\\)\\)[^\\n]*\\n${name}\\(`), `${name} must stay noinline`);
     }
@@ -678,7 +697,7 @@ const CASES = [
       String.raw`llamadart_enable_projector_load_unwind(mtmd.cpp
     "mtmd_context \\* mtmd_init_from_file\\(const char \\* mmproj_fname,"
     "try {[ \t\r\n]*return new mtmd_context\\(mmproj_fname, text_model, ctx_params\\)"`,
-      String.raw`"models = mtmd_model_load\\(mmproj_fname, model_params, buft\\)")`,
+      String.raw`"models = mtmd_model_load\\(mmproj_fname, model_params, buft\\)"`,
       String.raw`llamadart_enable_projector_load_unwind(mtmd-model.cpp`,
       String.raw`"auto load = \\[&\\]\\(mtmd_modality modality\\) {"`,
       String.raw`"void load_tensors\\(mtmd_model & model, ggml_backend_buffer_type_t buft, bool no_alloc\\) {")`,
@@ -689,6 +708,50 @@ const CASES = [
     const verify = readFileSync(path.join(rootDir, 'cmake/verify_unwind_symbols.cmake'), 'utf8');
     assert.match(verify, /execute_process\(COMMAND "\$\{NM\}" --defined-only "\$\{ARCHIVE\}"/);
     assert.match(verify, /message\(FATAL_ERROR "EXCEPTION_CATCHING_ALLOWED names \$\{name\}, which \$\{ARCHIVE\} does not define"\)/);
+  }],
+
+  ['mtmd tokenize and encode entries catch, and the gguf file owner closes its file on a reader exception', () => {
+    const projector = cmake.slice(
+      cmake.indexOf('llamadart_enable_projector_load_unwind(mtmd.cpp'),
+      cmake.indexOf('llamadart_enable_projector_load_unwind(mtmd-model.cpp'),
+    );
+    for (const marker of [
+      String.raw`"int32_t add_media\\(std::vector<const mtmd_bitmap \\*> & bitmaps\\) {"`,
+      String.raw`"try {[ \t\r\n]*mtmd_tokenizer tokenizer\\(ctx, text, bitmaps, n_bitmaps\\)"`,
+      String.raw`"try {[ \t\r\n]*mtmd_tokenizer tokenizer\\(ctx, parts, n_parts, add_special\\)"`,
+      String.raw`"try {[ \t\r\n]*return mtmd_encode_chunk_impl\\(ctx, chunk, ctx->out_embd\\)"`,
+      String.raw`"try {[ \t\r\n]*return mtmd_encode_impl\\(ctx, image_tokens, ctx->out_embd\\)"`,
+      String.raw`"try {[ \t\r\n]*return mtmd_gen_audio_process_impl\\(ctx, state, inp, out\\)"`,
+      String.raw`"try {[ \t\r\n]*return mtmd_batch_encode_impl\\(batch\\)")`,
+    ]) {
+      assert.ok(projector.includes(marker), `configuration does not check ${marker}`);
+    }
+
+    const gguf = cmake.slice(
+      cmake.indexOf('function(llamadart_enable_gguf_file_unwind)'),
+      cmake.indexOf('add_custom_target(llamadart_projector_unwind_symbols'),
+    );
+    for (const marker of [
+      String.raw`"struct gguf_context \\* gguf_init_from_file\\(const char \\* fname, struct gguf_init_params params\\) {"`,
+      String.raw`"gguf_init_from_file_ptr\\(file, params\\)"`,
+      'set(patched "${CMAKE_CURRENT_BINARY_DIR}/llama.cpp-patched/ggml/src/gguf.cpp")',
+      'if ("${patched}" IN_LIST base_sources)',
+      'set_source_files_properties("${source}" DIRECTORY "${LLAMA_CPP_DIR}/ggml/src"\n        PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)',
+      'set_property(SOURCE "${source}" DIRECTORY "${LLAMA_CPP_DIR}/ggml/src"\n        APPEND PROPERTY COMPILE_OPTIONS "${LLAMADART_WEBGPU_EXCEPTION_CATCHING_ALLOWED}")',
+    ]) {
+      assert.ok(gguf.includes(marker), `the gguf block does not contain ${marker}`);
+    }
+    assert.ok(cmake.indexOf('llamadart_enable_gguf_file_unwind()\n') > cmake.indexOf('llamadart_apply_llama_cpp_patches'));
+
+    // A bare -DFILTER=gguf also selects the model-load frames, which the
+    // ggml-base archive does not define.
+    assert.match(cmake, /add_custom_target\(llamadart_gguf_unwind_symbols ALL[\s\S]*?"-DARCHIVE=\$<TARGET_FILE:ggml-base>"[\s\S]*?-DFILTER=gguf_init_from_file\n[\s\S]*?cmake\/verify_unwind_symbols\.cmake"[\s\S]*?DEPENDS ggml-base\s+VERBATIM\)/);
+
+    const series = JSON.parse(readFileSync(path.join(rootDir, 'patches/llama.cpp/series.json'), 'utf8')).patches;
+    const entry = series.find(({ file }) => file === '0003-gguf-close-file-on-reader-exception.patch');
+    assert.equal(entry.target, 'ggml-base');
+    assert.equal(entry.wasm_marker, 'after a GGUF reader exception');
+    assert.equal(entry.tracking, 'https://github.com/leehack/llama-web-bridge/issues/369');
   }],
 
   ['a draft context that cannot be allocated is freed by llama.cpp and names smaller batches or memory64', () => {

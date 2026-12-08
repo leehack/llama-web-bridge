@@ -1,0 +1,18 @@
+--- a/ggml/src/gguf.cpp
++++ b/ggml/src/gguf.cpp
+@@ -1018,7 +1018,14 @@
+         return nullptr;
+     }
+ 
+-    struct gguf_context * result = gguf_init_from_file_ptr(file, params);
++    struct gguf_context * result = nullptr;
++    try {
++        result = gguf_init_from_file_ptr(file, params);
++    } catch (...) {
++        GGML_LOG_ERROR("%s: closing '%s' after a GGUF reader exception\n", __func__, fname);
++        fclose(file);
++        throw;
++    }
+     fclose(file);
+     return result;
+ }
