@@ -164,6 +164,7 @@ async function instrumentCore(createCore, settings, options) {
       return originalBind(handle, mountId, wrapped);
     };
   }
+  const rawFS = core.FS;
   core.FS = new Proxy(core.FS, {
     get(target, name) {
       const value = Reflect.get(target, name);
@@ -200,10 +201,13 @@ async function instrumentCore(createCore, settings, options) {
     if (data.command === 'snapshot') {
       const headroom = Number(originalCcall('llamadart_webgpu_heap_headroom_bytes', 'number', [], []));
       // WasmFS gives out the lowest free descriptor, so a leaked FILE shows as a higher one.
-      const probe = core.FS.open('/core-abort-fd-probe', 'w+');
-      const fd = probe.fd;
-      core.FS.close(probe);
-      core.FS.unlink('/core-abort-fd-probe');
+      let fd = -1;
+      if (!retired) {
+        const probe = rawFS.open('/core-abort-fd-probe', 'w+');
+        fd = probe.fd;
+        rawFS.close(probe);
+        rawFS.unlink('/core-abort-fd-probe');
+      }
       report('snapshot', { request: data.request, created, terminated, headroom, fd });
     }
   };
