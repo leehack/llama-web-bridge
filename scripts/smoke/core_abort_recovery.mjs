@@ -929,8 +929,10 @@ async function runBrowserCase(settings) {
       const chunk = 64 * 1024 * 1024;
       const zero = new Blob([new Uint8Array(chunk)]);
       // The bridge scans the metadata in JavaScript until it has passed 512 MiB, string by
-      // string. A first array that long ends the scan before the array under test.
-      const parts = [fileHeader, kvHeader('a', 0, 512 * 1024 * 1024), ...Array(8).fill(zero), kvHeader('b', 8, count)];
+      // string. A first array that long ends the scan before the array under test. gguf.cpp
+      // reads it one element at a time, so it holds 8-byte elements: single bytes cost eight
+      // times the reads and took most of the case's time budget on a slow CI runner.
+      const parts = [fileHeader, kvHeader('a', 10, 64 * 1024 * 1024), ...Array(8).fill(zero), kvHeader('b', 8, count)];
       for (let size = 0; size < count * 8 + 4096; size += chunk) parts.push(zero);
       const corrupt = new Blob(parts);
       let rejected = 0;
