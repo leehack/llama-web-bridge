@@ -44,6 +44,7 @@ import {
   pruneCachedModelSizes,
   readCachedModelPartsSize,
   readCachedModelSize,
+  requireNonemptyPrefetchResponse,
   startModelCachePartStore,
   startModelCacheStore,
   unlinkFsFile,
@@ -2235,16 +2236,17 @@ export class LlamaWebGpuBridgeRuntime {
         if (cache) {
           const partsBytes = options.force === true || !this._isWebKit
             ? null
-            : await readCachedModelPartsSize(cache, cacheKey);
+            : await readCachedModelPartsSize(cache, cacheKey, cacheName);
           const cached = options.force === true || partsBytes !== null ? null : await cache.match(cacheKey);
-          if (cached || partsBytes !== null) {
+          if (hasReadableResponseStream(cached) || typeof partsBytes === 'number') {
             this._modelSource = 'cache';
             this._modelCacheState = 'hit';
             this._runtimeNotes.push('model_cache_hit');
-            if (partsBytes !== null) this._runtimeNotes.push('model_cache_parts');
+            if (typeof partsBytes === 'number') this._runtimeNotes.push('model_cache_parts');
 
-            headerTotal = partsBytes ?? (cached ? await readCachedModelSize(cache, cacheKey, cached) : null)
-              ?? (Number(cached?.headers.get('content-length')) || 0);
+            headerTotal = typeof partsBytes === 'number' ? partsBytes
+              : (cached ? await readCachedModelSize(cache, cacheKey, cached) : null)
+                ?? (Number(cached?.headers.get('content-length')) || 0);
             const resolved = headerTotal > 0 ? headerTotal : 1;
             shardLoaded[shardIndex] = resolved;
             shardTotals[shardIndex] = resolved;
@@ -2263,6 +2265,7 @@ export class LlamaWebGpuBridgeRuntime {
           );
         }
 
+        response = await requireNonemptyPrefetchResponse(response, chunkTimeoutMs);
         headerTotal = Number(response.headers.get('content-length')) || 0;
         if (headerTotal > 0) {
           shardTotals[shardIndex] = headerTotal;
@@ -2271,18 +2274,16 @@ export class LlamaWebGpuBridgeRuntime {
         let cacheStore: Promise<void> | null = null;
         let releaseConsumedChunks = this._isWebKit;
         let storedInParts = false;
-        if (cache && hasReadableResponseStream(response) && this._isWebKit) {
+        if (cache && this._isWebKit) {
           const store = startModelCachePartStore(cache, cacheKey, response, cacheName);
           response = store.response;
           cacheStore = store.stored;
           storedInParts = true;
-        } else if (cache && hasReadableResponseStream(response)) {
+        } else if (cache) {
           const { tee, stored } = startModelCacheStore(cache, cacheKey, response);
           response = tee.response;
           cacheStore = stored;
           releaseConsumedChunks = false;
-        } else if (cache) {
-          cacheStore = cache.put(cacheKey, response.clone());
         }
         const putPromise = cacheStore
           ?.then(() => ({ ok: true, error: null }))
@@ -2432,8 +2433,8 @@ export class LlamaWebGpuBridgeRuntime {
         if (this._isWebKit && await hasCommittedModelCacheManifest(cache, cacheKey, cacheName)) continue;
 
         const response = await cache.match(cacheKey, { cacheName });
-        if (!response) return false;
-        void response.body?.cancel().catch(() => {});
+        if (!hasReadableResponseStream(response)) return false;
+        void response?.body?.cancel().catch(() => {});
       }
       return true;
     } catch (_) {
@@ -3223,6 +3224,9 @@ export class LlamaWebGpuBridgeRuntime {
               }
             }
             if (resumeAttempt >= maxStreamResumeRetries) {
+              if (reason === 'cache') {
+                throw new Error('Cached model entry remained damaged and the retry limit was reached.');
+              }
               throw new Error('Model shard changed during download and the retry limit was reached.');
             }
             resumeAttempt += 1;
@@ -3322,6 +3326,7 @@ export class LlamaWebGpuBridgeRuntime {
                 force: requestHeaders ? true : options.force,
                 requestHeaders,
               });
+              if (bypassShardCache) this._modelCacheState = 'bypassed';
               if (!response.ok) {
                 throw new Error(
                   `Failed to fetch model shard: ${response.status} ${response.statusText}`,
@@ -3518,6 +3523,7 @@ export class LlamaWebGpuBridgeRuntime {
                 if (!stagingAllocError && error instanceof ModelCacheEntryError) {
                   this._runtimeNotes.push('model_cache_entry_invalid');
                   bypassShardCache = error.retryWithoutCache;
+                  if (bypassShardCache) this._pushRuntimeNote('model_cache_busy_bypass');
                   restartShard('cache');
                   continue;
                 }
@@ -3909,6 +3915,7 @@ export class LlamaWebGpuBridgeRuntime {
       let mmprojPath = `/mmproj/${fileName}`;
       let createdMmprojPath: string | null = null;
       let assertMountOwned: (() => void) | undefined;
+      let nativeLoadAttempted = false;
       let projectorLoaded = false;
       let response: Response | null = null;
       let externalReader: ExternalModelReader | null = null;
@@ -3954,30 +3961,19 @@ export class LlamaWebGpuBridgeRuntime {
           }
         }
 
-        this._mmProjPath = mmprojPath;
-        this._mmProjUsesJsStaging = useJsBackedStaging;
-        if (useJsBackedStaging) {
-          this._ownedMmProjPath = mmprojPath;
-          this._ownedMmProjMount = stagingMountPath && stagingMountId > 0
-            ? { mountPath: stagingMountPath, mountId: stagingMountId }
-            : null;
-          createdMmprojPath = mmprojPath;
-        } else {
-          this._ownedMmProjPath = null;
-          this._ownedMmProjMount = null;
-        }
         if (response) {
+          if (assertMountOwned) createdMmprojPath = mmprojPath;
           const knownTotalBytes = useCache || assertMountOwned
             ? (cachedModelSizes.get(response) ?? inferResponseTotalBytes(response, 0))
             : 0;
           let directWriter: DirectFileChunkWriter | null = null;
           if (assertMountOwned) {
-            directWriter = this._openDirectJsWriter(core, this._mmProjPath, knownTotalBytes, false, assertMountOwned);
+            directWriter = this._openDirectJsWriter(core, mmprojPath, knownTotalBytes, false, assertMountOwned);
           }
           await writeResponseToFsFileWithProgress(
             response,
             core.FS,
-            this._mmProjPath,
+            mmprojPath,
             null,
             {
               useBigIntPosition: this._coreVariant === 'wasm64',
@@ -3992,12 +3988,13 @@ export class LlamaWebGpuBridgeRuntime {
         }
 
         assertMountOwned?.();
+        nativeLoadAttempted = true;
         const rc = Number(
           await core.ccall(
             'llamadart_webgpu_mmproj_load',
             'number',
             ['string'],
-            [this._mmProjPath],
+            [mmprojPath],
             { async: true },
           ),
         );
@@ -4023,16 +4020,12 @@ export class LlamaWebGpuBridgeRuntime {
         }
         projectorLoaded = true;
 
-        this._mmSupportsVision = Number(
+        const supportsVision = Number(
           core.ccall('llamadart_webgpu_mmproj_supports_vision', 'number', [], []),
         ) === 1;
-        this._mmSupportsAudio = Number(
+        const supportsAudio = Number(
           core.ccall('llamadart_webgpu_mmproj_supports_audio', 'number', [], []),
         ) === 1;
-        this._mmProjSourceUrl = url;
-        this._mmProjSourceOptions = options.useCache === true
-          ? { useCache: true, cacheName: options.cacheName }
-          : undefined;
         // mtmd has copied the tensors into its own buffers. A resident GGUF
         // copy leaves wasm32 too little heap to re-reserve the context's
         // compute buffer, which every embedding call does.
@@ -4040,40 +4033,45 @@ export class LlamaWebGpuBridgeRuntime {
         if (this._deleteFsFile(mmprojPath)) {
           this._runtimeNotes.push('mmproj_file_released');
         }
+        this._mmProjPath = mmprojPath;
+        this._mmProjUsesJsStaging = useJsBackedStaging;
+        this._mmSupportsVision = supportsVision;
+        this._mmSupportsAudio = supportsAudio;
+        this._mmProjSourceUrl = url;
+        this._mmProjSourceOptions = options.useCache === true
+          ? { useCache: true, cacheName: options.cacheName }
+          : undefined;
         this._ownedMmProjPath = null;
         this._ownedMmProjMount = null;
         return 1;
       } catch (error) {
         lastError = error;
-        this._mmProjPath = null;
-        this._ownedMmProjPath = null;
-        this._ownedMmProjMount = null;
-        this._mmProjUsesJsStaging = false;
-        this._mmSupportsVision = false;
-        this._mmSupportsAudio = false;
+        // Fetching and staging are local to this attempt. Native loading may
+        // already have freed the previous projector even when it rejects.
+        if (nativeLoadAttempted) {
+          this._mmProjPath = null;
+          this._ownedMmProjPath = null;
+          this._ownedMmProjMount = null;
+          this._mmProjUsesJsStaging = false;
+          this._mmSupportsVision = false;
+          this._mmSupportsAudio = false;
+          this._mmProjSourceUrl = null;
+          this._mmProjSourceOptions = undefined;
+        }
+        if (projectorLoaded && !isCoreRetired(core)) {
+          try {
+            core.ccall('llamadart_webgpu_mmproj_free', 'number', [], []);
+          } catch (_) {
+            // Preserve the load failure if native cleanup also fails.
+          }
+        }
         if (!useJsBackedStaging) {
           this._deleteFsFile(mmprojPath);
-        } else if (
-          createdMmprojPath
-          && this._isJsStagingMountOwned(core, stagingMountPath, stagingMountId)
-        ) {
+        } else if (createdMmprojPath && this._isJsStagingMountOwned(core, stagingMountPath, stagingMountId)) {
           this._deleteFsFile(createdMmprojPath);
         }
-        try {
-          if (assertMountOwned && !isCoreRetired(core)) {
-            assertMountOwned();
-          }
-        } catch (ownershipError) {
-          if (projectorLoaded) {
-            try {
-              core.ccall('llamadart_webgpu_mmproj_free', 'number', [], []);
-            } catch (_) {
-              // Preserve the staging failure if native cleanup also fails.
-            }
-            this._mmProjSourceUrl = null;
-            this._mmProjSourceOptions = undefined;
-          }
-          throw ownershipError;
+        if (assertMountOwned && !isCoreRetired(core)) {
+          assertMountOwned();
         }
 
         const stagingAllocError = useJsBackedStaging

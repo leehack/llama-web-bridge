@@ -19,6 +19,7 @@ export interface BridgeStateSnapshot {
   backendName: string;
   supportsVision: boolean;
   supportsAudio: boolean;
+  hasMultimodalProjector: boolean;
 }
 
 // A message from the worker host: a result, an error, or a progress, token or usage event.
@@ -77,7 +78,7 @@ type BridgeStateSource = Pick<
   | 'getBackendName'
   | 'supportsVision'
   | 'supportsAudio'
->;
+> & { _loadedMmProjUrl: string | null };
 
 export function serializeWorkerError(error: unknown): string {
   if (!error) {
@@ -116,6 +117,7 @@ export function emptyBridgeState(): BridgeStateSnapshot {
     backendName: 'WASM (Prototype bridge)',
     supportsVision: false,
     supportsAudio: false,
+    hasMultimodalProjector: false,
   };
 }
 
@@ -127,5 +129,6 @@ export function snapshotBridgeState(target: BridgeStateSource): BridgeStateSnaps
     backendName: target.getBackendName(),
     supportsVision: target.supportsVision(),
     supportsAudio: target.supportsAudio(),
+    hasMultimodalProjector: target._loadedMmProjUrl !== null,
   };
 }

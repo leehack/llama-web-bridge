@@ -148,7 +148,9 @@ try {
 } finally {
   clearInterval(timer);
   await bridge.dispose();
-  window.__crossOriginSmoke = result;
+  // CSP events are delivered in tasks after the worker constructor returns.
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  window.__crossOriginSmoke = { ...result, violations: violations.slice() };
 }
 `;
 }
@@ -175,7 +177,9 @@ export function verifyScenario(name, memoryMode, result, workers, wasmRequests, 
     assert.ok(violations >= bridgeViolations + 1 && violations <= bridgeViolations + attemptedPools * POOL_SIZE,
       'worker-src CSP violations');
     assert.equal(urlWorkers, firefoxFallback ? 1 : 0, 'direct bridge worker attempts');
-    assert.ok(blobWorkers <= (browser === 'firefox' ? violations : 0), 'unexpected blob worker during CSP rejection');
+    // Some blocked workers appear in Firefox's worker events without a DOM violation.
+    const blobWorkerLimit = browser === 'firefox' ? attemptedPools * POOL_SIZE : 0;
+    assert.ok(blobWorkers <= blobWorkerLimit, 'unexpected blob worker during CSP rejection');
   } else {
     assert.equal(violations, firefoxFallback ? 0 : scenario.violations ?? 0, 'worker-src CSP violations');
   }
@@ -276,13 +280,14 @@ async function runScenario(browser, pageDir, assetOrigin, name, options, wasmReq
       await page.goto(url, { timeout: options.timeoutMs });
       await page.waitForFunction(() => window.__crossOriginSmoke, null, { timeout: options.timeoutMs });
       const result = await page.evaluate(() => window.__crossOriginSmoke);
+      const observedWorkers = workers.slice();
       if (scenario.failedWasm) {
         await page.waitForTimeout(100);
         result.liveWorkers = page.workers().length;
       }
       const fetched = (wasmRequests.get(corePath) ?? 0) - initialRequests;
-      await writeJsonArtifact(options.artifactsDir, `${name}.json`, { ...result, workers, wasmRequests: fetched, console });
-      verifyScenario(name, options.memoryMode, result, workers, fetched, options.browser);
+      await writeJsonArtifact(options.artifactsDir, `${name}.json`, { ...result, workers: observedWorkers, wasmRequests: fetched, console });
+      verifyScenario(name, options.memoryMode, result, observedWorkers, fetched, options.browser);
     } catch (error) {
       throw new Error(`${name}: ${error.message}\n${console.slice(-20).join('\n')}`, { cause: error });
     } finally {
