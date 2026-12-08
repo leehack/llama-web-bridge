@@ -1,0 +1,20 @@
+--- a/ggml/src/ggml-webgpu/wgsl-shaders/cpy.wgsl
++++ b/ggml/src/ggml-webgpu/wgsl-shaders/cpy.wgsl
+@@ -54,6 +54,8 @@
+ fn main(
+     @builtin(global_invocation_id) gid: vec3<u32>,
++    @builtin(num_workgroups) num_wg: vec3<u32>,
+ ) {
+-    if (gid.x >= params.ne) {
++    let linear_cpy_index = gid.x + num_wg.x * WG_SIZE * gid.y;
++    if (linear_cpy_index >= params.ne) {
+         return;
+     }
+@@ -61,2 +63,2 @@
+-    var i = gid.x;
++    var i = linear_cpy_index;
+     let i3 = i / (params.src_ne2 * params.src_ne1 * params.src_ne0);
+@@ -69,2 +71,2 @@
+-    var j = gid.x;
++    var j = linear_cpy_index;
+     let j3 = j / (params.dst_ne2 * params.dst_ne1 * params.dst_ne0);

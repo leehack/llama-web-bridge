@@ -1998,11 +1998,11 @@ rejects the model. `signal` rejects the load with an `AbortError` until the
 core starts loading; the core cannot be interrupted, so a later abort is
 ignored and the load resolves.
 
-The bridge does not inspect the checkpoint. Decoding with a full VAE on WebGPU
-produces all-white images: SD-Turbo loaded without `taesd` is the measured
-case. SDXS, whose checkpoint carries a tiny decoder, decodes correctly from
-`model` alone. Callers must refuse a model that would decode with a full VAE
-before loading it; llamadart's Dart layer does.
+SD-Turbo can use a separate tiny decoder when `taesd` is supplied. SDXS uses
+its built-in tiny decoder. SD-Turbo's full VAE at 512 × 512 was qualified
+with `model` alone on Apple M4 Max at 1,024 invocations per workgroup.
+Adapters with `maxStorageBufferBindingSize` below 256 MiB are unverified for
+full-VAE decode.
 
 ### `generateImage(request, options?)`
 

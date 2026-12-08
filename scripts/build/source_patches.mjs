@@ -6,6 +6,7 @@ const segment = '[a-zA-Z0-9_-][a-zA-Z0-9_.+-]*';
 const keys = new Set(['file', 'target', 'tracking', 'upstream', 'wasm_marker', 'upstream_fix']);
 const trackingLink = /^https:\/\/github\.com\/leehack\/llama-web-bridge\/issues\/(?:[1-9]\d*|TRACKING-ISSUE-PENDING)$/;
 const translationUnit = /\.(?:c|cpp)$/;
+const webgpuShader = /^ggml\/src\/ggml-webgpu\/wgsl-shaders\/[a-zA-Z0-9_-]+\.(?:wgsl|tmpl)$/;
 const includeDirective = /^[ \t]*#[ \t]*include[ \t]*([<"])([^">\n]+)[">]/gm;
 const scannedSource = /\.(?:c|cc|cpp|cxx|h|hh|hpp|hxx|inc|inl)$/;
 
@@ -17,14 +18,18 @@ const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // patch may edit a header; the .c/.cpp files next to it that include it are
 // then compiled from the patched directory so their quoted include finds the
 // patched copy.
-export function patchSeries({ patchDir, repository, headers = false }) {
+export function patchSeries({ patchDir, repository, headers = false, webgpuShaderRepository }) {
   const repo = escapeRegExp(repository);
   const sourcePath = new RegExp(`^(?:${segment}\\/)*${segment}\\.(?:${headers ? 'c|cpp|h|hpp' : 'c|cpp'})$`);
   const upstreamIssueLink = new RegExp(`^https:\\/\\/github\\.com\\/${repo}\\/(?:issues\\/(?:[1-9]\\d*|UPSTREAM-ISSUE-PENDING)|pull\\/[1-9]\\d*)$`);
-  const upstreamSourceLink = new RegExp(`^https:\\/\\/github\\.com\\/${repo}\\/blob\\/[0-9a-f]{40}\\/([^?#\\s\\\\]+)#L([1-9]\\d*)(?:-L([1-9]\\d*))?$`);
+  const pinnedSourceLink = (name) => new RegExp(`^https:\\/\\/github\\.com\\/${escapeRegExp(name)}\\/blob\\/[0-9a-f]{40}\\/([^?#\\s\\\\]+)#L([1-9]\\d*)(?:-L([1-9]\\d*))?$`);
 
-  function isUpstreamSourceLink(url) {
-    const match = upstreamSourceLink.exec(url);
+  const upstreamSourceLink = pinnedSourceLink(repository);
+  const shaderLink = webgpuShaderRepository && pinnedSourceLink(webgpuShaderRepository);
+  const isShader = (relative) => Boolean(webgpuShaderRepository && webgpuShader.test(relative));
+
+  function isUpstreamSourceLink(url, pattern) {
+    const match = pattern?.exec(url);
     if (!match) return false;
     const [, sourceFile, start, end] = match;
     return sourceFile.split('/').every((part) => part !== '' && part !== '.' && part !== '..')
@@ -47,7 +52,9 @@ export function patchSeries({ patchDir, repository, headers = false }) {
             || typeof entry.target !== 'string' || !/^[A-Za-z0-9_-]+$/.test(entry.target)
             || typeof entry.tracking !== 'string' || !trackingLink.test(entry.tracking)
             || typeof entry.upstream !== 'string'
-            || !(upstreamIssueLink.test(entry.upstream) || isUpstreamSourceLink(entry.upstream))
+            || !(webgpuShaderRepository && entry.target === 'ggml-webgpu'
+              ? isUpstreamSourceLink(entry.upstream, shaderLink)
+              : upstreamIssueLink.test(entry.upstream) || isUpstreamSourceLink(entry.upstream, upstreamSourceLink))
             || !nonempty(entry.wasm_marker) || markers.has(entry.wasm_marker)
             || (Object.hasOwn(entry, 'upstream_fix') && (!nonempty(entry.upstream_fix)
               || entry.upstream_fix.includes(entry.wasm_marker)))) {
@@ -83,10 +90,11 @@ export function patchSeries({ patchDir, repository, headers = false }) {
     const gitHeader = lines[0]?.startsWith('diff --git ') ? lines.shift() : null;
     if (gitHeader && /^index [0-9a-f]+\.\.[0-9a-f]+(?: 100(?:644|755))?$/.test(lines[0])) lines.shift();
     const oldPath = /^--- a\/(.+)$/.exec(lines.shift())?.[1];
-    if (!oldPath || !sourcePath.test(oldPath) || lines.shift() !== '+++ b/' + oldPath
+    if (!oldPath || !(sourcePath.test(oldPath) || isShader(oldPath)) || lines.shift() !== '+++ b/' + oldPath
         || (gitHeader && gitHeader !== 'diff --git a/' + oldPath + ' b/' + oldPath)) {
       throw new Error(file + ': expected a unified diff of one existing '
-        + (headers ? '.c, .cpp, .h or .hpp' : '.c or .cpp') + ' source');
+        + (headers ? '.c, .cpp, .h or .hpp' : '.c or .cpp')
+        + (webgpuShaderRepository ? ', or WebGPU .wgsl or .tmpl' : '') + ' source');
     }
 
     const hunks = [];
@@ -186,6 +194,9 @@ export function patchSeries({ patchDir, repository, headers = false }) {
     for (const entry of loadSeries(patches)) {
       const parsed = parsePatch(entry.file, readText(path.join(patches, entry.file)));
       const relative = parsed.relative;
+      if (isShader(relative) && entry.target !== 'ggml-webgpu') {
+        throw new Error(entry.file + ': WebGPU shader patches must use the ggml-webgpu target');
+      }
       let source = sources.get(relative);
       if (!source) {
         const original = readUpstream(root, relative, entry.file);
@@ -215,7 +226,7 @@ export function patchSeries({ patchDir, repository, headers = false }) {
 
     const includers = [];
     for (const entry of applied) {
-      if (translationUnit.test(entry.relative) || includers.some(({ header }) => header === entry.relative)) continue;
+      if (translationUnit.test(entry.relative) || isShader(entry.relative) || includers.some(({ header }) => header === entry.relative)) continue;
       for (const includer of headerIncluders(root, entry.relative, entry.file)) {
         let source = sources.get(includer);
         if (!source) {
@@ -266,6 +277,7 @@ export function patchSeries({ patchDir, repository, headers = false }) {
       sources,
       replacements: [...outputs.values()].filter(({ relative }) => translationUnit.test(relative))
         .map(({ relative, target }) => ({ relative, target })),
+      webgpuShaders: [...outputs.keys()].filter(isShader),
     }));
   }
 

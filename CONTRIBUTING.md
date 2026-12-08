@@ -74,6 +74,11 @@ node scripts/smoke/image_generation.mjs --dist-dir dist --gpu \
   --turbo-reference /path/to/sdturbo_taesd_metal.ppm
 ```
 
+Add `--full-vae --full-vae-reference /path/to/sdturbo_vae_metal.ppm` to
+qualify SD-Turbo's full decoder against the native Metal result for the same
+request without TAESD. Use `--full-vae-cpu-reference` to also report PSNR
+against a native CPU reference.
+
 Bridge wrapper source lives under `js/src/`. `npm run build:js` regenerates the
 checked-in minified browser ESM bundles and declarations under `js/` and
 preserves the Vite and webpack ignore comments on the runtime core import.
