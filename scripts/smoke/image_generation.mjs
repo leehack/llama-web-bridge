@@ -38,6 +38,8 @@ generates and matches its native reference.
   --turbo-model PATH      SD-Turbo GGUF (default: pinned download)
   --taesd PATH            TAESD safetensors (default: pinned download)
   --turbo-reference PPM   native SD-Turbo+TAESD image (required with --gpu)
+  --full-vae              also generate SD-Turbo with its full VAE (requires --gpu)
+  --full-vae-reference PPM  native full-VAE SD-Turbo image for the same request (required with --full-vae)
   --model-cache-dir DIR   download cache (default: ${'~/.cache/llama-web-bridge/image-smoke-models'})
   --min-psnr DB           (default: 40)
   --out-dir DIR           write the generated images as PPM
@@ -242,7 +244,7 @@ async function gpuCases(webRoot, { timeoutMs, minPsnr, references, outDir }) {
     const reloaded = await check('sdxs-reloaded', sdxs.reloaded, references.sdxs);
     ensure(first.pixels.equals(reloaded.pixels), 'a reload from OPFS reproduces the same pixels');
 
-    const turbo = await page.evaluate(async ({ prompt }) => {
+    const turbo = await page.evaluate(async ({ prompt, fullVae }) => {
       await bridge.prefetchImageModel('/models/sd_turbo.gguf');
       await bridge.prefetchImageModel('/models/taesd.safetensors');
       const load = await bridge.loadImageModel({ files: { model: '/models/sd_turbo.gguf', taesd: '/models/taesd.safetensors' } });
@@ -264,20 +266,34 @@ async function gpuCases(webRoot, { timeoutMs, minPsnr, references, outDir }) {
       const byMethod = await cancelAfterFirstStep(() => bridge.cancelImageGeneration());
       const image = await bridge.generateImage(request);
       await bridge.unloadImageModel();
+      const encode = ({ pixels, ...rest }) => ({ ...rest, pixels: base64(pixels) });
+      let fullVaeRun;
+      if (fullVae) {
+        const load = await bridge.loadImageModel({ files: { model: '/models/sd_turbo.gguf' } });
+        fullVaeRun = { load, image: encode(await bridge.generateImage(request)) };
+        await bridge.unloadImageModel();
+      }
       await bridge.dispose();
-      return { load, bySignal, byMethod, image: { ...image, pixels: base64(image.pixels) } };
-    }, { prompt: PROMPT });
+      return { load, bySignal, byMethod, image: encode(image), fullVaeRun };
+    }, { prompt: PROMPT, fullVae: Boolean(references.fullVae) });
     for (const [label, run] of [['signal', turbo.bySignal], ['cancelImageGeneration', turbo.byMethod]]) {
       ensure(run.error?.name === 'AbortError', `cancel by ${label}: ${JSON.stringify(run)}`);
       ensure(run.total === 4 && run.sampled >= 1 && run.sampled < 4, `cancel by ${label} stops between steps: ${JSON.stringify(run)}`);
       ensure(!run.stages.includes('vae_decode'), `cancel by ${label} skips the decode: ${run.stages}`);
     }
     const turboImage = await check('sd-turbo-taesd', turbo.image, references.turbo);
+    let fullVae;
+    if (references.fullVae) {
+      const { load, image } = turbo.fullVaeRun;
+      const result = await check('sd-turbo-full-vae', image, references.fullVae);
+      fullVae = { loadMs: Math.round(load.loadMs), ms: result.ms, psnr: result.psnr };
+    }
 
     return {
       adapter: capabilities.adapter,
       sdxs: { loadMs: Math.round(sdxs.load.loadMs), coldMs: Math.round(sdxs.coldMs), warmMs: first.ms, psnr: first.psnr, reloadLoadMs: Math.round(sdxs.reload.loadMs) },
       turbo: { loadMs: Math.round(turbo.load.loadMs), ms: turboImage.ms, psnr: turboImage.psnr, cancelledAfter: [turbo.bySignal.sampled, turbo.byMethod.sampled] },
+      ...(fullVae ? { fullVae } : {}),
     };
   });
 }
@@ -292,6 +308,8 @@ async function main() {
       'turbo-model': { type: 'string' },
       taesd: { type: 'string' },
       'turbo-reference': { type: 'string' },
+      'full-vae': { type: 'boolean', default: false },
+      'full-vae-reference': { type: 'string' },
       'model-cache-dir': { type: 'string', default: '~/.cache/llama-web-bridge/image-smoke-models' },
       'min-psnr': { type: 'string', default: '40' },
       'out-dir': { type: 'string' },
@@ -302,6 +320,9 @@ async function main() {
   if (values.help) {
     process.stdout.write(`${USAGE}\n`);
     return;
+  }
+  if (values['full-vae']) {
+    ensure(values.gpu && values['full-vae-reference'], '--full-vae needs --gpu and --full-vae-reference');
   }
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
   const distDir = path.resolve(values['dist-dir']);
@@ -332,6 +353,9 @@ async function main() {
         sdxs: readPpm(await fs.readFile(values['sdxs-reference'])),
         turbo: readPpm(await fs.readFile(values['turbo-reference'])),
       };
+      if (values['full-vae']) {
+        references.fullVae = readPpm(await fs.readFile(values['full-vae-reference']));
+      }
       summary.gpu = await gpuCases(webRoot, {
         timeoutMs, minPsnr: Number(values['min-psnr']), references, outDir: values['out-dir'],
       });

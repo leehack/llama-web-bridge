@@ -6,6 +6,7 @@ const series = patchSeries({
   patchDir: fileURLToPath(new URL('../../patches/stable-diffusion.cpp/', import.meta.url)),
   repository: 'leejet/stable-diffusion.cpp',
   headers: true,
+  webgpuShaderRepository: 'leejet/ggml',
 });
 
 export const { applySeries, loadSeries, verifyMarkers, verifyReleaseLinks } = series;
