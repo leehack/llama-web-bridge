@@ -61,10 +61,10 @@ test('the series names the owner issues and pins each patch to its upstream sour
     ['0001-gguf-tensor-offset-uint64.patch', '0002-loader-calling-thread.patch', '0003-webgpu-copy-2d-dispatch.patch']);
   verifyReleaseLinks();
   for (const entry of series) {
-    const path = entry.target === 'ggml-webgpu'
+    const upstreamPath = entry.target === 'ggml-webgpu'
       ? `leejet/ggml/blob/${pin.ggml_commit}/src/ggml-webgpu/wgsl-shaders/`
       : `leejet/stable-diffusion.cpp/blob/${pin.upstream_commit}/`;
-    assert.ok(entry.upstream.startsWith(`https://github.com/${path}`),
+    assert.ok(entry.upstream.startsWith(`https://github.com/${upstreamPath}`),
       `${entry.file} must link the pinned upstream commit`);
   }
 });

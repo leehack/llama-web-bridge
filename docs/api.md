@@ -1993,9 +1993,11 @@ rejects the model. `signal` rejects the load with an `AbortError` until the
 core starts loading; the core cannot be interrupted, so a later abort is
 ignored and the load resolves.
 
-SD-Turbo can decode with the full VAE in the checkpoint, or with a separate
-tiny decoder when `taesd` is supplied. SDXS uses its built-in tiny decoder.
-Both checkpoints accept `model` alone.
+SD-Turbo can use a separate tiny decoder when `taesd` is supplied. SDXS uses
+its built-in tiny decoder. SD-Turbo's full VAE at 512 × 512 was qualified
+with `model` alone on Apple M4 Max at 1,024 invocations per workgroup.
+Adapters with `maxStorageBufferBindingSize` below 256 MiB are unverified for
+full-VAE decode.
 
 ### `generateImage(request, options?)`
 

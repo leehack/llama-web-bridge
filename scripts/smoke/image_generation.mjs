@@ -39,7 +39,8 @@ generates and matches its native reference.
   --taesd PATH            TAESD safetensors (default: pinned download)
   --turbo-reference PPM   native SD-Turbo+TAESD image (required with --gpu)
   --full-vae              also generate SD-Turbo with its full VAE (requires --gpu)
-  --full-vae-reference PPM  native full-VAE SD-Turbo image for the same request (required with --full-vae)
+  --full-vae-reference PPM      native Metal full-VAE SD-Turbo image (required with --full-vae)
+  --full-vae-cpu-reference PPM  also report PSNR against the native CPU full-VAE image
   --model-cache-dir DIR   download cache (default: ${'~/.cache/llama-web-bridge/image-smoke-models'})
   --min-psnr DB           (default: 40)
   --out-dir DIR           write the generated images as PPM
@@ -287,6 +288,12 @@ async function gpuCases(webRoot, { timeoutMs, minPsnr, references, outDir }) {
       const { load, image } = turbo.fullVaeRun;
       const result = await check('sd-turbo-full-vae', image, references.fullVae);
       fullVae = { loadMs: Math.round(load.loadMs), ms: result.ms, psnr: result.psnr };
+      if (references.fullVaeCpu) {
+        const cpu = references.fullVaeCpu;
+        ensure(cpu.width === image.width && cpu.height === image.height,
+          `sd-turbo-full-vae CPU reference: ${cpu.width}x${cpu.height}, expected ${image.width}x${image.height}`);
+        fullVae.cpuPsnr = Number(psnr(cpu.pixels, result.pixels).toFixed(2));
+      }
     }
 
     return {
@@ -310,6 +317,7 @@ async function main() {
       'turbo-reference': { type: 'string' },
       'full-vae': { type: 'boolean', default: false },
       'full-vae-reference': { type: 'string' },
+      'full-vae-cpu-reference': { type: 'string' },
       'model-cache-dir': { type: 'string', default: '~/.cache/llama-web-bridge/image-smoke-models' },
       'min-psnr': { type: 'string', default: '40' },
       'out-dir': { type: 'string' },
@@ -323,6 +331,10 @@ async function main() {
   }
   if (values['full-vae']) {
     ensure(values.gpu && values['full-vae-reference'], '--full-vae needs --gpu and --full-vae-reference');
+  } else {
+    for (const option of ['full-vae-reference', 'full-vae-cpu-reference']) {
+      ensure(values[option] === undefined, `--${option} needs --full-vae`);
+    }
   }
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
   const distDir = path.resolve(values['dist-dir']);
@@ -355,6 +367,9 @@ async function main() {
       };
       if (values['full-vae']) {
         references.fullVae = readPpm(await fs.readFile(values['full-vae-reference']));
+      }
+      if (values['full-vae-cpu-reference']) {
+        references.fullVaeCpu = readPpm(await fs.readFile(values['full-vae-cpu-reference']));
       }
       summary.gpu = await gpuCases(webRoot, {
         timeoutMs, minPsnr: Number(values['min-psnr']), references, outDir: values['out-dir'],
