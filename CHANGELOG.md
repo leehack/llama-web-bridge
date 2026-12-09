@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.1.100 - 2026-12-08
+
 - Expose full-VAE decode through `LlamaWebGpuImageBridge.supportsFullVaeDecode` and `capabilities.fullVaeDecode`. Reject mismatched image workers and SD cores, and keep `imageGenerationApiVersion` at 1.
 
 ## v0.1.99 - 2026-12-08
