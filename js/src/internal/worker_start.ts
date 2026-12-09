@@ -131,6 +131,9 @@ export interface PthreadWorkerStart {
   // before `settle()`.
   failed: Promise<never>;
   mode(): WorkerStartMode;
+  // True from the first refused blob start, before its reason is known. Unless
+  // the start is settled first, `failed` then rejects.
+  refused(): boolean;
   // A recorded refusal can replace the original error without waiting.
   failure(error: unknown): unknown;
   checkNotAbandoned(): void;
@@ -233,6 +236,7 @@ export function createPthreadWorkerStart(
     Worker: PthreadWorker,
     failed,
     mode: () => mode,
+    refused: () => refusing,
     failure: (error) => classifiedError ?? error,
     checkNotAbandoned,
     settle(adopted) {

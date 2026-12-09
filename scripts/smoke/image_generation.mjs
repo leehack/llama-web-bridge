@@ -32,6 +32,7 @@ steps through an AbortSignal and through cancelImageGeneration(), then
 generates and matches its native reference.
 
   --dist-dir DIR          sd_webgpu_core.{js,wasm} (default: dist)
+  --stale-core-dir DIR    assert a published older SD core is rejected (requires WebGPU)
   --gpu                   run the WebGPU cases
   --sdxs-model PATH       SDXS GGUF (default: pinned download)
   --sdxs-reference PPM    native SDXS image for the same request (required with --gpu)
@@ -70,7 +71,8 @@ const INDEX_HTML = `<!doctype html>
 <script type="module">
 import { LlamaWebGpuImageBridge, ImageGenerationError } from '/bridge/llama_webgpu_image_bridge.js';
 window.ImageGenerationError = ImageGenerationError;
-window.newBridge = () => new LlamaWebGpuImageBridge({ assetBaseUrl: '/bridge/' });
+window.LlamaWebGpuImageBridge = LlamaWebGpuImageBridge;
+window.newBridge = (config) => new LlamaWebGpuImageBridge({ assetBaseUrl: '/bridge/', ...config });
 window.bridge = window.newBridge();
 window.errorOf = async (promise) => {
   try {
@@ -161,13 +163,15 @@ async function modelFreeCases(webRoot, timeoutMs) {
       await bridge.dispose();
       const afterDispose = await errorOf(bridge.imageModelSize('/models/small.bin'));
       return {
-        capabilities, generateBeforeLoad, load, first, second, size, missingSize, range,
+        capabilities, supportsFullVaeDecode: LlamaWebGpuImageBridge.supportsFullVaeDecode, generateBeforeLoad, load, first, second, size, missingSize, range,
         pastEnd, notStored, missingDownload, abortedPrefetch, afterDispose,
       };
     }, { smallBytes: SMALL_FILE_BYTES });
     const tail = [...Array(5).keys()].map((i) => (SMALL_FILE_BYTES - 5 + i) % 251);
     const { capabilities } = result;
     ensure(capabilities.imageGenerationApiVersion === 1, 'capabilities report API version 1');
+    ensure(result.supportsFullVaeDecode === true, 'the bridge exposes the full-VAE decode static');
+    ensure(capabilities.fullVaeDecode === true, 'capabilities report full-VAE decode support');
     ensure(capabilities.supported === false, 'a launch without WebGPU is unsupported');
     const gpuReasons = capabilities.unsupportedReasons.filter((reason) => GPU_REASONS.includes(reason));
     ensure(gpuReasons.length === 1, `one WebGPU reason reported: ${capabilities.unsupportedReasons}`);
@@ -189,9 +193,38 @@ async function modelFreeCases(webRoot, timeoutMs) {
   });
 }
 
+async function staleCoreCase(webRoot, timeoutMs) {
+  return withPage(webRoot, webGpuLaunchArgs(), timeoutMs, async (page, requests) => {
+    const result = await page.evaluate(async () => {
+      const stale = newBridge({
+        coreModuleUrl: new URL('/stale-core/sd_webgpu_core.js', location.href).href,
+        wasmUrl: new URL('/stale-core/sd_webgpu_core.wasm', location.href).href,
+      });
+      const model = '/models/small.bin';
+      try {
+        await stale.prefetchImageModel(model);
+        return await errorOf(stale.loadImageModel({ files: { model } }));
+      } finally {
+        await stale.dispose();
+      }
+    });
+    ensure(result?.code === 'MODEL_LOAD_FAILED' && /does not report full-VAE decode support/.test(result.message),
+      `stale core: ${JSON.stringify(result)}`);
+    for (const name of CORE_FILES) {
+      ensure(requests.includes(`/stale-core/${name}`), `the stale ${name} was requested`);
+    }
+    return result;
+  });
+}
+
 async function gpuCases(webRoot, { timeoutMs, minPsnr, references, outDir }) {
   return withPage(webRoot, webGpuLaunchArgs(), timeoutMs, async (page, requests) => {
-    const capabilities = await page.evaluate(() => bridge.getImageGenerationCapabilities());
+    const { capabilities, supportsFullVaeDecode } = await page.evaluate(async () => ({
+      capabilities: await bridge.getImageGenerationCapabilities(),
+      supportsFullVaeDecode: LlamaWebGpuImageBridge.supportsFullVaeDecode,
+    }));
+    ensure(supportsFullVaeDecode === true, 'the bridge exposes the full-VAE decode static');
+    ensure(capabilities.fullVaeDecode === true, 'capabilities report full-VAE decode support');
     ensure(capabilities.supported === true, `WebGPU image generation is unsupported here: ${capabilities.unsupportedReasons}`);
     ensure(coreRequests(requests).length === 0, 'the capability probe requested the core');
 
@@ -309,6 +342,7 @@ async function main() {
   const { values } = parseArgs({
     options: {
       'dist-dir': { type: 'string', default: 'dist' },
+      'stale-core-dir': { type: 'string' },
       gpu: { type: 'boolean', default: false },
       'sdxs-model': { type: 'string' },
       'sdxs-reference': { type: 'string' },
@@ -351,6 +385,15 @@ async function main() {
     }
     await fs.writeFile(path.join(webRoot, 'models', 'small.bin'), Uint8Array.from({ length: SMALL_FILE_BYTES }, (_, i) => i % 251));
     summary.modelFree = await modelFreeCases(webRoot, timeoutMs);
+
+    if (values['stale-core-dir']) {
+      const staleDir = path.resolve(values['stale-core-dir']);
+      await fs.mkdir(path.join(webRoot, 'stale-core'));
+      for (const name of CORE_FILES) {
+        await stageFile(path.join(staleDir, name), path.join(webRoot, 'stale-core', name));
+      }
+      summary.staleCore = await staleCoreCase(webRoot, timeoutMs);
+    }
 
     if (values.gpu) {
       ensure(values['sdxs-reference'] && values['turbo-reference'], '--gpu needs --sdxs-reference and --turbo-reference');

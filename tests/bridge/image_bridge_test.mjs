@@ -5,6 +5,7 @@ import { LlamaWebGpuImageBridge } from '../../js/src/llama_webgpu_image_bridge.j
 import { createImageWorkerHost } from '../../js/src/image_worker_host.ts';
 import { opfsModelReader } from '../../js/src/internal/external_model_reader.ts';
 import { probeImageGenerationCapabilities } from '../../js/src/internal/image_capabilities.ts';
+import { PTHREAD_WORKER_HOOK } from '../../js/src/internal/worker_start.ts';
 
 // The image facade, its real worker host and the OPFS store over in-memory
 // fakes of OPFS, Web Locks, WebGPU and the stable-diffusion.cpp core.
@@ -113,11 +114,15 @@ function fakeCore(state) {
       files.set(handles.get(handle), reader);
       return 0;
     },
-    ccall(name, _ret, _types, args) {
+    ccall(name, _ret, _types, args, options) {
       state.calls.push(name);
+      state.onCall?.(name);
       switch (name) {
         case 'llamadart_sd_webgpu_api_version': return state.apiVersion ?? 1;
-        case 'llamadart_webgpu_mount_js_model_fs': return 0;
+        case 'llamadart_sd_webgpu_capabilities_json':
+          assert.equal(options?.async, true);
+          return state.capabilities ? state.capabilities() : Promise.resolve(JSON.stringify(FULL_VAE_CAPABILITIES));
+        case 'llamadart_webgpu_mount_js_model_fs': return state.mountRc ?? 0;
         case 'llamadart_webgpu_js_model_fs_mount_id': return 7;
         case 'llamadart_webgpu_js_model_fs_open_external': handles.set(nextHandle, args[0]); return nextHandle++;
         case 'llamadart_webgpu_js_model_fs_close_direct': return undefined;
@@ -169,8 +174,9 @@ function fakeCore(state) {
   return module;
 }
 
+const FULL_VAE_CAPABILITIES = { api_version: 1, full_vae_decode: true };
 const savedGlobals = {};
-const GLOBALS = ['navigator', 'crossOriginIsolated', 'Worker', 'FileSystemFileHandle', 'fetch', '__fakeSdCoreFactory', '__fakeSdCoreState'];
+const GLOBALS = ['origin', 'navigator', 'crossOriginIsolated', 'Worker', 'FileSystemFileHandle', 'fetch', '__fakeSdCoreFactory', '__fakeSdCoreState'];
 let testNumber = 0;
 let state;
 
@@ -190,7 +196,8 @@ class FakeWorker {
     // Like a browser, a terminated worker neither receives nor sends messages.
     this.host = createImageWorkerHost((message, transfer = []) => {
       if (this.terminated) return;
-      const copy = structuredClone(message, { transfer });
+      const response = message.type === 'ready' ? state.ready ?? message : message;
+      const copy = structuredClone(response, { transfer });
       setTimeout(() => { if (!this.terminated) this.onmessage?.({ data: copy }); }, 0);
     });
     if (state.startupError) {
@@ -264,6 +271,7 @@ async function rejection(promise) {
 test('capabilities report support only with WebGPU, shader-f16, isolation, Worker and OPFS', async () => {
   const supported = await probeImageGenerationCapabilities();
   assert.equal(supported.supported, true);
+  assert.equal(supported.fullVaeDecode, true);
   assert.deepEqual(supported.unsupportedReasons, []);
   assert.deepEqual(supported.adapter, {
     shaderF16: true, isFallbackAdapter: false, vendor: 'test', architecture: 'fake',
@@ -291,6 +299,7 @@ test('capabilities report support only with WebGPU, shader-f16, isolation, Worke
     'WEBGPU_UNAVAILABLE', 'CROSS_ORIGIN_ISOLATION_REQUIRED', 'WORKER_UNAVAILABLE', 'OPFS_UNAVAILABLE',
   ]);
   assert.equal(nothing.adapter, null);
+  assert.equal(nothing.fullVaeDecode, true);
   assert.equal(nothing.worker, false);
   assert.equal(nothing.opfs, false);
 });
@@ -450,6 +459,266 @@ test('a worker that fails while starting rejects its calls and the next call sta
   assert.equal(state.workers.length, 2);
   await bridge.dispose();
 });
+
+for (const fullVaeDecode of [undefined, false, 'true', 1]) {
+  test(`a stale worker handshake rejects all callers and allows retry: ${JSON.stringify(fullVaeDecode)}`, async () => {
+    const bridge = newBridge();
+    state.ready = fullVaeDecode === undefined ? { type: 'ready' } : { type: 'ready', fullVaeDecode };
+    const first = await Promise.all([
+      settlesWithin(bridge.prefetchImageModel(MODEL)),
+      settlesWithin(bridge.imageModelSize(MODEL)),
+    ]);
+    const third = await settlesWithin(bridge.prefetchImageModel(MODEL));
+    for (const error of [...first, third]) {
+      assert.equal(error.code, 'WORKER_FAILED');
+      assert.match(error.message, /full-VAE decode/);
+    }
+    assert.equal(state.workers.length, 2);
+    assert.ok(state.workers.every((worker) => worker.terminated));
+    assert.deepEqual(state.fetches, []);
+    assert.equal(state.moduleLoads, 0);
+
+    state.ready = undefined;
+    assert.equal((await bridge.prefetchImageModel(MODEL)).downloaded, true);
+    assert.equal(state.workers.length, 3);
+    await bridge.dispose();
+  });
+}
+
+test('late events from a stale worker do not stop its replacement', async () => {
+  const bridge = newBridge();
+  state.ready = { type: 'ready' };
+  assert.equal((await settlesWithin(bridge.imageModelSize(MODEL))).code, 'WORKER_FAILED');
+  const [stale] = state.workers;
+  assert.equal(stale.terminated, true);
+
+  state.ready = undefined;
+  assert.equal(await bridge.imageModelSize(MODEL), null);
+  const live = state.workers[1];
+  const pending = bridge.imageModelSize(MODEL);
+  await Promise.resolve();
+  stale.onmessage({ data: { type: 'error', id: 2, error: { name: 'Error', message: 'late', code: 'WORKER_FAILED' } } });
+  stale.onerror({ message: 'late', preventDefault() {} });
+  assert.equal(await pending, null);
+  assert.ok(!live.terminated);
+  assert.equal(await bridge.imageModelSize(MODEL), null);
+  assert.equal(state.workers.length, 2);
+  await bridge.dispose();
+});
+
+for (const [cause, overrides, message] of [
+  ['stale capabilities', { capabilities: () => JSON.stringify({ api_version: 1, text_to_image: true }) }, /does not report full-VAE decode support/],
+  ['an incompatible API version', { apiVersion: 2 }, /speaks API version 2/],
+  ['a failed mount', { mountRc: 2 }, /filesystem could not be mounted/],
+]) {
+  test(`two core startups rejected for ${cause} release their workers and readers before retry`, async () => {
+    const bridge = newBridge();
+    const pthreads = [];
+    setGlobal('Worker', class {
+      constructor(url, options) {
+        if (options?.name !== 'em-pthread') return new FakeWorker(url, options);
+        this.terminated = false;
+        pthreads.push(this);
+      }
+      terminate() { this.terminated = true; }
+    });
+    setGlobal('__fakeSdCoreFactory', async (options) => {
+      state.coreImports += 1;
+      for (let i = 0; i < 4; i += 1) {
+        new options[PTHREAD_WORKER_HOOK]('https://cdn.test/sd/sd_webgpu_core.js', { type: 'module', name: 'em-pthread' });
+      }
+      return fakeCore(state);
+    });
+    await bridge.prefetchImageModel(MODEL);
+    const fetchModel = globalThis.fetch;
+    const otherModel = 'https://example.test/models/other.gguf';
+    setGlobal('fetch', (url, options) => url === otherModel ? new Promise(() => {}) : fetchModel(url, options));
+    Object.assign(state, overrides);
+
+    for (let n = 1; n <= 2; n += 1) {
+      const fetch = settlesWithin(bridge.prefetchImageModel(otherModel));
+      const load = await settlesWithin(bridge.loadImageModel({ files: { model: MODEL } }));
+      assert.equal(load.code, 'MODEL_LOAD_FAILED');
+      assert.match(load.message, message);
+      assert.equal((await fetch).code, 'WORKER_FAILED');
+      assert.equal(state.workers.length, n);
+      assert.ok(state.workers.every((worker) => worker.terminated));
+      assert.equal(pthreads.length, n * 4);
+      assert.ok(pthreads.every((worker) => worker.terminated));
+      assert.equal(state.locks.held.size, 0);
+      assert.ok(!state.calls.includes('llamadart_sd_webgpu_load'));
+    }
+
+    for (const key of Object.keys(overrides)) delete state[key];
+    assert.deepEqual((await bridge.loadImageModel({ files: { model: MODEL } })).files, { model: MODEL_BYTES.byteLength });
+    assert.equal(state.workers.length, 3);
+    assert.equal(pthreads.length, 12);
+    assert.ok(pthreads.slice(8).every((worker) => !worker.terminated));
+    await bridge.unloadImageModel();
+    await bridge.dispose();
+  });
+}
+
+async function racingCoreStart() {
+  const race = { pthreads: [], checks: [], replies: [], factory: Promise.withResolvers(), probe: Promise.withResolvers() };
+  setGlobal('origin', 'https://app.test');
+  setGlobal('Worker', class extends EventTarget {
+    constructor(url, options) {
+      super();
+      this.terminated = false;
+      if (race.refuseConstruct) throw new TypeError('This document requires TrustedScriptURL assignment');
+      (options?.name === 'em-pthread' ? race.pthreads : race.checks).push(this);
+    }
+    terminate() { this.terminated = true; }
+  });
+  setGlobal('__fakeSdCoreFactory', (options) => {
+    state.coreImports += 1;
+    race.spawn = () => new options[PTHREAD_WORKER_HOOK]('https://cdn.test/sd/sd_webgpu_core.js', { type: 'module', name: 'em-pthread' });
+    for (let i = 0; i < 4; i += 1) race.spawn();
+    return race.factory.promise;
+  });
+  state.capabilities = () => race.probe.promise;
+  race.turn = async () => { for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setImmediate(resolve)); };
+  race.until = async (done) => { for (let i = 0; i < 200 && !done(); i += 1) await new Promise((resolve) => setTimeout(resolve, 1)); };
+  race.terminated = () => race.pthreads.filter((worker) => worker.terminated).length;
+  race.reply = () => race.replies.find((message) => message.id === 2 && message.type !== 'event');
+  // F, P and E in one turn reach the host before the refusal timer can fire.
+  race.F = () => race.factory.resolve(fakeCore(state));
+  race.P = (json = FULL_VAE_CAPABILITIES) => race.probe.resolve(JSON.stringify(json));
+  race.E = () => { race.pthreads[2].dispatchEvent(new Event('error')); };
+  race.T = () => race.until(() => race.checks.length === 1);
+  race.C = () => { race.checks[0].dispatchEvent(new Event('message')); };
+
+  const host = createImageWorkerHost((message) => race.replies.push(message));
+  await host({ type: 'init', coreModuleUrl: coreUrl, wasmUrl: '', cacheName: 'c' });
+  await host({ type: 'call', id: 1, method: 'prefetch', args: [MODEL] });
+  void host({ type: 'call', id: 2, method: 'load', args: [{ model: MODEL }] });
+  await race.until(() => race.pthreads.length === 4);
+  assert.equal(race.pthreads.length, 4);
+  assert.equal(state.locks.held.size, 1, 'the load holds its OPFS reader while the core starts');
+  return race;
+}
+
+// Steps joined by a space run in the same turn.
+const REFUSED_ORDERINGS = {
+  'F E P T C (probe resolves before the refusal timer)': ['F', 'E P', 'T', 'C'],
+  'F E T P C (probe resolves while the classifier runs)': ['F', 'E', 'T', 'P', 'C'],
+  'E F T C (factory resolves before the refusal timer)': ['E F', 'T', 'C'],
+  'E T F C (factory resolves while the classifier runs)': ['E', 'T', 'F', 'C'],
+  'F E T C P (classified before the probe resolves)': ['F', 'E', 'T', 'C', 'P'],
+  'E T C F (classified before the factory resolves)': ['E', 'T', 'C', 'F'],
+};
+
+function assertRejectedStartup(race, message) {
+  const reply = race.reply();
+  assert.equal(reply?.type, 'error', 'the load is rejected');
+  assert.equal(reply.error.code, 'MODEL_LOAD_FAILED');
+  assert.match(reply.error.message, message);
+  assert.equal(reply.stopWorker, true);
+  assert.equal(race.terminated(), 4);
+  assert.equal(state.locks.held.size, 0);
+  assert.ok(!state.calls.includes('llamadart_sd_webgpu_load'));
+}
+
+for (const [name, order] of Object.entries(REFUSED_ORDERINGS)) {
+  test(`a core is never adopted past a recorded pthread refusal: ${name}`, async () => {
+    const race = await racingCoreStart();
+    const classified = order.indexOf('C');
+    for (const turn of order.slice(0, classified)) {
+      for (const step of turn.split(' ')) await race[step]();
+      // A turn that ends on E must reach T before anything else runs.
+      if (!turn.endsWith('E')) await race.turn();
+      assert.equal(race.reply(), undefined, `still starting after ${turn}`);
+      if (turn === 'T') assert.equal(race.terminated(), 4, 'the refusal timer stops the pool');
+    }
+    race.C();
+    await race.turn();
+    assertRejectedStartup(race, /could not start: The core pthread workers must start from a blob: URL/);
+    const before = [...state.calls];
+    for (const step of order.slice(classified + 1)) {
+      race[step]();
+      await race.turn();
+    }
+    assert.deepEqual(state.calls, before, 'a step that ends after the rejection reaches no core call');
+    assert.ok(!state.calls.includes('llamadart_webgpu_mount_js_model_fs'));
+    if (order.join(' ').indexOf('E') < order.join(' ').indexOf('F')) {
+      assert.deepEqual(state.calls.filter((call) => call.startsWith('llamadart_')), [], 'a core refused before its factory resolved is never called');
+    }
+    assert.equal(race.replies.filter((message) => message.id === 2).length, 1);
+  });
+}
+
+test('without a refusal the core is adopted and a later pthread error leaves it alone', async () => {
+  const race = await racingCoreStart();
+  race.F();
+  race.P();
+  await race.turn();
+  assert.equal(race.reply()?.type, 'result');
+  assert.equal(race.terminated(), 0);
+
+  race.E();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(race.terminated(), 0);
+  assert.equal(race.checks.length, 0);
+  assert.equal(state.coreImports, 1);
+});
+
+test('a pthread start refused inside the last core call prevents adoption', async () => {
+  const race = await racingCoreStart();
+  state.onCall = (name) => {
+    if (name === 'llamadart_webgpu_js_model_fs_mount_id') {
+      race.refuseConstruct = true;
+      assert.throws(race.spawn, TypeError);
+    }
+  };
+  race.F();
+  race.P();
+  await race.turn();
+  assertRejectedStartup(race, /could not start: .*cannot start module workers from blob: URLs/);
+});
+
+test('a factory that fails beside an unclassified refusal keeps its error', async () => {
+  const race = await racingCoreStart();
+  race.E();
+  race.factory.reject(new Error('wasm instantiate failed'));
+  await race.turn();
+  assertRejectedStartup(race, /could not start: wasm instantiate failed/);
+
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(race.checks.length, 0);
+});
+
+test('a probe that fails beside an unclassified refusal waits for classification', async () => {
+  const race = await racingCoreStart();
+  race.F();
+  await race.turn();
+  assert.ok(state.calls.includes('llamadart_sd_webgpu_capabilities_json'));
+  race.E();
+  race.probe.reject(new Error('capability probe failed'));
+  await race.T();
+  assert.equal(race.reply(), undefined);
+  race.C();
+  await race.turn();
+  assertRejectedStartup(race, /could not start: The core pthread workers must start from a blob: URL/);
+});
+
+for (const capabilities of [
+  { api_version: 1, text_to_image: true },
+  { full_vae_decode: false },
+  { full_vae_decode: 'true' },
+  { full_vae_decode: 1 },
+  null,
+  [],
+]) {
+  test(`a core rejected for its capabilities releases the pool: ${JSON.stringify(capabilities)}`, async () => {
+    const race = await racingCoreStart();
+    race.F();
+    race.P(capabilities);
+    await race.turn();
+    assertRejectedStartup(race, /does not report full-VAE decode support/);
+    assert.equal(race.checks.length, 0);
+  });
+}
 
 test('a failed core load and a missing second file release every OPFS reader', async () => {
   const bridge = newBridge();

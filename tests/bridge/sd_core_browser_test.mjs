@@ -149,6 +149,7 @@ test('the SD core generates an SDXS image on WebGPU', {
   assert.equal(result.apiVersion, 1);
   assert.ok(pin.upstream_commit.startsWith(result.capabilities.upstream_commit), JSON.stringify(result.capabilities));
   assert.equal(result.capabilities.n_threads, 1);
+  assert.equal(result.capabilities.full_vae_decode, true);
   assert.ok(result.capabilities.devices.some(({ name }) => name === 'WebGPU'), JSON.stringify(result.capabilities));
   assert.equal(result.load, 0, result.loadError);
   assert.equal(result.runs.length, 2, JSON.stringify(result.runs));

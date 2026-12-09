@@ -78,6 +78,7 @@ export async function probeImageGenerationCapabilities(
   reasons.push(...storageReasons);
   return {
     imageGenerationApiVersion: 1,
+    fullVaeDecode: true,
     supported: reasons.length === 0,
     unsupportedReasons: reasons,
     adapter,

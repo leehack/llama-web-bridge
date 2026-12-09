@@ -30,6 +30,8 @@ export interface ImageGenerationUpstream {
 
 export interface ImageGenerationCapabilities {
   imageGenerationApiVersion: 1;
+  /** Whether the bridge supports full-VAE decoding. Check `supported` for the current page. */
+  fullVaeDecode: boolean;
   /** True only when every requirement holds; `unsupportedReasons` is then empty. */
   supported: boolean;
   unsupportedReasons: ImageGenerationUnsupportedReason[];
@@ -152,6 +154,8 @@ export interface GeneratedImage {
 
 export declare class LlamaWebGpuImageBridge {
   static readonly imageGenerationApiVersion: 1;
+  /** Full-VAE decode support can be checked before starting the worker or fetching the core. */
+  static readonly supportsFullVaeDecode: true;
   constructor(config?: LlamaWebGpuImageBridgeConfig);
   /** Probes the calling context. Never starts the worker or fetches the core. */
   getImageGenerationCapabilities(): Promise<ImageGenerationCapabilities>;

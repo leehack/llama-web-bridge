@@ -89,6 +89,7 @@ function coreRequest(request: ImageGenerationRequest): string {
 
 export class LlamaWebGpuImageBridge {
   static readonly imageGenerationApiVersion = 1 as const;
+  static readonly supportsFullVaeDecode = true as const;
 
   declare _assets: ImageAssetUrls;
   declare _cacheName: string;
@@ -213,11 +214,20 @@ export class LlamaWebGpuImageBridge {
     const ready = new Promise<void>((resolve, reject) => {
       this._rejectReady = reject;
       worker.onmessage = (event: MessageEvent<ImageWorkerResponse>) => {
+        if (this._worker !== worker) return;
         const message = event.data;
-        if (message?.type === 'ready') resolve();
-        else this._onMessage(message);
+        if (message?.type !== 'ready') {
+          this._onMessage(message);
+          return;
+        }
+        if (message.fullVaeDecode !== true) {
+          this._stopWorker(new ImageGenerationError('WORKER_FAILED', 'The image worker does not report full-VAE decode support; update llama_webgpu_image_bridge_worker.js to match this bridge.'));
+          return;
+        }
+        resolve();
       };
       worker.onerror = (event: ErrorEvent) => {
+        if (this._worker !== worker) return;
         event.preventDefault?.();
         const error = new ImageGenerationError('WORKER_FAILED', `The image worker failed: ${event.message || 'script error'}`);
         reject(error);
@@ -274,6 +284,8 @@ export class LlamaWebGpuImageBridge {
     call.reject(error);
     // The worker's core failed; the next call starts a fresh worker.
     if (message.error.code === 'WORKER_FAILED') this._stopWorker(error);
+    // A core that failed to start keeps its memory until its worker ends.
+    else if (message.stopWorker === true) this._stopWorker(new ImageGenerationError('WORKER_FAILED', error.message));
   }
 
   async _call(method: ImageWorkerMethod, args: unknown[], { signal, onEvent }: CallOptions = {}): Promise<unknown> {

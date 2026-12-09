@@ -113,6 +113,35 @@ test('a blob worker that errors before the core is ready rejects with the typed 
   assert.equal(state.listeners, 0);
 });
 
+test('a refusal is observable before the pool stops or the reason is classified', async (t) => {
+  const state = stub(t);
+  state.check = 'silent';
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const start = createPthreadWorkerStart();
+  const url = 'https://cdn.test/refused/core.js';
+  const pool = [new start.Worker(url, OPTIONS), new start.Worker(url, OPTIONS)];
+  try {
+    assert.equal(start.refused(), false);
+    pool[0].dispatchEvent(new Event('error'));
+    assert.equal(start.refused(), true);
+    assert.equal(start.failure(null), null);
+    assert.ok(pool.every((worker) => !worker.terminated));
+
+    t.mock.timers.tick(0);
+    assert.equal(start.refused(), true);
+    assert.equal(start.failure(null), null);
+    assert.ok(pool.every((worker) => worker.terminated));
+    assert.equal(state.checks.length, 1);
+
+    t.mock.timers.tick(5000);
+    await assert.rejects(start.failed, (error) => error.reason === 'unavailable');
+    assert.equal(start.refused(), true);
+  } finally {
+    start.settle(false);
+  }
+  assert.equal(start.refused(), true);
+});
+
 test('a refused start with a worker-src blob violation is "csp" and starts no further worker', async (t) => {
   for (const violationFirst of [true, false]) {
     const state = stub(t);
@@ -187,6 +216,8 @@ test('a blob constructor that throws is "unavailable", and the core still sees t
   const state = stub(t, { construct() { throw refusal; } });
   const start = createPthreadWorkerStart();
   assert.throws(() => new start.Worker(new URL('https://cdn.test/d/core.js'), OPTIONS), (error) => error === refusal);
+  assert.equal(start.refused(), true);
+  assert.equal(start.failure(null).reason, 'unavailable');
   const reported = await start.failure(refusal);
   assert.ok(reported instanceof BlobWorkerBlockedError);
   assert.equal(reported.reason, 'unavailable');
@@ -232,6 +263,7 @@ test('after the core is ready, worker errors are the core\'s business and late w
   worker.dispatchEvent(new Event('error'));
   const late = new start.Worker(new URL('https://cdn.test/f/core.js'), OPTIONS);
   late.dispatchEvent(new Event('error'));
+  assert.equal(start.refused(), false);
   assert.equal(late.url, worker.url);
   assert.equal(start.mode(), 'blob');
   await delay(20);

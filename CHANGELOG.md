@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Expose full-VAE decode through `LlamaWebGpuImageBridge.supportsFullVaeDecode` and `capabilities.fullVaeDecode`. Reject mismatched image workers and SD cores, and keep `imageGenerationApiVersion` at 1.
+
 ## v0.1.99 - 2026-12-08
 
 - Keep the WebGPU core usable when llama.cpp's multimodal tokenizer or encoder throws, for example on an image wider than the preprocessor accepts. `mtmd_tokenize`, `mtmd_tokenize_from_parts`, `mtmd_encode_chunk`, `mtmd_encode`, `mtmd_gen_audio_process` and `mtmd_batch_encode` now return their error instead of aborting and retiring the core, and a rejected image frees its bitmap copy.

@@ -45,6 +45,12 @@ test('the SD core exports exactly the C surface it defines', () => {
     ['FS', 'ccall', 'UTF8ToString', 'HEAPU8', 'llamadartJsModelFsWriteDirect', 'llamadartJsModelFsBindExternal']);
 });
 
+test('the SD core advertises full-VAE decode in the capability export', () => {
+  const start = core.indexOf('llamadart_sd_webgpu_capabilities_json()');
+  const end = core.indexOf('\nEMSCRIPTEN_KEEPALIVE', start);
+  assert.match(core.slice(start, end), /\{"full_vae_decode", true\}/);
+});
+
 test('the SD core links as its own wasm32 pthread module with the Phase 0 settings', () => {
   for (const setting of [
     '"-sWASMFS=1"', '"-sASYNCIFY=1"', '"-sMODULARIZE=1"', '"-sEXPORT_ES6=1"',

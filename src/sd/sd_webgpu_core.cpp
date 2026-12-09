@@ -153,6 +153,7 @@ EMSCRIPTEN_KEEPALIVE const char * llamadart_sd_webgpu_capabilities_json() {
             {"upstream_commit", sd_commit()},
             {"upstream_version", sd_version()},
             {"text_to_image", true},
+            {"full_vae_decode", true},
             {"n_threads", kThreads},
             {"pthread_pool_size", LLAMADART_SD_WEBGPU_PTHREAD_POOL_SIZE},
             {"devices", device_list()},

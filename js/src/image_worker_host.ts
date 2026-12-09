@@ -63,6 +63,7 @@ export function createImageWorkerHost(post: Post): (message: ImageWorkerRequest)
   let coreBusy = false;
   let generation: { id: number; cancelled: boolean } | null = null;
   const controllers = new Map<number, AbortController>();
+  const workerStoppingErrors = new WeakSet<object>();
 
   const log = (level: 'log' | 'warn' | 'error', message: unknown) => {
     post({ type: 'log', level, message: String(message ?? '') });
@@ -82,32 +83,64 @@ export function createImageWorkerHost(post: Post): (message: ImageWorkerRequest)
     const { coreModuleUrl, wasmUrl } = config!;
     const factory = await importCoreFactory(coreModuleUrl) as unknown as SdCoreFactory;
     const pthreadStart = createPthreadWorkerStart();
-    let module: SdCoreModule;
+    const startFailed = (error: unknown) => new ImageGenerationError(
+      'MODEL_LOAD_FAILED',
+      `The image core could not start: ${serializeImageError(pthreadStart.failure(error)).message}`,
+    );
+    // A refused pthread start is recorded before it is classified and `failed`
+    // rejects only then, so every step below is followed by a `refused()` check.
+    const refusal = async () => startFailed(await pthreadStart.failed.catch((error: unknown) => error));
+    let adopted = false;
     try {
-      module = await Promise.race([
-        factory({
-          [PTHREAD_WORKER_HOOK]: pthreadStart.Worker,
-          locateFile: (path: string, prefix: string) => (path.endsWith('.wasm') && wasmUrl ? wasmUrl : `${prefix}${path}`),
-          print: (line: unknown) => log('log', line),
-          printErr: (line: unknown) => log('warn', line),
-        }),
-        pthreadStart.failed,
-      ]);
-      pthreadStart.settle(true);
+      let module: SdCoreModule;
+      try {
+        module = await Promise.race([
+          factory({
+            [PTHREAD_WORKER_HOOK]: pthreadStart.Worker,
+            locateFile: (path: string, prefix: string) => (path.endsWith('.wasm') && wasmUrl ? wasmUrl : `${prefix}${path}`),
+            print: (line: unknown) => log('log', line),
+            printErr: (line: unknown) => log('warn', line),
+          }),
+          pthreadStart.failed,
+        ]);
+      } catch (error) {
+        throw startFailed(error);
+      }
+      if (pthreadStart.refused()) throw await refusal();
+      const apiVersion = Number(module.ccall('llamadart_sd_webgpu_api_version', 'number', [], []));
+      if (apiVersion !== SD_CORE_API_VERSION || typeof module.llamadartJsModelFsBindExternal !== 'function') {
+        throw new ImageGenerationError('MODEL_LOAD_FAILED', `The image core speaks API version ${apiVersion}; this bridge needs ${SD_CORE_API_VERSION}.`);
+      }
+      let capabilities: unknown;
+      try {
+        // Listing devices suspends the core while ggml-webgpu starts.
+        capabilities = JSON.parse(String(await Promise.race([
+          Promise.resolve(module.ccall('llamadart_sd_webgpu_capabilities_json', 'string', [], [], { async: true })),
+          pthreadStart.failed,
+        ])));
+      } catch (_) {
+        // Reported below as a refused pthread start or a core without the flag.
+      }
+      if (pthreadStart.refused()) throw await refusal();
+      if ((capabilities as { full_vae_decode?: unknown } | null | undefined)?.full_vae_decode !== true) {
+        throw new ImageGenerationError('MODEL_LOAD_FAILED', 'The image core does not report full-VAE decode support; update sd_webgpu_core.wasm to match this bridge.');
+      }
+      const rc = Number(module.ccall('llamadart_webgpu_mount_js_model_fs', 'number', ['string'], [MOUNT_PATH]));
+      const id = Number(module.ccall('llamadart_webgpu_js_model_fs_mount_id', 'number', ['string'], [MOUNT_PATH]));
+      if (rc !== 0 || !Number.isInteger(id) || id <= 0) {
+        throw new ImageGenerationError('MODEL_LOAD_FAILED', `The image model filesystem could not be mounted (rc=${rc}).`);
+      }
+      // Nothing may await between this check and the return.
+      if (pthreadStart.refused()) throw await refusal();
+      mountId = id;
+      adopted = true;
+      return module;
     } catch (error) {
-      pthreadStart.settle(false);
-      throw new ImageGenerationError('MODEL_LOAD_FAILED', `The image core could not start: ${serializeImageError(pthreadStart.failure(error)).message}`);
+      if (error && typeof error === 'object') workerStoppingErrors.add(error);
+      throw error;
+    } finally {
+      pthreadStart.settle(adopted);
     }
-    const apiVersion = Number(module.ccall('llamadart_sd_webgpu_api_version', 'number', [], []));
-    if (apiVersion !== SD_CORE_API_VERSION || typeof module.llamadartJsModelFsBindExternal !== 'function') {
-      throw new ImageGenerationError('MODEL_LOAD_FAILED', `The image core speaks API version ${apiVersion}; this bridge needs ${SD_CORE_API_VERSION}.`);
-    }
-    const rc = Number(module.ccall('llamadart_webgpu_mount_js_model_fs', 'number', ['string'], [MOUNT_PATH]));
-    mountId = Number(module.ccall('llamadart_webgpu_js_model_fs_mount_id', 'number', ['string'], [MOUNT_PATH]));
-    if (rc !== 0 || !Number.isInteger(mountId) || mountId <= 0) {
-      throw new ImageGenerationError('MODEL_LOAD_FAILED', `The image model filesystem could not be mounted (rc=${rc}).`);
-    }
-    return module;
   };
 
   const ensureCore = async (): Promise<SdCoreModule> => {
@@ -369,7 +402,7 @@ export function createImageWorkerHost(post: Post): (message: ImageWorkerRequest)
   return async (message) => {
     if (message.type === 'init') {
       config = message;
-      post({ type: 'ready' });
+      post({ type: 'ready', fullVaeDecode: true });
       return;
     }
     if (message.type === 'cancelGeneration') {
@@ -395,7 +428,8 @@ export function createImageWorkerHost(post: Post): (message: ImageWorkerRequest)
         : value instanceof Uint8Array ? [value.buffer] : [];
       post({ type: 'result', id, value }, transfer as Transferable[]);
     } catch (error) {
-      post({ type: 'error', id, error: serializeImageError(error) });
+      const stopWorker = !!error && typeof error === 'object' && workerStoppingErrors.has(error);
+      post({ type: 'error', id, error: serializeImageError(error), ...(stopWorker ? { stopWorker: true } : {}) });
     } finally {
       controllers.delete(id);
     }
