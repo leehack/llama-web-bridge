@@ -11,25 +11,32 @@ const CORE = 'https://cdn.test/core.js';
 // A fake core in the shape of the Emscripten output: it starts its pool through
 // the hook when given one, as src/llama_webgpu_core_pthread_pre.js does.
 let coreSerial = 0;
-function fakeCore(t, { scriptUrl, pool = 4, ready = 'on-load', wrap = '(options) => options', check = 'message' } = {}) {
-  const state = { calls: 0, workers: [], checks: [], blobs: [] };
+function fakeCore(t, { scriptUrl, pool = 4, ready = 'on-load', wrap = '(options) => options', check = 'message', wasmPrefix } = {}) {
+  const state = { calls: 0, workers: [], checks: [], blobs: [], ccalls: [], retired: 0 };
   const moduleUrl = `fake-core:${coreSerial += 1}`;
-  globalThis.__fakeCore = { state, scriptUrl, pool, ready };
+  globalThis.__fakeCore = { state, scriptUrl, pool, ready, wasmPrefix };
   const source = `
     const wrap = ${wrap};
     export default async (given) => {
       const options = wrap(given);
-      const { state, scriptUrl, pool, ready } = globalThis.__fakeCore;
+      const { state, scriptUrl, pool, ready, wasmPrefix } = globalThis.__fakeCore;
       state.calls += 1;
       const Worker = options[Symbol.for('llamadart.pthreadWorker')] || globalThis.Worker;
       state.Worker = Worker;
+      if (wasmPrefix) options.locateFile('core.wasm', wasmPrefix);
       if (scriptUrl) {
-        const workers = Array.from({ length: pool }, () => new Worker(new URL(scriptUrl), { type: 'module', name: 'em-pthread' }));
+        let workers = [];
+        try {
+          workers = Array.from({ length: pool }, () => new Worker(new URL(scriptUrl), { type: 'module', name: 'em-pthread' }));
+        } catch (error) {
+          if (ready !== 'throw-caught') throw error;
+        }
         if (ready === 'never') await new Promise(() => {});
-        if (ready === 'manual') await new Promise((_, reject) => { state.rejectFactory = reject; });
-        await Promise.all(workers.map((worker) => worker.loaded));
+        if (ready === 'manual') await new Promise((resolve, reject) => Object.assign(state, { resolveFactory: resolve, rejectFactory: reject }));
+        // Nothing may be awaited after a caught throw: the factory has to settle before the refusal does.
+        else if (ready !== 'throw-caught') await Promise.all(workers.map((worker) => worker.loaded));
       }
-      return { ccall: () => 0 };
+      return { ccall: (name) => { state.ccalls.push(name); return 0; }, llamadartRetire: () => { state.retired += 1; } };
     };`;
   const hook = registerHooks({
     resolve: (specifier, context, next) => (specifier === CORE ? { url: moduleUrl, shortCircuit: true } : next(specifier, context)),
@@ -48,7 +55,7 @@ function fakeCore(t, { scriptUrl, pool = 4, ready = 'on-load', wrap = '(options)
         }
         this.loaded = new Promise((resolve) => { this.load = resolve; });
         state.workers.push(this);
-        if (ready === 'throw' && String(url).startsWith('blob:')) throw new TypeError('This document requires TrustedScriptURL assignment');
+        if (ready.startsWith('throw') && String(url).startsWith('blob:')) throw new TypeError('This document requires TrustedScriptURL assignment');
         if (ready === 'on-load') this.load();
         if (ready === 'error') queueMicrotask(() => { this.dispatchEvent(new Event('error')); this.onerror?.({}); });
       }
@@ -251,3 +258,194 @@ test('a blob constructor that throws inside the core rejects the load with the t
   await assert.rejects(runtime.loadModelFromUrl('https://models.test/m.gguf'), (error) => error instanceof BlobWorkerBlockedError && error.reason === 'unavailable');
   assert.equal(state.calls, 1);
 });
+
+// A refusal is recorded at the worker's error event and classified later (a
+// 0 ms timer, then a check worker). The factory can resolve anywhere in between.
+const BLOCKED = 'https://cdn.test/gap/core.js';
+const WASM_PREFIX = 'https://assets.test/';
+
+async function startInGap(t, { stage, runtime, ...core }) {
+  const state = fakeCore(t, { scriptUrl: BLOCKED, ready: 'manual', check: 'silent', ...core });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const fetched = t.mock.method(globalThis, 'fetch', async () => new Response('', { status: 404 }));
+  const outcome = {};
+  const started = runtime._ensureCore().then((core) => { outcome.core = core; }, (error) => { outcome.error = error; });
+  await setImmediate();
+  assert.equal(state.workers.length, 4);
+  state.workers[0].dispatchEvent(new Event('error'));
+  if (stage === 'classifying') {
+    t.mock.timers.tick(0);
+    await setImmediate();
+    assert.equal(state.checks.length, 1);
+    assert.ok(state.workers.every((worker) => worker.terminated));
+  } else {
+    assert.ok(state.workers.every((worker) => !worker.terminated));
+  }
+  state.resolveFactory();
+  await setImmediate();
+  return { state, outcome, started, fetched };
+}
+
+const assertRefusedCoreUnused = (runtime, state) => {
+  assert.equal(runtime._core, null);
+  assert.equal(state.retired, 1);
+  assert.deepEqual(state.ccalls, []);
+  assert.ok(state.workers.every((worker) => worker.terminated));
+  assert.equal(runtime._pendingPthreadStarts.size, 0);
+  assert.equal(runtime._coreInitAbandonWaiters.size, 0);
+};
+
+for (const stage of ['unclassified', 'classifying']) {
+  test(`a core that resolves while its refused start is ${stage} is not adopted`, async (t) => {
+    const runtime = runtimeFor();
+    const { state, outcome, started, fetched } = await startInGap(t, { stage, runtime, wasmPrefix: WASM_PREFIX });
+    assert.deepEqual(outcome, {});
+    if (stage === 'unclassified') {
+      t.mock.timers.tick(0);
+      await setImmediate();
+    }
+    assert.deepEqual(outcome, {});
+    state.checks[0].dispatchEvent(new Event('message'));
+    await setImmediate();
+
+    assert.ok(outcome.error instanceof BlobWorkerBlockedError);
+    assert.deepEqual([outcome.error.reason, outcome.error.target], ['script', 'pthread']);
+    assertRefusedCoreUnused(runtime, state);
+    assert.equal(state.checks[0].terminated, true);
+    assert.equal(fetched.mock.callCount(), 0);
+    await started;
+  });
+
+  test(`a refused memory64 start that is ${stage} when its core resolves still falls back to wasm32`, async (t) => {
+    const runtime = runtimeFor({
+      preferMemory64: true, coreModuleUrlMem64: CORE,
+      coreModuleUrl: 'data:text/javascript,export default async () => ({ ccall: () => 0 });',
+    });
+    runtime._preferMemory64 = true;
+    const { state, outcome, started } = await startInGap(t, { stage, runtime });
+    if (stage === 'unclassified') {
+      t.mock.timers.tick(0);
+      await setImmediate();
+    }
+    state.checks[0].dispatchEvent(new Event('message'));
+    await started;
+
+    assert.equal(outcome.error, undefined);
+    assert.equal(runtime._core, outcome.core);
+    assert.equal(runtime._coreVariant, 'wasm32');
+    assert.equal(runtime._memory64FallbackReason, 'init_error');
+    assert.ok(runtime._runtimeNotes.includes('core_mem64_unavailable:init_error'));
+    assert.equal(state.retired, 1);
+    assert.deepEqual(state.ccalls, []);
+  });
+
+  test(`disposal while a refused start is ${stage} rejects at once, without probing the wasm`, async (t) => {
+    const runtime = runtimeFor();
+    const { state, outcome, started, fetched } = await startInGap(t, { stage, runtime, wasmPrefix: WASM_PREFIX });
+    assert.deepEqual(outcome, {});
+    await runtime.dispose();
+    await setImmediate();
+
+    assert.equal(outcome.error?.message, 'Bridge core initialization was abandoned');
+    assert.equal(fetched.mock.callCount(), 0);
+    assertRefusedCoreUnused(runtime, state);
+    assert.ok(state.checks.every((worker) => worker.terminated));
+    await started;
+  });
+
+  test(`disposal while a refused memory64 start is ${stage} rejects at once, without the wasm32 fallback`, async (t) => {
+    const held = globalThis.__heldCoreLoader = { imports: 0, release: Promise.withResolvers() };
+    t.after(() => {
+      held.release.resolve();
+      delete globalThis.__heldCoreLoader;
+    });
+    // The stage keeps the module URL unique: a cached module would not be imported again.
+    const wasm32 = `// ${stage}
+      globalThis.__heldCoreLoader.imports += 1;
+      await globalThis.__heldCoreLoader.release.promise;
+      export default async () => ({ ccall: () => 0 });`;
+    const runtime = runtimeFor({
+      preferMemory64: true, coreModuleUrlMem64: CORE,
+      coreModuleUrl: `data:text/javascript,${encodeURIComponent(wasm32)}`,
+    });
+    runtime._preferMemory64 = true;
+    const { state, outcome, started } = await startInGap(t, { stage, runtime });
+    assert.deepEqual(outcome, {});
+    await runtime.dispose();
+    await setImmediate();
+
+    assert.equal(outcome.error?.message, 'Bridge core initialization was abandoned');
+    assert.equal(held.imports, 0);
+    assert.ok(!runtime._runtimeNotes.includes('core_mem64_unavailable'));
+    assertRefusedCoreUnused(runtime, state);
+    assert.ok(state.checks.every((worker) => worker.terminated));
+    await started;
+  });
+}
+
+test('a core that returns after catching a throwing blob constructor is not adopted', async (t) => {
+  const state = fakeCore(t, { scriptUrl: 'https://cdn.test/tt-caught/core.js', ready: 'throw-caught' });
+  const runtime = runtimeFor();
+  await assert.rejects(runtime._ensureCore(), (error) => error instanceof BlobWorkerBlockedError && error.reason === 'unavailable');
+  assert.equal(runtime._core, null);
+  assert.equal(state.retired, 1);
+  assert.deepEqual(state.ccalls, []);
+});
+
+test('the init deadline ends the wait for a refusal that is still being classified', async (t) => {
+  const state = fakeCore(t, { scriptUrl: BLOCKED, ready: 'manual', check: 'silent' });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const runtime = runtimeFor();
+  const outcome = {};
+  const started = runtime._ensureCore().then((core) => { outcome.core = core; }, (error) => { outcome.error = error; });
+  await setImmediate();
+
+  t.mock.timers.tick(9900);
+  state.workers[0].dispatchEvent(new Event('error'));
+  t.mock.timers.tick(0);
+  await setImmediate();
+  state.resolveFactory();
+  await setImmediate();
+  t.mock.timers.tick(99);
+  await setImmediate();
+  assert.deepEqual(outcome, {});
+  assert.equal(state.checks[0].terminated, false);
+
+  t.mock.timers.tick(1);
+  await setImmediate();
+  assert.equal(outcome.error?.message, 'Bridge core init timeout (10000ms)');
+  assertRefusedCoreUnused(runtime, state);
+  assert.equal(state.checks[0].terminated, true);
+  await started;
+});
+
+for (const memory64 of [false, true]) {
+  test(`a ${memory64 ? 'memory64' : 'wasm32'} core that resolves after disposal ends the load without a fallback or a wasm probe`, async (t) => {
+    const held = globalThis.__heldCoreLoader = { imports: 0, release: Promise.withResolvers() };
+    t.after(() => {
+      held.release.resolve();
+      delete globalThis.__heldCoreLoader;
+    });
+    const wasm32 = `// late ${memory64}
+      globalThis.__heldCoreLoader.imports += 1;
+      await globalThis.__heldCoreLoader.release.promise;
+      export default async () => ({ ccall: () => 0 });`;
+    const state = fakeCore(t, { scriptUrl: 'https://app.test/late/core.js', ready: 'manual', wasmPrefix: WASM_PREFIX });
+    const fetched = t.mock.method(globalThis, 'fetch', async () => new Response('', { status: 404 }));
+    const runtime = runtimeFor(memory64
+      ? { preferMemory64: true, coreModuleUrlMem64: CORE, coreModuleUrl: `data:text/javascript,${encodeURIComponent(wasm32)}` }
+      : {});
+    runtime._preferMemory64 = memory64;
+    const outcome = {};
+    const started = runtime._ensureCore().then((core) => { outcome.core = core; }, (error) => { outcome.error = error; });
+    await setImmediate();
+    await runtime.dispose();
+    state.resolveFactory();
+    await setImmediate();
+
+    assert.equal(outcome.error?.message, 'Bridge core initialization was abandoned');
+    assert.deepEqual([fetched.mock.callCount(), held.imports, state.retired], [0, 0, 1]);
+    assert.ok(!runtime._runtimeNotes.includes('core_mem64_unavailable'));
+    await started;
+  });
+}

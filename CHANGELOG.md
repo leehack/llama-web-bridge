@@ -4,6 +4,7 @@
 
 - Clear the worker bridge's projector capabilities and metadata when a cancelled replacement fails during native loading.
 - Preserve Wasm heap headroom when multimodal preprocessing rejects an oversized image by deferring the resize buffer allocation.
+- Stop the text bridge from adopting a core whose pthread worker start was refused but not yet classified (#401). Startup now waits for the classification, within `coreInitTimeoutMs`, and rejects with `BlobWorkerBlockedError`; a refused memory64 core still falls back to wasm32. Disposing a runtime during core startup no longer tries the wasm32 core or probes the Wasm URL, and a start waiting on that classification rejects at once.
 
 ## v0.1.100 - 2026-12-08
 
