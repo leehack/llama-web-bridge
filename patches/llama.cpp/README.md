@@ -64,3 +64,11 @@ The bridge cannot reach that `FILE` from its own source: a corrupt or oversized
 header would otherwise leave the staged file open until the core is disposed.
 The rethrow keeps the existing error path to the model and projector loaders.
 Retire it when upstream owns the `FILE` with RAII or catches around the parse.
+
+## Multimodal image resize
+
+`0004-mtmd-defer-resize-dst-allocation.patch` defers allocating the destination
+until the resize dimensions pass validation. This keeps a rejected resize from
+leaving its destination buffer in the Wasm heap when a preprocessor frame is
+skipped during exception handling. Retire it when upstream defers the
+allocation or validates the dimensions before allocating in `img_tool::resize`.

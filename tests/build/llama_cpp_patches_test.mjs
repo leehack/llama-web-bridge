@@ -308,6 +308,63 @@ struct gguf_context * gguf_init_from_file(const char * fname, struct gguf_init_p
   assert.ok(!result.applied[0].text.includes('struct gguf_context * result = gguf_init_from_file_ptr'));
 });
 
+test('the carried mtmd patch defers the resize destination allocation', (t) => {
+  const file = '0004-mtmd-defer-resize-dst-allocation.patch';
+  const patchDir = path.join(root, 'patches/llama.cpp');
+  const entry = loadSeries(patchDir).find((patch) => patch.file === file);
+  assert.ok(entry, 'resize patch must be registered');
+  assert.equal(entry.target, 'mtmd');
+  verifyReleaseLinks(patchDir);
+
+  const upstream = mkdtempSync(path.join(tmpdir(), 'llama-cpp-mtmd-upstream-'));
+  t.after(() => rmSync(upstream, { recursive: true, force: true }));
+  const target = path.join(upstream, 'tools/mtmd/mtmd-image.cpp');
+  mkdirSync(path.dirname(target), { recursive: true });
+  writeFileSync(target, `            resize_algo algo,
+            pad_style padding = PAD_CEIL,
+            std::array<uint8_t, 3> pad_color = {0, 0, 0}) {
+        dst.set_size(target_resolution, src.is_placeholder());
+
+        if (src.is_placeholder()) {
+            // no-op for placeholder image, just set the size and return
+            return;
+        }
+
+        if (dst.get_size() == src.get_size()) {
+            // no resize needed, simple copy
+            dst.cpy_buf(src.get_ro_buf());
+            return;
+        }
+
+        if (padding == PAD_NONE) {
+            // direct resize
+            resize_pillow(src, dst, target_resolution.width, target_resolution.height, algo);
+        } else {
+            // resize with padding
+            mtmd_image_u8 resized_image;
+            }
+
+            resize_pillow(src, resized_image, new_width, new_height, algo);
+
+            // fill dst with pad_color
+            fill(dst, pad_color);
+
+        // sanity check on the target size
+        if (target_width <= 0 || target_width > 65536 || target_height <= 0 || target_height > 65536) {
+            throw std::runtime_error("resize target " + std::to_string(target_width) + "x" +
+                                     std::to_string(target_height) + " is out of range (max 65536)");
+        }
+`);
+  const patches = path.join(upstream, 'patches');
+  mkdirSync(patches);
+  writeFileSync(path.join(patches, file), readFileSync(path.join(patchDir, file)));
+  writeFileSync(path.join(patches, 'series.json'), JSON.stringify({ patches: [entry] }));
+  const { applied: [{ text }] } = applySeries(upstream, patches);
+  assert.doesNotMatch(text, /dst\.set_size\(target_resolution, src\.is_placeholder\(\)\)/);
+  assert.match(text, /resize_pillow\(src, resized_image, new_width, new_height, algo\);\s+dst\.set_size\(target_resolution, false\);/);
+  assert.ok(text.includes(entry.wasm_marker));
+});
+
 test('a replaced llama.cpp source keeps its compile options and stays out of unity builds', () => {
   const cmake = readFileSync(path.join(root, 'CMakeLists.txt'), 'utf8');
   assert.match(cmake, /get_target_property\(llama_sources llama SOURCES\)\s+set\(patched "\$\{CMAKE_CURRENT_BINARY_DIR\}\/llama\.cpp-patched\/src\/\$\{filename\}"\)\s+if \("\$\{patched\}" IN_LIST llama_sources\)\s+set\(source "\$\{patched\}"\)/);

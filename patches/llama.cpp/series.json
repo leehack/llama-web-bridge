@@ -20,6 +20,13 @@
       "tracking": "https://github.com/leehack/llama-web-bridge/issues/369",
       "upstream": "https://github.com/ggml-org/llama.cpp/blob/1579b02545274244eb159d204218d8dfab37baf0/ggml/src/gguf.cpp#L1013-L1024",
       "wasm_marker": "after a GGUF reader exception"
+    },
+    {
+      "file": "0004-mtmd-defer-resize-dst-allocation.patch",
+      "target": "mtmd",
+      "tracking": "https://github.com/leehack/llama-web-bridge/issues/394",
+      "upstream": "https://github.com/ggml-org/llama.cpp/blob/1579b02545274244eb159d204218d8dfab37baf0/tools/mtmd/mtmd-image.cpp#L39-L93",
+      "wasm_marker": "rejecting out-of-range resize target"
     }
   ]
 }

@@ -2638,16 +2638,6 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
       } catch (error) {
         const retired = isCoreRetiredError(error);
         const hasProjector = (error as WorkerRequestError | null)?.state?.hasMultimodalProjector;
-        if (retired) {
-          this._supportsVision = false;
-          this._supportsAudio = false;
-          this._metadata = {
-            ...this._metadata,
-            'llamadart.webgpu.mmproj_loaded': '0',
-            'llamadart.webgpu.supports_vision': '0',
-            'llamadart.webgpu.supports_audio': '0',
-          };
-        }
         if (retired || (proxy === this._workerProxy && this._loadedMmProjUrl !== null && typeof hasProjector === 'boolean')) {
           // The worker answered this replacement. Restarting it would discard
           // a projector that survived staging or replay one native loading freed.
@@ -2655,6 +2645,14 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
           if (retired || !hasProjector) {
             this._loadedMmProjUrl = null;
             this._loadedMmProjOptions = undefined;
+            this._supportsVision = false;
+            this._supportsAudio = false;
+            this._metadata = {
+              ...this._metadata,
+              'llamadart.webgpu.mmproj_loaded': '0',
+              'llamadart.webgpu.supports_vision': '0',
+              'llamadart.webgpu.supports_audio': '0',
+            };
           }
         }
         throw error;

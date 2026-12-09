@@ -1,0 +1,46 @@
+--- a/tools/mtmd/mtmd-image.cpp
++++ b/tools/mtmd/mtmd-image.cpp
+@@ -43,21 +43,21 @@
+             resize_algo algo,
+             pad_style padding = PAD_CEIL,
+             std::array<uint8_t, 3> pad_color = {0, 0, 0}) {
+-        dst.set_size(target_resolution, src.is_placeholder());
+-
+         if (src.is_placeholder()) {
+             // no-op for placeholder image, just set the size and return
++            dst.set_size(target_resolution, true);
+             return;
+         }
+ 
+-        if (dst.get_size() == src.get_size()) {
++        if (target_resolution == src.get_size()) {
+             // no resize needed, simple copy
++            dst.set_size(target_resolution, false);
+             dst.cpy_buf(src.get_ro_buf());
+             return;
+         }
+ 
+         if (padding == PAD_NONE) {
+-            // direct resize
++            // direct resize: resize_pillow validates target_resolution before allocating dst
+             resize_pillow(src, dst, target_resolution.width, target_resolution.height, algo);
+         } else {
+             // resize with padding
+@@ -76,6 +76,8 @@
+             }
+ 
+             resize_pillow(src, resized_image, new_width, new_height, algo);
++
++            dst.set_size(target_resolution, false);
+ 
+             // fill dst with pad_color
+             fill(dst, pad_color);
+@@ -469,6 +471,8 @@
+ 
+         // sanity check on the target size
+         if (target_width <= 0 || target_width > 65536 || target_height <= 0 || target_height > 65536) {
++            LOG_ERR("%s: rejecting out-of-range resize target %dx%d before allocating\n",
++                    __func__, target_width, target_height);
+             throw std::runtime_error("resize target " + std::to_string(target_width) + "x" +
+                                      std::to_string(target_height) + " is out of range (max 65536)");
+         }
