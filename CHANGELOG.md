@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Clear the worker bridge's projector capabilities and metadata when a cancelled replacement fails during native loading.
+
 ## v0.1.100 - 2026-12-08
 
 - Expose full-VAE decode through `LlamaWebGpuImageBridge.supportsFullVaeDecode` and `capabilities.fullVaeDecode`. Reject mismatched image workers and SD cores, and keep `imageGenerationApiVersion` at 1.

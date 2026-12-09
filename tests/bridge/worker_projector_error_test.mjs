@@ -305,9 +305,11 @@ function projectorCore(runtime, core, replacement, nativeLoads, media) {
   };
 }
 
-for (const worker of [false, true]) {
-  for (const replacement of ['http', 'staging', 'native', 'retired', 'success']) {
-    test(`${worker ? 'worker' : 'direct'} projector replacement state after ${replacement}`, async (t) => {
+for (const [worker, cancelled] of [[false, false], [true, false], [true, true]]) {
+  const replacements = cancelled ? ['http', 'native'] : ['http', 'staging', 'native', 'retired', 'success'];
+  for (const replacement of replacements) {
+    const mode = worker ? 'worker' : 'direct';
+    test(`${mode} projector replacement state after ${cancelled ? 'cancelled ' : ''}${replacement}`, async (t) => {
       const nativeLoads = [];
       const media = [];
       let runtime;
@@ -333,7 +335,15 @@ for (const worker of [false, true]) {
             : replacement === 'staging' ? /ended before its declared byte length/
               : /Failed to load multimodal projector/;
           const options = replacement === 'http' ? { useCache: true, cacheName: 'replacement-cache' } : undefined;
-          await assert.rejects(bridge.loadMultimodalProjector(REPLACEMENT, options), message);
+          if (cancelled) {
+            const fetch = runtime._fetchWithTimeout;
+            t.mock.method(runtime, '_fetchWithTimeout', (url) => {
+              if (url === REPLACEMENT) bridge.cancel();
+              return fetch(url);
+            });
+          }
+          await assert.rejects(bridge.loadMultimodalProjector(REPLACEMENT, options),
+            cancelled ? { name: 'AbortError' } : message);
         }
         assert.deepEqual(nativeLoads, preNative ? [previousPath] : [previousPath, '/mmproj/replacement.gguf']);
         assert.equal(runtime._mmProjPath, preNative ? previousPath : success ? '/mmproj/replacement.gguf' : null);
@@ -344,6 +354,11 @@ for (const worker of [false, true]) {
         assert.equal(bridge.supportsVision(), preNative);
         assert.equal(bridge.supportsAudio(), preNative);
         assert.equal(bridge.getModelMetadata()['llamadart.webgpu.mmproj_loaded'], preNative || success ? '1' : '0');
+        if (cancelled) {
+          const metadata = bridge.getModelMetadata();
+          assert.equal(metadata['llamadart.webgpu.supports_vision'], preNative ? '1' : '0');
+          assert.equal(metadata['llamadart.webgpu.supports_audio'], preNative ? '1' : '0');
+        }
         assert.equal(bridge._loadedMmProjUrl, preNative ? PROJECTOR : success ? REPLACEMENT : null);
         assert.deepEqual(bridge._loadedMmProjOptions, preNative ? PROJECTOR_OPTIONS : undefined);
         if (worker) {
