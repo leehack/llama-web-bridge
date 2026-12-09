@@ -4,6 +4,7 @@ import type {
   CoreAssetKind,
   CoreMemoryVariant,
 } from '../llama_webgpu_bridge.d.ts';
+import { keepPublicName } from './public_name.ts';
 
 const CORE_ASSET_UNAVAILABLE = 'CORE_ASSET_UNAVAILABLE';
 export const CORE_PREFLIGHT_UNSUPPORTED = 'CORE_PREFLIGHT_UNSUPPORTED';
@@ -242,6 +243,8 @@ export class CoreAssetError extends Error implements CoreAssetErrorPayload {
     this.variant = details.variant ?? null;
   }
 }
+
+keepPublicName(CoreAssetError, 'CoreAssetError');
 
 export function resolveCoreInitTimeoutMs(timeout: number | undefined): number {
   const configured = Number(timeout);

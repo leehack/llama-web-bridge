@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reclaim 8.5 KiB in each minified text bridge bundle by disabling global esbuild `keepNames` and keeping `.name` only on public constructors and functions (#410). The image bridge and worker bundles shrink by 0.5 KiB and 1.5 KiB. Public API and error names are unchanged; internal function and class names in stack traces are now minified.
+
 ## v0.1.101 - 2026-12-09
 
 - Report whether the loaded core can cancel a fetch-backed model load (#406). `preflightCore()` returns `remoteFetchAbort`, and `supportsRemoteFetchAbort()` is `false` once a core older than `v0.1.99` or a single-thread core is loaded, in direct and worker mode (the worker posts a `core-capabilities` message). A worker load cancelled on such a core keeps `model_fetch_backend_cancel_unavailable` in `getModelMetadata()`.

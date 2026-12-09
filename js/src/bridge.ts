@@ -83,6 +83,7 @@ import type {
   WorkerRequestError,
   WorkerResponse,
 } from './worker_protocol.ts';
+import { keepPublicName } from './internal/public_name.ts';
 
 // Where a queued operation is in its lifecycle. `skipped` and `disposed` end
 // an operation that never started; the rest follow one that took the slot.
@@ -4171,3 +4172,5 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
     }
   }
 }
+
+keepPublicName(LlamaWebGpuBridge, 'LlamaWebGpuBridge');

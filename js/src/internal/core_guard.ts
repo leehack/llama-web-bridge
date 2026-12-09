@@ -1,5 +1,7 @@
 // Funnel for every call into a Wasm core, and the errors of a core that aborted.
 
+import { keepPublicName } from './public_name.ts';
+
 export const MODEL_UNLOADED_AFTER_CORE_ABORT = 'MODEL_UNLOADED_AFTER_CORE_ABORT';
 
 export const MODEL_UNLOADED_AFTER_CORE_ABORT_MESSAGE =
@@ -13,6 +15,8 @@ export class ModelUnloadedError extends Error {
     this.name = 'ModelUnloadedError';
   }
 }
+
+keepPublicName(ModelUnloadedError, 'ModelUnloadedError');
 
 /**
  * A trap or abort() surfaces as a WebAssembly.RuntimeError of the realm that

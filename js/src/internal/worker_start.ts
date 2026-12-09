@@ -1,6 +1,8 @@
 // Starting workers from a same-origin blob: wrapper where the page may not
 // construct a Worker from the script's own URL.
 
+import { keepPublicName } from './public_name.ts';
+
 export const BLOB_WORKER_BLOCKED = 'BLOB_WORKER_BLOCKED';
 export type BlobWorkerBlockReason = 'csp' | 'unavailable' | 'script';
 export type WorkerStartMode = 'direct' | 'blob';
@@ -16,6 +18,8 @@ export class BlobWorkerBlockedError extends Error {
     this.reason = reason;
   }
 }
+
+keepPublicName(BlobWorkerBlockedError, 'BlobWorkerBlockedError');
 
 function blobWorkerBlockedMessage(reason: BlobWorkerBlockReason): string {
   const why = reason === 'csp'

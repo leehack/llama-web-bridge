@@ -1,4 +1,5 @@
 import type { TextToSpeechCapabilities, TextToSpeechProgress } from '../llama_webgpu_bridge.d.ts';
+import { keepPublicName } from './public_name.ts';
 
 const STREAMING_PCM = 1 << 3;
 
@@ -12,6 +13,8 @@ export class TextToSpeechStreamingUnsupportedError extends Error {
     this.name = 'TextToSpeechStreamingUnsupportedError';
   }
 }
+
+keepPublicName(TextToSpeechStreamingUnsupportedError, 'TextToSpeechStreamingUnsupportedError');
 
 export function withTextToSpeechStreaming(
   capabilities: Omit<TextToSpeechCapabilities, 'supportsIncrementalAudio'>,

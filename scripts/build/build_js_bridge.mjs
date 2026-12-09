@@ -87,7 +87,7 @@ await Promise.all(entries.map(async ([entry, expectedImports]) => {
     platform: 'browser',
     target: ['es2022'],
     minify: true,
-    keepNames: true,
+    keepNames: false,
     sourcemap: false,
     legalComments: 'none',
     // Match tsconfig and Node's type stripping: keep every value import as written.

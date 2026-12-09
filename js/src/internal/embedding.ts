@@ -1,4 +1,5 @@
 import type { EmbedInput, EmbedPart, EmbeddingCapabilities, EmbeddingErrorCode } from '../llama_webgpu_bridge.d.ts';
+import { keepPublicName } from './public_name.ts';
 
 // Public, payload-free error codes survive the worker protocol.
 export class EmbeddingError extends Error {
@@ -9,6 +10,8 @@ export class EmbeddingError extends Error {
     this.code = code;
   }
 }
+
+keepPublicName(EmbeddingError, 'EmbeddingError');
 
 export const EMPTY_EMBEDDING_CAPABILITIES: EmbeddingCapabilities = {
   apiVersion: 1, text: false, image: false, audio: false,
