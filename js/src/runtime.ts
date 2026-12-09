@@ -295,6 +295,7 @@ export class LlamaWebGpuBridgeRuntime {
   declare _pthreadStart: WorkerStartMode;
   declare _pendingPthreadStarts: Set<PthreadWorkerStart>;
   declare _pthreadStartGeneration: number;
+  declare _coreInitAbandonWaiters: Set<() => void>;
   declare _threadPoolSizeHint: number | null;
   declare _threads: number;
   declare _threadsBatch: number;
@@ -390,6 +391,7 @@ export class LlamaWebGpuBridgeRuntime {
     this._pthreadStart = 'direct';
     this._pendingPthreadStarts = new Set();
     this._pthreadStartGeneration = 0;
+    this._coreInitAbandonWaiters = new Set();
     this._threadPoolSizeHint = Number(config.threadPoolSize) > 0
       ? Math.max(1, Math.trunc(Number(config.threadPoolSize)))
       : null;
@@ -2686,6 +2688,12 @@ export class LlamaWebGpuBridgeRuntime {
         factoryLoaded = true;
         checkNotAbandoned();
         const initTimeoutMs = this._resolveCoreInitTimeoutMs();
+        const initTimeout = new Promise<never>((_, reject) => {
+          initTimer = globalThis.setTimeout(() => {
+            initTimeoutError = new Error(`Bridge core init timeout (${initTimeoutMs}ms)`);
+            reject(initTimeoutError);
+          }, initTimeoutMs);
+        });
         candidateCore = guardCore(await Promise.race([
           retireIfAbandonedLate(Promise.resolve(moduleFactory({
           ...(pthreadStart ? { [PTHREAD_WORKER_HOOK]: pthreadStart.Worker } : {}),
@@ -2768,15 +2776,23 @@ export class LlamaWebGpuBridgeRuntime {
             retireCore(candidateCore, text);
           },
           }))),
-          new Promise((_, reject) => {
-            initTimer = globalThis.setTimeout(() => {
-              initTimeoutError = new Error(`Bridge core init timeout (${initTimeoutMs}ms)`);
-              reject(initTimeoutError);
-            }, initTimeoutMs);
-          }),
+          initTimeout,
           ...(pthreadStart ? [pthreadStart.failed] : []),
         ]) as LlamaCoreModule, (cause, stats) => this._handleCoreRetired(cause, stats));
         checkNotAbandoned();
+        if (pthreadStart?.refused()) {
+          // The refusal is classified later and `failed` rejects only then.
+          // Disposal stops the classifier, so it has to end this wait itself.
+          let wake!: () => void;
+          const abandonedWait = new Promise<void>((resolve) => { wake = resolve; });
+          this._coreInitAbandonWaiters.add(wake);
+          try {
+            await Promise.race([pthreadStart.failed, initTimeout, abandonedWait]);
+          } finally {
+            this._coreInitAbandonWaiters.delete(wake);
+          }
+          checkNotAbandoned();
+        }
         this._core = candidateCore;
         this._ownsCore = candidate.variant !== 'custom';
         this._pthreadStart = pthreadStart?.mode() ?? 'direct';
@@ -2804,7 +2820,9 @@ export class LlamaWebGpuBridgeRuntime {
         break;
       } catch (caught) {
         const error = pthreadStart && caught !== initTimeoutError ? pthreadStart.failure(caught) : caught;
-        if (this._coreRetired || isCoreRetired(candidateCore)) throw redact.error(error);
+        // A disposed runtime has no use for another core or an asset diagnosis.
+        if (this._coreRetired || isCoreRetired(candidateCore)
+          || pthreadStartGeneration !== this._pthreadStartGeneration) throw redact.error(error);
         lastError = error;
         if (candidate.variant === 'wasm64') {
           const reason = initTimeoutError && error === initTimeoutError
@@ -6275,6 +6293,7 @@ export class LlamaWebGpuBridgeRuntime {
     this._pthreadStartGeneration += 1;
     for (const start of this._pendingPthreadStarts) start.settle(false);
     this._pendingPthreadStarts.clear();
+    for (const wake of this._coreInitAbandonWaiters) wake();
 
     if (this._textToSpeechActive && this._textToSpeechDone) {
       this.cancel();
