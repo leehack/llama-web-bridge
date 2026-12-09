@@ -38,8 +38,9 @@ test('the class exposes exactly the declared methods and API version 1', () => {
     .filter((name) => name !== 'constructor' && !name.startsWith('_'))
     .sort();
   assert.deepEqual(implemented, methods);
-  assert.deepEqual(statics, ['imageGenerationApiVersion']);
+  assert.deepEqual(statics, ['imageGenerationApiVersion', 'supportsFullVaeDecode']);
   assert.equal(LlamaWebGpuImageBridge.imageGenerationApiVersion, 1);
+  assert.equal(LlamaWebGpuImageBridge.supportsFullVaeDecode, true);
 });
 
 test('the facade calls only worker methods the host answers', async () => {
@@ -94,9 +95,11 @@ import { ImageGenerationError, LlamaWebGpuImageBridge } from './image.js';
 import type { GeneratedImage, ImageGenerationCapabilities, ImageGenerationUnsupportedReason } from './image.js';
 
 export const version: 1 = LlamaWebGpuImageBridge.imageGenerationApiVersion;
+export const supportsFullVaeDecode: true = LlamaWebGpuImageBridge.supportsFullVaeDecode;
 const bridge = new LlamaWebGpuImageBridge({ assetBaseUrl: '/bridge/', cacheName: 'images' });
 export const capabilities: Promise<ImageGenerationCapabilities> = bridge.getImageGenerationCapabilities();
 export const supported = async () => (await capabilities).supported === true;
+export const fullVaeDecode = async (): Promise<boolean> => (await capabilities).fullVaeDecode;
 export const reason: ImageGenerationUnsupportedReason = 'SHADER_F16_UNAVAILABLE';
 export const prefetched = bridge.prefetchImageModel('/m.gguf', { signal: new AbortController().signal, progressCallback: (p) => p.loaded + (p.total ?? 0) });
 export const loaded = bridge.loadImageModel({ files: { model: '/m.gguf', taesd: '/taesd.safetensors' } });

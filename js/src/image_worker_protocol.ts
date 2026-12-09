@@ -44,9 +44,9 @@ export interface SerializedImageError {
 }
 
 export type ImageWorkerResponse =
-  | { type: 'ready' }
+  | { type: 'ready'; fullVaeDecode?: boolean }
   | { type: 'result'; id: number; value: unknown }
-  | { type: 'error'; id: number; error: SerializedImageError }
+  | { type: 'error'; id: number; error: SerializedImageError; stopWorker?: boolean }
   | { type: 'event'; id: number; payload: unknown }
   | { type: 'log'; level: 'log' | 'warn' | 'error'; message: string };
 

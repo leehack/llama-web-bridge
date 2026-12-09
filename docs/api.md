@@ -1994,6 +1994,12 @@ if (capabilities.supported === true) {
   first.
 - The core is fetched on the first `loadImageModel()` that passes the
   capability checks and finds its files, and is reused after an unload.
+- A failed worker handshake or a failed dynamic import of the core module
+  rejects with `WORKER_FAILED`. If the core factory fails to instantiate or
+  the core fails its compatibility checks (including `full_vae_decode: true`),
+  the load rejects with `MODEL_LOAD_FAILED`. In each case the bridge ends the
+  worker, rejects other calls in flight with `WORKER_FAILED`, and starts a
+  fresh worker on the next call.
 - Requirements: WebGPU with an adapter that has `shader-f16`, a cross-origin
   isolated page, Workers and OPFS with Web Locks. The core is wasm32 with
   pthreads (pool 4) and runs one compute thread.
@@ -2014,13 +2020,23 @@ module wrapper.
 `getImageGenerationCapabilities()` reporting `supported: true`, not on a
 release tag.
 
+### `LlamaWebGpuImageBridge.supportsFullVaeDecode`
+
+`true` in builds that support full-VAE decoding. Check it before starting the
+worker, fetching the core, or downloading model files. To use full-VAE decoding,
+first require `capabilities.supported === true`, then check that both
+`LlamaWebGpuImageBridge.supportsFullVaeDecode` and `capabilities.fullVaeDecode`
+are strictly `true`. The image generation API version remains `1`.
+
 ### `getImageGenerationCapabilities()`
 
 Probes the calling context without starting the worker or fetching the core.
-Resolves to `{ imageGenerationApiVersion: 1, supported, unsupportedReasons,
-adapter, crossOriginIsolated, worker, opfs, upstream }`. `supported` is true
-only when `unsupportedReasons` is empty. Reasons: `WEBGPU_UNAVAILABLE` (no
-`navigator.gpu`), `WEBGPU_ADAPTER_UNAVAILABLE`, `SHADER_F16_UNAVAILABLE`,
+Resolves to `{ imageGenerationApiVersion: 1, fullVaeDecode, supported,
+unsupportedReasons, adapter, crossOriginIsolated, worker, opfs, upstream }`.
+`fullVaeDecode` reports support in the bridge build even on an unsupported
+page. `supported` is true only when `unsupportedReasons` is empty. Reasons
+include `WEBGPU_UNAVAILABLE` (no `navigator.gpu`),
+`WEBGPU_ADAPTER_UNAVAILABLE`, `SHADER_F16_UNAVAILABLE`,
 `CROSS_ORIGIN_ISOLATION_REQUIRED`, `WORKER_UNAVAILABLE`, `OPFS_UNAVAILABLE`.
 `adapter` reports `shaderF16`, `isFallbackAdapter`, `vendor`, `architecture`
 and the `maxBufferSize` and `maxStorageBufferBindingSize` limits. The core
