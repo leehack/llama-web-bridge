@@ -257,6 +257,7 @@ const REMOTE_FETCH_ABORT_MESSAGE = 'Model load was cancelled.';
 const REMOTE_FETCH_CANCELLED_RC = -8;
 const WASMFS_EEXIST = 20;
 const WASMFS_ENOENT = 44;
+const CORE_INIT_ABANDONED_MESSAGE = 'Bridge core initialization was abandoned';
 
 export class LlamaWebGpuBridgeRuntime {
   declare _config: BridgeConfig;
@@ -2679,7 +2680,7 @@ export class LlamaWebGpuBridgeRuntime {
       };
       const checkNotAbandoned = () => {
         if (pthreadStartGeneration !== this._pthreadStartGeneration) {
-          throw new Error('Bridge core initialization was abandoned');
+          throw new Error(CORE_INIT_ABANDONED_MESSAGE);
         }
         pthreadStart?.checkNotAbandoned();
       };
@@ -2918,11 +2919,18 @@ export class LlamaWebGpuBridgeRuntime {
   }
 
   async _probeBackends(diagnosticUrls: Set<string>, redact: ReturnType<typeof createCoreAssetUrlRedactor>) {
+    const pthreadStartGeneration = this._pthreadStartGeneration;
     try {
       const core = await this._ensureCore(diagnosticUrls, redact);
+      if (pthreadStartGeneration !== this._pthreadStartGeneration) {
+        throw new Error(CORE_INIT_ABANDONED_MESSAGE);
+      }
       const probeResult = Number(
         await core.ccall('llamadart_webgpu_probe', 'number', [], [], { async: true }),
       );
+      if (pthreadStartGeneration !== this._pthreadStartGeneration) {
+        throw new Error(CORE_INIT_ABANDONED_MESSAGE);
+      }
       const json = core.ccall('llamadart_webgpu_backends_json', 'string', [], []);
 
       let parsed = [];
@@ -2940,7 +2948,8 @@ export class LlamaWebGpuBridgeRuntime {
       this._backendLabels = [];
       this._gpuActive = false;
       if (error instanceof BlobWorkerBlockedError || error instanceof CoreAssetError
-        || error instanceof CrossOriginIsolationError || error instanceof ModelUnloadedError) throw error;
+        || error instanceof CrossOriginIsolationError || error instanceof ModelUnloadedError
+        || pthreadStartGeneration !== this._pthreadStartGeneration) throw error;
     }
 
     return this._gpuActive;

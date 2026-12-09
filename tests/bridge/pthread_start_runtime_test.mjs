@@ -449,3 +449,34 @@ for (const memory64 of [false, true]) {
     await started;
   });
 }
+
+for (const stage of ['unclassified', 'classifying']) {
+  test(`loadModelFromUrl disposal while a refused start is ${stage} rejects at once without recreating the core`, async (t) => {
+    const state = fakeCore(t, { scriptUrl: BLOCKED, ready: 'manual', check: 'silent', wasmPrefix: WASM_PREFIX });
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const fetched = t.mock.method(globalThis, 'fetch', async () => new Response('', { status: 404 }));
+    const runtime = runtimeFor();
+    const outcome = {};
+    const started = runtime.loadModelFromUrl('https://models.test/model.gguf', { useCache: false })
+      .then(() => { outcome.loaded = true; }, (error) => { outcome.error = error; });
+    await setImmediate();
+    state.workers[0].dispatchEvent(new Event('error'));
+    if (stage === 'classifying') {
+      t.mock.timers.tick(0);
+      await setImmediate();
+    }
+    state.resolveFactory();
+    await setImmediate();
+    assert.deepEqual(outcome, {});
+
+    await runtime.dispose();
+    await setImmediate();
+
+    assert.equal(outcome.error?.message, 'Bridge core initialization was abandoned');
+    assert.equal(state.calls, 1);
+    assert.equal(fetched.mock.callCount(), 0);
+    assertRefusedCoreUnused(runtime, state);
+    assert.ok(state.checks.every((worker) => worker.terminated));
+    await started;
+  });
+}

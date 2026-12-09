@@ -268,3 +268,201 @@ test('the retirement hook ends the pthread runtime, not only its workers', () =>
   const hook = source.slice(source.indexOf("Module['llamadartRetire']"));
   assert.match(hook, /try \{\s*PThread\.terminateRuntime\(\);\s*\} catch \(_\) \{\s*PThread\.terminateAllThreads\(\);\s*\}/);
 });
+
+const ABANDONED = { message: 'Bridge core initialization was abandoned' };
+const MODEL_URL = 'https://models.test/model.gguf';
+
+function probeCore(events, handlers = {}) {
+  return {
+    ccall: (name) => {
+      events.push(name);
+      return handlers[name]?.() ?? 0;
+    },
+    llamadartRetire: () => {
+      events.push('retire-hook');
+      return { threads: 4, stagedBytes: 0 };
+    },
+  };
+}
+
+function mockModelFetch(t) {
+  return t.mock.method(globalThis, 'fetch', async () => new Response('', { status: 404 }));
+}
+
+for (const owned of [true, false]) {
+  test(`disposal during loadModelFromUrl backend probing prevents a second ${owned ? 'bridge-owned' : 'custom'} core`, async (t) => {
+    const started = Promise.withResolvers();
+    const delayed = Promise.withResolvers();
+    let calls = 0;
+    const factory = () => {
+      calls += 1;
+      started.resolve();
+      return delayed.promise;
+    };
+    globalThis.__delayedCoreFactory = factory;
+    t.after(() => { delete globalThis.__delayedCoreFactory; });
+    const fetched = mockModelFetch(t);
+    const runtime = new LlamaWebGpuBridgeRuntime({
+      allowSingleThreadCore: true,
+      ...(owned ? { coreModuleUrl: delayedCoreUrl } : { coreModuleFactory: factory }),
+    });
+    const load = assert.rejects(runtime.loadModelFromUrl(MODEL_URL, { useCache: false }), ABANDONED);
+    await started.promise;
+    await runtime.dispose();
+    const events = [];
+    delayed.resolve(fakeCore(events));
+    await load;
+
+    assert.equal(calls, 1);
+    assert.equal(runtime._core, null);
+    assert.equal(fetched.mock.callCount(), 0);
+    assert.deepEqual(events, owned ? ['retire-hook'] : []);
+  });
+}
+
+test('disposal during the loadModelFromUrl core loader import skips the factory without retrying', async (t) => {
+  const importing = Promise.withResolvers();
+  const loaded = Promise.withResolvers();
+  const factory = t.mock.fn(() => fakeCore([]));
+  globalThis.__pendingCoreLoader = { importing, loaded, factory };
+  t.after(() => { delete globalThis.__pendingCoreLoader; });
+  const source = `// loadModelFromUrl import
+    const { importing, loaded, factory } = globalThis.__pendingCoreLoader;
+    importing.resolve();
+    await loaded.promise;
+    export default factory;
+  `;
+  const fetched = mockModelFetch(t);
+  const runtime = new LlamaWebGpuBridgeRuntime({
+    allowSingleThreadCore: true,
+    coreModuleUrl: `data:text/javascript,${encodeURIComponent(source)}`,
+  });
+  const load = assert.rejects(runtime.loadModelFromUrl(MODEL_URL, { useCache: false }), ABANDONED);
+  await importing.promise;
+  await runtime.dispose();
+  loaded.resolve();
+  await load;
+
+  assert.equal(factory.mock.callCount(), 0);
+  assert.equal(runtime._core, null);
+  assert.equal(fetched.mock.callCount(), 0);
+});
+
+test('disposal during loadModelFromUrl preserves a factory rejection without retrying', async (t) => {
+  const started = Promise.withResolvers();
+  const delayed = Promise.withResolvers();
+  let calls = 0;
+  const factory = () => {
+    calls += 1;
+    started.resolve();
+    return delayed.promise;
+  };
+  const failure = new Error('factory stopped');
+  const runtime = new LlamaWebGpuBridgeRuntime({ allowSingleThreadCore: true, coreModuleFactory: factory });
+  const load = assert.rejects(runtime.loadModelFromUrl(MODEL_URL, { useCache: false }), (error) => error === failure);
+  await started.promise;
+  await runtime.dispose();
+  delayed.reject(failure);
+  await load;
+
+  assert.equal(calls, 1);
+  assert.equal(runtime._core, null);
+});
+
+test('disposal right after _ensureCore resolves skips llamadart_webgpu_probe and does not recreate the core', async (t) => {
+  const events = [];
+  const shutdown = Promise.withResolvers();
+  let calls = 0;
+  globalThis.__cachedCoreFactory = () => {
+    calls += 1;
+    return probeCore(events, { llamadart_webgpu_shutdown: () => shutdown.promise });
+  };
+  t.after(() => { delete globalThis.__cachedCoreFactory; });
+  const runtime = new LlamaWebGpuBridgeRuntime({
+    allowSingleThreadCore: true,
+    coreModuleUrl: `data:text/javascript,${encodeURIComponent('export default () => globalThis.__cachedCoreFactory();')}`,
+  });
+  await runtime._ensureCore();
+  runtime._gpuActive = true;
+  runtime._backendLabels = ['WebGPU'];
+  events.length = 0;
+
+  const load = assert.rejects(runtime.loadModelFromUrl(MODEL_URL, { useCache: false }), ABANDONED);
+  const disposal = runtime.dispose();
+  await load;
+  shutdown.resolve();
+  await disposal;
+
+  assert.equal(calls, 1);
+  assert.equal(runtime._core, null);
+  assert.equal(runtime._gpuActive, false);
+  assert.deepEqual(runtime._backendLabels, []);
+  assert.ok(!events.includes('llamadart_webgpu_probe'));
+  assert.ok(!events.includes('llamadart_webgpu_backends_json'));
+});
+
+for (const stage of ['before-probe', 'after-probe']) {
+  test(`disposal while llamadart_webgpu_probe is pending (${stage}) rejects without recreating the core`, async (t) => {
+    const events = [];
+    const probe = Promise.withResolvers();
+    const probing = Promise.withResolvers();
+    const shutdown = Promise.withResolvers();
+    let calls = 0;
+    globalThis.__probeCoreFactory = () => {
+      calls += 1;
+      return probeCore(events, {
+        llamadart_webgpu_probe: () => {
+          probing.resolve();
+          return probe.promise;
+        },
+        llamadart_webgpu_shutdown: () => (stage === 'after-probe' ? shutdown.promise : 0),
+      });
+    };
+    t.after(() => { delete globalThis.__probeCoreFactory; });
+    const fetched = mockModelFetch(t);
+    const runtime = new LlamaWebGpuBridgeRuntime({
+      allowSingleThreadCore: true,
+      coreModuleUrl: `data:text/javascript,${encodeURIComponent('export default () => globalThis.__probeCoreFactory();')}`,
+    });
+    const load = assert.rejects(runtime.loadModelFromUrl(MODEL_URL, { useCache: false }), ABANDONED);
+    await probing.promise;
+    let disposal;
+    if (stage === 'before-probe') {
+      await runtime.dispose();
+      probe.resolve(1);
+    } else {
+      disposal = runtime.dispose();
+      await setImmediate();
+      probe.resolve(1);
+      await setImmediate();
+      shutdown.resolve();
+    }
+    await load;
+    await disposal;
+
+    assert.equal(calls, 1);
+    assert.equal(runtime._core, null);
+    assert.equal(runtime._gpuActive, false);
+    assert.deepEqual(runtime._backendLabels, []);
+    assert.equal(fetched.mock.callCount(), 0);
+    assert.ok(!events.includes('llamadart_webgpu_backends_json'));
+  });
+}
+
+test('a non-disposed llamadart_webgpu_probe failure still falls back to CPU', async () => {
+  const runtime = new LlamaWebGpuBridgeRuntime({
+    allowSingleThreadCore: true,
+    coreModuleFactory: async () => ({
+      ccall: (name) => {
+        if (name === 'llamadart_webgpu_probe') throw new Error('probe failed');
+        return 0;
+      },
+    }),
+  });
+  runtime._gpuActive = true;
+  runtime._backendLabels = ['WebGPU'];
+
+  assert.equal(await runtime._probeBackends(new Set(), (value) => value), false);
+  assert.equal(runtime._gpuActive, false);
+  assert.deepEqual(runtime._backendLabels, []);
+});
