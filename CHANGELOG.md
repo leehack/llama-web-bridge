@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.1.101 - 2026-12-09
+
 - Report whether the loaded core can cancel a fetch-backed model load (#406). `preflightCore()` returns `remoteFetchAbort`, and `supportsRemoteFetchAbort()` is `false` once a core older than `v0.1.99` or a single-thread core is loaded, in direct and worker mode (the worker posts a `core-capabilities` message). A worker load cancelled on such a core keeps `model_fetch_backend_cancel_unavailable` in `getModelMetadata()`.
 - Clear the worker bridge's projector capabilities and metadata when a cancelled replacement fails during native loading.
 - Preserve Wasm heap headroom when multimodal preprocessing rejects an oversized image by deferring the resize buffer allocation.
