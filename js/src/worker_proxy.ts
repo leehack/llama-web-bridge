@@ -107,6 +107,7 @@ export class BridgeWorkerProxy {
   declare _supportsCorePreflight: boolean;
   declare _supportsCallerModelSource: boolean;
   declare _supportsRemoteFetchAbort: boolean;
+  declare _coreRemoteFetchAbort: boolean | null;
   // Cancel handles of the fetch-backed loads in flight, by call id, and the
   // operations cancelled before their handle arrived.
   declare _remoteFetchHandles: Map<number, { operationId: unknown; handle: RemoteFetchCancelHandle }>;
@@ -127,6 +128,7 @@ export class BridgeWorkerProxy {
     this._supportsCorePreflight = false;
     this._supportsCallerModelSource = false;
     this._supportsRemoteFetchAbort = false;
+    this._coreRemoteFetchAbort = null;
     this._remoteFetchHandles = new Map();
     this._remoteFetchCancelled = new Set();
     this.coreRetired = false;
@@ -212,6 +214,10 @@ export class BridgeWorkerProxy {
       }
       if (type === 'core-retired') {
         this.coreRetired = true;
+        return;
+      }
+      if (type === 'core-capabilities') {
+        if (typeof message.remoteFetchAbort === 'boolean') this._coreRemoteFetchAbort = message.remoteFetchAbort;
         return;
       }
       if (type === 'remote-fetch-cancel') {

@@ -109,6 +109,7 @@ import type { ExternalModelReader } from './internal/external_model_reader.ts';
 import { createOpfsModelDownload, evictOpfsModel, hasOpfsModel, OpfsWriteError } from './internal/opfs_model_store.ts';
 import type { OpfsModelDownload } from './internal/opfs_model_store.ts';
 import { nextTokenCandidateIds, scoredTokensFrom } from './internal/next_token_scores.ts';
+import { REMOTE_FETCH_CANCEL_UNAVAILABLE_NOTE } from './internal/remote_fetch.ts';
 import {
   parseBooleanFlag,
   parseEnumValue,
@@ -328,6 +329,7 @@ export class LlamaWebGpuBridgeRuntime {
   declare _corePreflight: CorePreflightResult | null;
   declare _coreRetired: boolean;
   declare _onCoreRetired: ((runtime: LlamaWebGpuBridgeRuntime, cause: unknown) => void) | null;
+  declare _onCoreCaps: ((remoteFetchAbort: boolean) => void) | null;
   declare _memory64FallbackReason: string | null;
   declare _preferMemory64: boolean;
   declare _modelSource: string;
@@ -441,6 +443,7 @@ export class LlamaWebGpuBridgeRuntime {
     this._coreVariant = 'uninitialized';
     this._coreRetired = false;
     this._onCoreRetired = null;
+    this._onCoreCaps = null;
     this._memory64FallbackReason = null;
     this._preferMemory64 = this._config.preferMemory64 !== false;
     this._modelSource = 'network';
@@ -1390,7 +1393,7 @@ export class LlamaWebGpuBridgeRuntime {
     }
 
     if (!handle) {
-      this._runtimeNotes.push('model_fetch_backend_cancel_unavailable');
+      this._runtimeNotes.push(REMOTE_FETCH_CANCEL_UNAVAILABLE_NOTE);
     } else if (typeof options.onRemoteFetchCancelHandle === 'function') {
       try {
         await options.onRemoteFetchCancelHandle(handle);
@@ -1398,7 +1401,7 @@ export class LlamaWebGpuBridgeRuntime {
       } catch (error) {
         throwIfAborted(operationSignal, REMOTE_FETCH_ABORT_MESSAGE);
         if ((error as Error | null)?.name === 'AbortError') throw error;
-        this._runtimeNotes.push('model_fetch_backend_cancel_unavailable');
+        this._runtimeNotes.push(REMOTE_FETCH_CANCEL_UNAVAILABLE_NOTE);
       }
     }
 
@@ -2811,7 +2814,10 @@ export class LlamaWebGpuBridgeRuntime {
           fallbackReason: memory64FallbackReason,
           loaderUrl,
           wasmUrl: locatedWasmUrl ?? candidate.wasmUrl ?? null,
+          remoteFetchAbort: threading === 'threaded'
+            && typeof candidateCore._llamadart_webgpu_remote_fetch_cancel_begin === 'function',
         };
+        this._onCoreCaps?.(this._corePreflight.remoteFetchAbort!);
         if (candidate.variant === 'wasm64') {
           this._runtimeNotes.push('core_mem64_active');
         } else if (candidate.variant === 'wasm32') {

@@ -358,8 +358,13 @@ check `externalModelReader` in the `preflightCore()` result.
 network requests are in flight, see
 [cancelling a fetch-backed load](#cancelling-a-fetch-backed-load). In worker
 mode the worker declares the same flag in its handshake; `supportsRemoteFetchAbort()`
-on an instance returns `true` in direct mode and the worker's answer in worker
-mode (`false` until the worker is ready). A bridge script and worker script from
+on an instance returns `true` until a core is loaded, then whether that core can
+cancel the load: `false` for a core older than `v0.1.99` or a single-thread core
+(`preflightCore()` reports it as `remoteFetchAbort`). In worker mode it is also
+`false` until the worker is ready, and the worker reports its core when it loads.
+A load cancelled on a core that cannot cancel it still keeps the runtime note
+`model_fetch_backend_cancel_unavailable` in `getModelMetadata()`, although the
+cancelled load otherwise leaves the previous model's metadata alone. A bridge script and worker script from
 different releases never fail a load: it runs unarmed and cancellation behaves
 as before, waiting for the whole transfer.
 
@@ -410,6 +415,7 @@ retry that import, reload the page or use a different loader URL.
 | `loaderUrl` | The selected loader URL or specifier. `null` for `coreModuleFactory`. |
 | `wasmUrl` | The Wasm URL from the explicit override, resolved assets, or the loader's `locateFile` call. `null` if unavailable. |
 | `externalModelReader` | `true` when the core reads a model on demand (JS model filesystem API version 5), which `loadModelFromSource()` needs. Absent from a bridge before this field, and from a worker script that predates it. |
+| `remoteFetchAbort` | `true` when the core can cancel a fetch-backed model load: it exports the cancel word and is threaded. `false` for an older or single-thread core. Absent from a bridge before this field, and from a worker script that predates it. |
 
 Core retirement invalidates the cached result. The next preflight initializes
 the replacement core without restoring the previous model. After `dispose()`,

@@ -65,8 +65,9 @@ function withImports(t, entries) {
   return imports;
 }
 
-function makeCore({ threaded = false, trace = [] } = {}) {
+function makeCore({ threaded = false, trace = [], cancelBegin = false } = {}) {
   const core = createStubCore();
+  if (cancelBegin) core._llamadart_webgpu_remote_fetch_cancel_begin = () => {};
   const ccall = core.ccall.bind(core);
   core.ccall = (name, ...args) => {
     if (name === 'llamadart_webgpu_supports_pthreads') return Number(threaded);
@@ -80,7 +81,7 @@ function makeCore({ threaded = false, trace = [] } = {}) {
   return core;
 }
 
-function wasmFactory({ file = wasm, fetchBinary = false, trace = [], threaded = false } = {}) {
+function wasmFactory({ file = wasm, fetchBinary = false, trace = [], threaded = false, cancelBegin = false } = {}) {
   return async ({ locateFile }) => {
     trace.push('factory');
     const url = locateFile(new URL(file).pathname.split('/').at(-1), base);
@@ -88,7 +89,7 @@ function wasmFactory({ file = wasm, fetchBinary = false, trace = [], threaded = 
       const response = await fetch(url);
       if (!response.ok) throw new WebAssembly.CompileError('wasm startup failed');
     }
-    return makeCore({ threaded, trace });
+    return makeCore({ threaded, trace, cancelBegin });
   };
 }
 
@@ -140,8 +141,9 @@ function assertResult(result, {
   loaderUrl = loader, wasmUrl = wasm, fallbackReason = null,
 } = {}) {
   // The mock cores export no JS model filesystem, so none reads models on demand.
-  const { externalModelReader, ...reported } = result;
+  const { externalModelReader, remoteFetchAbort, ...reported } = result;
   if (mode === 'direct') assert.equal(externalModelReader, false);
+  assert.equal(remoteFetchAbort, false, 'the mock cores export no remote fetch cancel');
   assert.deepEqual(reported, {
     variant, threading, execution: mode === 'direct' ? 'main-thread' : 'worker',
     fallback: fallbackReason !== null, fallbackReason, loaderUrl, wasmUrl,
@@ -190,6 +192,29 @@ test('the generated bundle exposes CoreAssetError with the bridge global', async
 });
 
 for (const mode of ['direct', 'worker']) {
+  for (const { name, threaded, cancelBegin, expected } of [
+    { name: 'a threaded core with the cancel export', threaded: true, cancelBegin: true, expected: true },
+    { name: 'a threaded core without the cancel export', threaded: true, cancelBegin: false, expected: false },
+    { name: 'a single-thread core with the cancel export', threaded: false, cancelBegin: true, expected: false },
+    { name: 'a single-thread core without the cancel export', threaded: false, cancelBegin: false, expected: false },
+  ]) {
+    test(`${mode}: preflight reports remoteFetchAbort ${expected} for ${name}`, async (t) => {
+      withImports(t, { [loader]: wasmFactory({ threaded, cancelBegin }) });
+      await withBridge(mode, config32, async (bridge, replies) => {
+        assert.equal(bridge.supportsRemoteFetchAbort(), true, 'no core is loaded yet');
+        const result = await bridge.preflightCore();
+        assert.equal(result.remoteFetchAbort, expected);
+        assert.equal(bridge.supportsRemoteFetchAbort(), expected);
+        if (mode === 'worker') {
+          assert.deepEqual(
+            replies.filter(({ type }) => type === 'core-capabilities'),
+            [{ type: 'core-capabilities', remoteFetchAbort: expected }],
+          );
+        }
+      });
+    });
+  }
+
   test(`${mode}: single-thread preflight reuses the core and downloads Wasm once`, async (t) => {
     setGlobal(t, 'crossOriginIsolated', false);
     setGlobal(t, 'MessageChannel', class {
@@ -494,7 +519,7 @@ test('preflight replaces a retired worker without restoring its previous model',
     assert.deepEqual(driver.calls().map((call) => call.method), ['preflightCore']);
     const result = {
       variant: 'wasm32', threading: 'single-thread', execution: 'main-thread',
-      fallback: false, fallbackReason: null, loaderUrl: loader, wasmUrl: wasm,
+      fallback: false, fallbackReason: null, loaderUrl: loader, wasmUrl: wasm, remoteFetchAbort: false,
     };
     driver.reply(driver.calls()[0].id, result);
     assertResult(await pending, { mode: 'worker' });

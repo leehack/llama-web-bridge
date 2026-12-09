@@ -67,6 +67,14 @@ test('native WasmFS fetch uses the complete model URL and a synthetic local moun
   assert.match(loader, /unlink\(fetch_file_path\.c_str\(\)\)/);
 });
 
+test('the core capability probe matches the native cancel export and its pthreads gate', () => {
+  assert.match(readFileSync('CMakeLists.txt', 'utf8'), /'_llamadart_webgpu_remote_fetch_cancel_begin'/);
+  const fetchFs = readFileSync('src/llama_webgpu_fetch_fs.cpp', 'utf8');
+  assert.match(fetchFs, /#if defined\(__EMSCRIPTEN_PTHREADS__\)[\s\S]*?begin_remote_fetch_cancel/);
+  const runtime = readFileSync('js/src/runtime.ts', 'utf8');
+  assert.match(runtime, /remoteFetchAbort: threading === 'threaded'\s*&& typeof candidateCore\._llamadart_webgpu_remote_fetch_cancel_begin === 'function'/);
+});
+
 test('the app-owned worker passes plain and signed model URLs intact to native fetch', async (t) => {
   stubWorkerScope(t, globalThis);
   stubModelRequests(t);

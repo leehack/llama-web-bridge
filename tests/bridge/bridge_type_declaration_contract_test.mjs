@@ -52,6 +52,7 @@ try {
       '// @ts-expect-error a handle needs a view and a token.',
       'LlamaWebGpuBridge.cancelRemoteFetch({ token: 1 });',
       'export const preflight: Promise<CorePreflightResult> = new LlamaWebGpuBridge().preflightCore();',
+      'export const preflightRemoteFetchAbort: Promise<boolean | undefined> = preflight.then((result) => result.remoteFetchAbort);',
       'export const unpackPreflight = ({ variant, threading, execution, fallbackReason }: CorePreflightResult): [CoreMemoryVariant, CoreThreadingMode, CoreExecutionMode, CoreFallbackReason | null] => [variant, threading, execution, fallbackReason];',
       'export const assetKind: CoreAssetKind = "loader";',
       'export const assetCode: CoreAssetErrorCode = "CORE_ASSET_UNAVAILABLE";',
