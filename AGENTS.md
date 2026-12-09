@@ -174,8 +174,8 @@ The scripts below live in `scripts/smoke/` unless a different path is shown.
   (`-DFILTER=gguf_init_from_file`, never a bare `gguf`, which also selects the
   model-load frames) build targets fail when `libmtmd.a` or `libggml-base.a` no
   longer define an allowed name. The GGUF parser frames and the `mtmd-image.cpp`
-  preprocessor frames stay unlisted on purpose: a rejected oversized image can
-  still leave its resize buffer (about 3 to 6 MB) in the heap. Do not widen it with
+  preprocessor frames stay unlisted on purpose. Carried patch `0004` defers
+  destination allocation until the resize validates its dimensions. Do not widen it with
   `-fexceptions` or `-fwasm-exceptions`: whole-TU catching puts `invoke_*`
   trampolines and their ASYNCIFY instrumentation on hot paths, and Wasm EH
   conflicts with ASYNCIFY.

@@ -25,10 +25,9 @@ const PROJECTOR_CASE = 'projector';
 const PROJECTOR_FAILURES = 5;
 const PROJECTOR_LEAK_TOLERANCE = 4096;
 const IMAGE_FAILURES = 20;
-// The preprocessor frames in mtmd-image.cpp stay unlisted, so a rejected 65,600 x 1
-// image leaves its resize target (65,600 x 32 x 3 bytes) in the heap. The bitmap
-// copy that add_media owns, at least 196,800 bytes, must not stay as well.
-const IMAGE_LEAK_TOLERANCE = 65600 * 32 * 3 + 64 * 1024;
+// The resize validates dimensions before allocating, and add_media frees its
+// bitmap copy. Allow only small allocator bookkeeping changes after warmup.
+const IMAGE_LEAK_TOLERANCE = 4096;
 const DEFAULT_MULTIMODAL_CACHE = '~/.cache/llama-web-bridge/multimodal-smoke-models';
 const MODEL = 'abort-smoke.gguf';
 const TRUNCATED = 'abort-smoke-truncated.gguf';
@@ -1000,7 +999,7 @@ async function runBrowserCase(settings) {
       const rejectImage = () => expectError(() => bridge.createCompletion('describe', {
         nPredict: 4, temp: 0, seed: 1, disableImageDownscale: true,
         parts: [{ type: 'image', bytes: new Uint8Array(65600 * 3), width: 65600, height: 1 }],
-      }), (error) => !/^Aborted\(/.test(error.message));
+      }), (error) => error.message.includes('Failed to preprocess multimodal media content'));
       await rejectImage();
       const warmImage = await snapshot(first.id);
       for (let i = 1; i < imageFailures; i += 1) await rejectImage();

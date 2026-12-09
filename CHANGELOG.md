@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Clear the worker bridge's projector capabilities and metadata when a cancelled replacement fails during native loading.
+- Preserve Wasm heap headroom when multimodal preprocessing rejects an oversized image by deferring the resize buffer allocation.
 
 ## v0.1.100 - 2026-12-08
 
