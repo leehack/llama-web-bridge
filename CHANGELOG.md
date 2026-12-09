@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Report whether the loaded core can cancel a fetch-backed model load (#406). `preflightCore()` returns `remoteFetchAbort`, and `supportsRemoteFetchAbort()` is `false` once a core older than `v0.1.99` or a single-thread core is loaded, in direct and worker mode (the worker posts a `core-capabilities` message). A worker load cancelled on such a core keeps `model_fetch_backend_cancel_unavailable` in `getModelMetadata()`.
 - Clear the worker bridge's projector capabilities and metadata when a cancelled replacement fails during native loading.
 - Preserve Wasm heap headroom when multimodal preprocessing rejects an oversized image by deferring the resize buffer allocation.
 - Stop the text bridge from adopting a core whose pthread worker start was refused but not yet classified (#401). Startup now waits for the classification, within `coreInitTimeoutMs`, and rejects with `BlobWorkerBlockedError`; a refused memory64 core still falls back to wasm32. Disposing a runtime during core startup no longer tries the wasm32 core or probes the Wasm URL, and a start waiting on that classification rejects at once.

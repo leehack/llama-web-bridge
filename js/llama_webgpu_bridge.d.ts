@@ -603,6 +603,11 @@ export interface CorePreflightResult {
    * (JS model filesystem API version 5). Absent from a bridge before this flag.
    */
   externalModelReader?: boolean;
+  /**
+   * The core can cancel an in-flight fetch-backed (WasmFS) model load through a shared cancel word.
+   * `false` for an older or single-thread core. Absent from a bridge or worker before this flag.
+   */
+  remoteFetchAbort?: boolean;
 }
 
 export type CoreAssetErrorCode = 'CORE_ASSET_UNAVAILABLE' | 'CORE_PREFLIGHT_UNSUPPORTED';
@@ -710,7 +715,7 @@ export class LlamaWebGpuBridge {
   unloadMultimodalProjector(): Promise<unknown>;
   supportsVision(): boolean;
   supportsAudio(): boolean;
-  /** `true` when a fetch-backed model load can be cancelled through this instance: always in direct mode, and in worker mode once the worker declares it (false until it is ready). */
+  /** `true` when a fetch-backed model load can be cancelled through this instance: in direct mode, `false` only for a loaded core that cannot cancel it (older or single-thread); in worker mode, once the worker declares it (false until it is ready) and unless its loaded core cannot. */
   supportsRemoteFetchAbort(): boolean;
   getTextToSpeechCapabilities(): Promise<TextToSpeechCapabilities>;
   synthesizeSpeech(options: TextToSpeechOptions): Promise<TextToSpeechResult>;

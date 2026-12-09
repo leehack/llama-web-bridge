@@ -2,6 +2,8 @@
 
 import type { RemoteFetchCancelHandle } from '../llama_webgpu_bridge.d.ts';
 
+export const REMOTE_FETCH_CANCEL_UNAVAILABLE_NOTE = 'model_fetch_backend_cancel_unavailable';
+
 export function isRemoteFetchCancelHandle(handle: unknown): handle is RemoteFetchCancelHandle {
   const candidate = handle as Partial<RemoteFetchCancelHandle> | null;
   return !!candidate

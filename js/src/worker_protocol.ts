@@ -30,6 +30,8 @@ export interface WorkerResponse {
   supportsCorePreflight?: boolean;
   supportsCallerModelSource?: boolean;
   supportsRemoteFetchAbort?: boolean;
+  // `core-capabilities`: whether the core the worker loaded can cancel a fetch-backed load.
+  remoteFetchAbort?: boolean;
   id?: number;
   // `remote-fetch-cancel`: the cancel handle of the fetch-backed load of call `id`.
   handle?: unknown;

@@ -1,6 +1,6 @@
 // Public bridge facade: picks the worker or direct runtime and owns the operation queue.
 
-import { cancelRemoteFetchHandle } from './internal/remote_fetch.ts';
+import { cancelRemoteFetchHandle, REMOTE_FETCH_CANCEL_UNAVAILABLE_NOTE } from './internal/remote_fetch.ts';
 import { createAbortError, throwIfAborted } from './internal/abort.ts';
 import { embeddingAssetVersion, embeddingCapabilitiesFrom, missingEmbeddingCapability, snapshotEmbedInput } from './internal/embedding.ts';
 import { NO_COMPLETION_CAPABILITIES, completionCapabilitiesFrom, requireCompletionCapabilities, resolveCompletionSamplingOptions } from './internal/completion_options.ts';
@@ -200,8 +200,10 @@ interface WorkerFallbackGlobals {
   __llamadartBridgeWorkerFallbackReason?: string;
 }
 
+const RUNTIME_NOTES_KEY = 'llamadart.webgpu.runtime_notes';
+
 function hasGenerationCpuRecovery(metadata: ModelMetadata | null | undefined) {
-  const notes = String(metadata?.['llamadart.webgpu.runtime_notes'] ?? '').split(';');
+  const notes = String(metadata?.[RUNTIME_NOTES_KEY] ?? '').split(';');
   return metadata?.['llamadart.webgpu.n_gpu_layers'] === '0'
     && notes.includes('generation_recovery_cpu_applied');
 }
@@ -249,6 +251,7 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
   declare _coreRetirements: number;
   declare _modelUnloadedAfterCoreAbort: boolean;
   declare _onCoreRetired: (() => void) | null;
+  declare _onCoreCaps: ((remoteFetchAbort: boolean) => void) | null;
   declare _bridgeWarnRecent: Map<string, number>;
   declare _operationQueueTail: Promise<unknown> | null;
   declare _activeOperation: BridgeOperation | null;
@@ -319,6 +322,7 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
     // True from a core abort that unloaded the model until a load succeeds.
     this._modelUnloadedAfterCoreAbort = false;
     this._onCoreRetired = null;
+    this._onCoreCaps = null;
     this._bridgeWarnRecent = new Map();
     this._operationQueueTail = null;
     this._activeOperation = null;
@@ -366,6 +370,7 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
       runtime._startNotes = [`worker_start_blocked:${this._workerStartBlocked}`];
     }
     runtime._onCoreRetired = (retired) => this._handleRuntimeCoreRetired(retired);
+    runtime._onCoreCaps = (remoteFetchAbort) => this._onCoreCaps?.(remoteFetchAbort);
     return runtime;
   }
 
@@ -924,7 +929,7 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
       'llamadart.webgpu.model_source': String(runtime._modelSource ?? ''),
       'llamadart.webgpu.model_cache_state': String(runtime._modelCacheState ?? ''),
       'llamadart.webgpu.model_cache_name': String(runtime._modelCacheName ?? ''),
-      'llamadart.webgpu.runtime_notes': Array.isArray(runtime._runtimeNotes)
+      [RUNTIME_NOTES_KEY]: Array.isArray(runtime._runtimeNotes)
         ? runtime._runtimeNotes.join(';')
         : '',
     };
@@ -1844,6 +1849,14 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
     }
   }
 
+  _addMetadataNote(note: string) {
+    const previousNotes = this._metadata[RUNTIME_NOTES_KEY];
+    const notes = typeof previousNotes === 'string' ? previousNotes.split(';').filter(Boolean) : [];
+    if (!notes.includes(note)) {
+      this._metadata = { ...this._metadata, [RUNTIME_NOTES_KEY]: [...notes, note].join(';') };
+    }
+  }
+
   _disableWorkerFallback(error: unknown) {
     const reason = serializeWorkerError(error);
     this._workerFallbackReason = reason;
@@ -1856,14 +1869,7 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
         this._runtime._startNotes = [note];
         this._runtime._pushRuntimeNote?.(note);
       }
-      if (!this._workerProxy) {
-        const key = 'llamadart.webgpu.runtime_notes';
-        const previousNotes = this._metadata[key];
-        const notes = typeof previousNotes === 'string' ? previousNotes.split(';').filter(Boolean) : [];
-        if (!notes.includes(note)) {
-          this._metadata = { ...this._metadata, [key]: [...notes, note].join(';') };
-        }
-      }
+      if (!this._workerProxy) this._addMetadataNote(note);
     };
     if (typeof startBlocked === 'string') {
       recordStartBlocked(startBlocked);
@@ -2043,6 +2049,17 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
     state: BridgeStateSnapshot,
   ) {
     if (operation && !this._isOperationCallbackCurrent(operation, proxy)) {
+      // A cancelled load's snapshot is dropped, but a core that could not cancel it must still say so.
+      if (
+        operation.kind === 'load-model'
+        && operation.cancelRequested
+        && this._activeOperation === operation
+        && this._lifecycleState !== 'disposed'
+        && proxy === this._workerProxy
+        && String(state?.metadata?.[RUNTIME_NOTES_KEY]).split(';').includes(REMOTE_FETCH_CANCEL_UNAVAILABLE_NOTE)
+      ) {
+        this._addMetadataNote(REMOTE_FETCH_CANCEL_UNAVAILABLE_NOTE);
+      }
       return;
     }
 
@@ -2874,7 +2891,9 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
   }
 
   supportsRemoteFetchAbort() {
-    return this._workerProxy ? this._workerProxy._supportsRemoteFetchAbort === true : true;
+    const proxy = this._workerProxy;
+    if (proxy) return proxy._supportsRemoteFetchAbort === true && proxy._coreRemoteFetchAbort !== false;
+    return this._runtime?._corePreflight?.remoteFetchAbort !== false;
   }
 
   async getTextToSpeechCapabilities() {

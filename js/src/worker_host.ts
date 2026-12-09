@@ -113,6 +113,7 @@ export function installBridgeWorkerHost() {
         // Posted when the core retires, so it reaches the facade before the
         // reply of the call that hit the abort, whatever that reply carries.
         bridge._onCoreRetired = () => self.postMessage({ type: 'core-retired' });
+        bridge._onCoreCaps = (remoteFetchAbort) => self.postMessage({ type: 'core-capabilities', remoteFetchAbort });
         self.postMessage({
           type: 'ready',
           supportsIncrementalAudio: true,

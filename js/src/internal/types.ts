@@ -78,6 +78,7 @@ export interface LlamaCoreModule {
   _free?: (ptr: number) => void;
   // Present only in builds that include decision heads.
   _llamadart_webgpu_decision_capabilities_json?: unknown;
+  _llamadart_webgpu_remote_fetch_cancel_begin?: unknown;
   // Present only in builds that apply presence penalty and Min-P.
   _llamadart_webgpu_completion_capabilities_json?: unknown;
   _llamadart_webgpu_set_next_ignore_eos?: unknown;

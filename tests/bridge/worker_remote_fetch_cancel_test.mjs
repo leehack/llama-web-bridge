@@ -4,11 +4,20 @@ import { test } from 'node:test';
 import { LlamaWebGpuBridge } from '../../js/src/bridge.ts';
 import { BridgeWorkerProxy } from '../../js/src/worker_proxy.ts';
 import { installBridgeWorkerHost } from '../../js/src/worker_host.ts';
-import { createWorkerBridge, createStubCore } from './bridge_operation_queue_fixtures.mjs';
+import {
+  createRealWorkerBridge,
+  createStubCore,
+  createWorkerBridge,
+  settleQuietly,
+  withStubWorkerEnvironment,
+  workerDriver,
+} from './bridge_operation_queue_fixtures.mjs';
 
 const MODEL = 'https://models.test/mm/tiny.gguf';
 const FETCH = 'llamadart_webgpu_load_model_from_url';
 const BEGIN = 'llamadart_webgpu_remote_fetch_cancel_begin';
+const NOTES = 'llamadart.webgpu.runtime_notes';
+const UNAVAILABLE = 'model_fetch_backend_cancel_unavailable';
 
 function newHandle(token) {
   return { view: new Int32Array(new SharedArrayBuffer(4)), token };
@@ -197,7 +206,7 @@ test('cancelRemoteFetch raises the word to the token, never lowers it, and rejec
 });
 
 // The bridge-owned worker host: the load must not enter the native call before the facade acknowledged the handle.
-async function hostLoad(t, { facadeFlag, failPost = false }) {
+async function hostLoad(t, { facadeFlag, failPost = false, exportsBegin = false }) {
   const replies = [];
   const scope = {
     postMessage(message) {
@@ -207,6 +216,7 @@ async function hostLoad(t, { facadeFlag, failPost = false }) {
   };
   stubGlobals(t, { WorkerGlobalScope: class { static [Symbol.hasInstance](value) { return value === globalThis; } }, self: scope });
   const core = createStubCore();
+  if (exportsBegin) core[`_${BEGIN}`] = () => {};
   const calls = [];
   const ccall = core.ccall.bind(core);
   let token = 0;
@@ -276,3 +286,108 @@ test('a handle the page cannot clone leaves the load unarmed instead of failing 
   assert.equal(replies.find(({ id, type }) => id === 1 && type !== 'event')?.type, 'result');
   await send({ type: 'call', id: 9, method: 'dispose' });
 });
+
+for (const exportsBegin of [true, false]) {
+  test(`the worker host reports a core ${exportsBegin ? 'with' : 'without'} the cancel export before the native fetch starts`, async (t) => {
+    const { replies, calls, send, load } = await hostLoad(t, { facadeFlag: true, exportsBegin });
+    while (!replies.some(({ type }) => type === 'remote-fetch-cancel')) {
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    }
+    assert.deepEqual(calls, [], 'the load is still waiting for the ack');
+    assert.deepEqual(
+      replies.filter(({ type }) => type === 'core-capabilities'),
+      [{ type: 'core-capabilities', remoteFetchAbort: exportsBegin }],
+    );
+    await send({ type: 'remote-fetch-ack', id: 1 });
+    await load;
+    await send({ type: 'call', id: 9, method: 'dispose' });
+  });
+}
+
+test('the proxy stores the worker core capability and the facade probe follows it', (t) => {
+  const { proxy, reply } = createProxy(t);
+  assert.equal(proxy._coreRemoteFetchAbort, null);
+
+  const bridge = createWorkerBridge({ _workerProxy: proxy });
+  assert.equal(bridge.supportsRemoteFetchAbort(), true, 'no core is loaded yet');
+  reply({ type: 'core-capabilities', remoteFetchAbort: false });
+  assert.equal(proxy._coreRemoteFetchAbort, false);
+  assert.equal(bridge.supportsRemoteFetchAbort(), false);
+  reply({ type: 'core-capabilities', remoteFetchAbort: 'yes' });
+  assert.equal(proxy._coreRemoteFetchAbort, false, 'a malformed report is ignored');
+  reply({ type: 'core-capabilities', remoteFetchAbort: true });
+  assert.equal(bridge.supportsRemoteFetchAbort(), true);
+  proxy._supportsRemoteFetchAbort = false;
+  assert.equal(bridge.supportsRemoteFetchAbort(), false, 'a worker without the handshake flag still wins');
+});
+
+// A load cancelled mid-transfer on a core that cannot cancel it still finishes, and its reply carries the note.
+function cancelledLoad(settle, { notes = UNAVAILABLE, disturb } = {}) {
+  return withStubWorkerEnvironment(async ({ workers }) => {
+    const bridge = createRealWorkerBridge();
+    const proxy = bridge._workerProxy;
+    const driver = workerDriver(proxy, workers[0]);
+    driver.ready({ supportsRemoteFetchAbort: true });
+    bridge._metadata = { [NOTES]: 'core_wasm32_active', 'llamadart.webgpu.model_bytes': '1', kept: 'yes' };
+    bridge._contextSize = 128;
+    const load = settleQuietly(bridge.loadModelFromUrl(MODEL, { forceRemoteFetchBackend: true }));
+    await driver.settle();
+    const { id } = driver.calls('loadModelFromUrl')[0];
+    bridge.cancel();
+    disturb?.(bridge);
+    settle(driver, id, {
+      metadata: { [NOTES]: notes, 'llamadart.webgpu.model_bytes': '123' },
+      contextSize: 4096, gpuActive: true, backendName: 'WebGPU',
+      supportsVision: true, supportsAudio: false, hasMultimodalProjector: false,
+    });
+    await load.catch(() => {});
+    await driver.settle();
+    const snapshot = { metadata: bridge.getModelMetadata(), contextSize: bridge.getContextSize() };
+    bridge._workerProxy = proxy;
+    bridge._lifecycleState = 'open';
+    const disposal = bridge.dispose();
+    await driver.settle();
+    for (const call of driver.calls('dispose')) driver.reply(call.id, undefined);
+    await disposal;
+    return snapshot;
+  });
+}
+
+const SETTLES = {
+  resolved: (driver, id, state) => driver.reply(id, 1, state),
+  rejected: (driver, id, state) => driver.error(id, 'aborted', state),
+};
+
+for (const [name, settle] of Object.entries(SETTLES)) {
+  test(`a cancelled worker load ${name} keeps the unarmed-cancel note without replacing the model snapshot`, async () => {
+    const { metadata, contextSize } = await cancelledLoad(settle);
+    assert.equal(metadata[NOTES], `core_wasm32_active;${UNAVAILABLE}`);
+    assert.equal(metadata['llamadart.webgpu.model_bytes'], '1');
+    assert.equal(metadata.kept, 'yes');
+    assert.equal(contextSize, 128);
+  });
+
+  test(`a cancelled worker load ${name} does not duplicate a note the facade already has`, async () => {
+    const { metadata } = await cancelledLoad(settle, {
+      disturb: (bridge) => { bridge._metadata[NOTES] = UNAVAILABLE; },
+    });
+    assert.equal(metadata[NOTES], UNAVAILABLE);
+  });
+
+  test(`a cancelled worker load ${name} that armed its cancel leaves the facade metadata alone`, async () => {
+    const { metadata } = await cancelledLoad(settle, {
+      notes: 'model_fetch_backend_cancel_armed;model_fetch_backend_cancelled',
+    });
+    assert.equal(metadata[NOTES], 'core_wasm32_active');
+  });
+
+  test(`a cancelled worker load ${name} from a replaced proxy or a disposed bridge keeps no note`, async () => {
+    for (const disturb of [
+      (bridge) => { bridge._workerProxy = {}; },
+      (bridge) => { bridge._lifecycleState = 'disposed'; },
+    ]) {
+      const { metadata } = await cancelledLoad(settle, { disturb });
+      assert.equal(metadata[NOTES], 'core_wasm32_active');
+    }
+  });
+}
