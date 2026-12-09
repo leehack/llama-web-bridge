@@ -32,6 +32,7 @@ import type {
   MultimodalProjectorLoadOptions,
   TextToSpeechOptions,
 } from './llama_webgpu_bridge.d.ts';
+import { keepPublicName } from './internal/public_name.ts';
 
 const textDecoder = new TextDecoder();
 
@@ -568,3 +569,5 @@ export function shouldAutoBootBridgeWorkerHost() {
 export function enableBridgeWorkerHost() {
   installBridgeWorkerHost();
 }
+
+keepPublicName(enableBridgeWorkerHost, 'enableBridgeWorkerHost');

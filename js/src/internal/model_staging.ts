@@ -1,6 +1,7 @@
 import type { ModelStagingErrorCode } from '../llama_webgpu_bridge.d.ts';
 import { isWebKitUserAgent } from './environment.ts';
 import type { LlamaCoreModule } from './types.ts';
+import { keepPublicName } from './public_name.ts';
 
 export const REQUIRED_JS_MODEL_STAGING_EXPORTS = [
   '_llamadart_webgpu_js_model_fs_api_version',
@@ -111,6 +112,8 @@ export class ModelStagingError extends Error {
     this.code = code;
   }
 }
+
+keepPublicName(ModelStagingError, 'ModelStagingError');
 
 export function isModelStagingErrorCode(value: unknown): value is ModelStagingErrorCode {
   return value === 'MODEL_STAGING_ALLOCATION_FAILED'

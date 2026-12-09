@@ -22,6 +22,7 @@ import type {
   ImageModelPrefetchResult,
   LlamaWebGpuImageBridgeConfig,
 } from './llama_webgpu_image_bridge.d.ts';
+import { keepPublicName } from './internal/public_name.ts';
 
 const DEFAULT_IMAGE_CACHE_NAME = 'llamadart-webgpu-image-model-cache-v1';
 
@@ -306,3 +307,5 @@ export class LlamaWebGpuImageBridge {
     });
   }
 }
+
+keepPublicName(LlamaWebGpuImageBridge, 'LlamaWebGpuImageBridge');

@@ -2,6 +2,7 @@ import type {
   ImageGenerationErrorCode,
   ImageGenerationUnsupportedReason,
 } from '../llama_webgpu_image_bridge.d.ts';
+import { keepPublicName } from './public_name.ts';
 
 export class ImageGenerationError extends Error {
   declare readonly code: ImageGenerationErrorCode;
@@ -18,6 +19,8 @@ export class ImageGenerationError extends Error {
     this.unsupportedReasons = [...unsupportedReasons];
   }
 }
+
+keepPublicName(ImageGenerationError, 'ImageGenerationError');
 
 const REASON_TEXT: Record<ImageGenerationUnsupportedReason, string> = {
   WEBGPU_UNAVAILABLE: 'this browser has no WebGPU',
