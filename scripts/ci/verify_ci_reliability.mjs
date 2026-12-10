@@ -1602,8 +1602,26 @@ function checkNpmPublication(workflow, errors) {
   ], 'restrict publication to the owner’s first attempt on main');
   includes(label, request, ['"${RELEASE_TAG}" == "v0.0.0" ]]; then'], 'reject fixture version v0.0.0');
 
+  for (const job of [environmentJob, stageJob]) {
+    const guard = workflow.jobSteps(job)[0];
+    require(isRequiredStep(guard) && guard.uses === ''
+      && /if \[\[ "\$\{GITHUB_RUN_ATTEMPT\}" != "1" \]\]; then\n[^\n]+\n exit 1\nfi/.test(shellCommands(guard.run)),
+    `${label} job ${job} must refuse any run attempt other than 1 in its first step`);
+  }
+  const retryBoundary = workflow.jobSteps(publishJob)[0];
+  const retryCommands = shellCommands(retryBoundary?.run ?? '').replaceAll(' ||\n ', ' || ');
+  const retryCondition = /^if \[\[ (.+) \]\]; then\n echo [^\n]+\n exit 1\nfi$/m.exec(retryCommands)?.[1];
+  const expectedRetryCondition = [
+    '"\${GITHUB_REPOSITORY}" != "\${BRIDGE_REPO}"', '"\${GITHUB_REF}" != "refs/heads/main"',
+    '"\${GITHUB_ACTOR}" != "leehack"', '"\${DISPATCHING_ACTOR}" != "leehack"',
+  ].join(' || ');
+  require(isRequiredStep(retryBoundary) && retryBoundary.uses === ''
+    && retryBoundary.env.DISPATCHING_ACTOR === '\${{ github.triggering_actor }}'
+    && retryCondition === expectedRetryCondition,
+  `${label} job ${publishJob} must restrict publication and its retries to the owner on main in its first step`);
+
   for (const job of [environmentJob, stageJob, publishJob]) {
-    const checkout = workflow.jobSteps(job)[0];
+    const checkout = workflow.jobSteps(job)[1];
     require(checkout?.uses.startsWith('actions/checkout@') && checkout.with.ref === '${{ github.sha }}'
       && checkout.with['persist-credentials'] === false && !has(checkout.with, 'repository'),
     `${label} job ${job} must check out the trusted workflow commit without persisting credentials`);
@@ -1645,10 +1663,24 @@ function checkNpmPublication(workflow, errors) {
     && download.with['merge-multiple'] === true,
   `${label} must transfer the verified package by immutable artifact ID`);
 
+  const proof = workflow.jobSteps(publishJob).find((step) => step.run.includes('verify-staging-attempt'));
+  require(isRequiredStep(proof) && proof.env.GH_TOKEN === '${{ github.token }}'
+    && proof.env.ARTIFACT_ID === '${{ needs.stage-and-verify-package.outputs.artifact_id }}'
+    && proof.index < download?.index,
+  `${label} must prove first-attempt staging with the default job token before downloading the package`);
+  includes(label, shellCommands(proof?.run ?? ''), [
+    'if [[ ! "${ARTIFACT_ID}" =~ ^[1-9][0-9]*$ ]]; then',
+    'gh api "repos/${BRIDGE_REPO}/actions/runs/${GITHUB_RUN_ID}/attempts/1/jobs?per_page=100"',
+    'gh api "repos/${BRIDGE_REPO}/actions/artifacts/${ARTIFACT_ID}"',
+    'node scripts/release/npm_package.mjs verify-staging-attempt',
+    '--run-id "${GITHUB_RUN_ID}" --artifact-id "${ARTIFACT_ID}" --head-sha "${GITHUB_SHA}"',
+  ], 'bind the staged artifact to the first attempt of this run');
   includes(label, publish, ['if [[ "${VERSION}" == "0.0.0" || "v${VERSION}" != "${RELEASE_TAG}" ]]; then'],
     'reject fixture version 0.0.0');
   includes(label, publish, [
     'node scripts/release/npm_package.mjs verify-tarball', 'npm --version', 'npm >= 11.5.1',
+    'jq -e --arg sha "${EXPECTED_TARBALL_SHA256}" --arg version "${VERSION}"',
+    '.tarball_integrity == $checked[0].tarball_integrity',
     '.tarball_sha256 == $sha and .tarball_sha256 == $checked[0].tarball_sha256',
   ], 're-verify the tarball and minimum npm CLI before publishing');
   require(!/(?:^|[\n;&|(`])\s*(?:npm\s+(?!--version\b|publish\b)|npx\s|pnpm\s|yarn\s|corepack\s)/.test(publish)
@@ -1668,6 +1700,7 @@ function checkNpmPublication(workflow, errors) {
   require(occurrences(workflow.runText, 'npm publish ') === 1,
     `${label} must publish only from the OIDC job`);
   includes(label, publish, [
+    '/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}"',
     'SHA512="$(node scripts/release/npm_registry_readback.mjs)"', 'gh attestation verify "${RUNNER_TEMP}/registry.tgz"',
     '--signer-workflow "${BRIDGE_REPO}/.github/workflows/publish_npm.yml"',
     '.subject == [{name: $subject, digest: {sha512: $sha}}]', '.signature.certificate.runInvocationURI == $run',

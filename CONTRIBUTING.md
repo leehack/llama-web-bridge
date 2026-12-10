@@ -668,9 +668,11 @@ query strings, and fragments before printing the location.
 ## Publish Process
 
 Releases are manual: the repository owner dispatches four workflows from
-`main`, in order, each after the previous run succeeds. Every stage is
-first-attempt-only. After a failed build or qualification, diagnose it and
-dispatch a new candidate with the same inputs.
+`main`, in order, each after the previous run succeeds. The first three stages
+and the preliminary npm jobs require the first attempt. See
+[npm publication retries](#npm-publication-retries) for retrying the final job.
+After a failed build or qualification, diagnose it and dispatch a new candidate
+with the same inputs.
 Use one correlation ID for the first three stages, 1–128 characters of `A-Za-z0-9._:-`
 starting alphanumeric, such as `manual-v0.1.83`. The input keeps its historical
 name `orchestrator_correlation_id` because published manifests and release
@@ -858,8 +860,25 @@ under the same 30-minute deadline. It backs off from 15 to 60 seconds for 404s,
 transient server failures, and transient network errors. Metadata or digest
 mismatches fail immediately. The workflow verifies the tarball's digests, the
 `latest` tag, and signed provenance before uploading a
-`bridge-npm-publication-outcome` receipt. If publication succeeds and readback
-fails, check the existing version and its provenance on npm.
+`bridge-npm-publication-outcome` receipt.
+
+### npm publication retries
+
+The `validate-request`, `verify-npm-environment`, and `stage-and-verify-package`
+jobs run only on the first attempt. If any of these jobs fails or is rerun,
+that workflow run can no longer publish, even if the job succeeded on the
+first attempt. Dispatch `publish_npm.yml` again. **Re-run all jobs** fails
+the first-attempt check.
+
+If `publish-npm` fails before or during publication, fix the cause and use
+**Re-run failed jobs**. Only the repository owner can retry from `main`. The
+job verifies its first-attempt staging record and artifact metadata before
+downloading the same artifact by ID. It rechecks the tarball digests and
+publication environment, requires the registry to return HTTP 404 for the
+version, and verifies provenance for the attempt that published.
+
+If npm accepted the publish and only readback failed, check the published
+version and its provenance on npm.
 
 ## CI change selection and compiler cache
 

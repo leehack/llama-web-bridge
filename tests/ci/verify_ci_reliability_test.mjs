@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -914,6 +914,13 @@ console.log('CI reliability verifier tests passed');
     ['name: ${{ needs.verify-npm-environment.outputs.environment_name }}', 'name: another-environment',
       'must depend on the verified environment and staged artifact'],
     ['merge-multiple: true', 'merge-multiple: false', 'must transfer the verified package by immutable artifact ID'],
+    ['artifact-ids: ${{ needs.stage-and-verify-package.outputs.artifact_id }}', 'name: verified-npm-package',
+      'must transfer the verified package by immutable artifact ID'],
+    ['jq -e --arg sha "${EXPECTED_TARBALL_SHA256}"', 'jq -e --arg sha ""',
+      'must re-verify the tarball and minimum npm CLI before publishing'],
+    ['.tarball_integrity == $checked[0].tarball_integrity', 'true',
+      'must re-verify the tarball and minimum npm CLI before publishing'],
+    ['/attempts/${GITHUB_RUN_ATTEMPT}', '/attempts/1', 'must read back exact registry bytes and provenance'],
     ['NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/npm-oidc-user.npmrc', 'NPM_CONFIG_USERCONFIG: /dev/null',
       'must isolate npm user and global configuration with distinct paths'],
     ['--provenance --access public', '--access public', 'must publish the exact tarball with OIDC'],
@@ -965,6 +972,95 @@ console.log('CI reliability verifier tests passed');
   }), 'publish_assets.yml must declare read-only top-level permissions');
 }
 
+test('npm publication retries only publish the first attempt package', (t) => {
+  const workflow = parseYaml(read('.github/workflows/publish_npm.yml'));
+  const runId = '44973583662';
+  const artifactId = '14734128295';
+  const headSha = 'f266d06c3d997831ae10c578c562244ed6e4e63f';
+  const job = {
+    id: 137058465254,
+    name: 'stage-and-verify-package',
+    run_id: Number(runId),
+    run_attempt: 1,
+    head_sha: headSha,
+    status: 'completed',
+    conclusion: 'success',
+    started_at: '2026-11-22T01:54:18Z',
+    completed_at: '2026-11-22T01:55:39Z',
+  };
+  const artifact = {
+    id: Number(artifactId),
+    name: 'verified-npm-package',
+    expired: false,
+    created_at: '2026-11-22T01:55:35Z',
+    workflow_run: { id: Number(runId), head_sha: headSha },
+  };
+  const dir = mkdtempSync(path.join(tmpdir(), 'laneD-group2-npm-rerun-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(path.join(dir, 'bin'));
+  writeFileSync(path.join(dir, 'bin/gh'), `#!/usr/bin/env bash
+case "$*" in
+  "api repos/leehack/llama-web-bridge/actions/runs/${runId}/attempts/1/jobs?per_page=100") cat "$FAKE_JOBS" ;;
+  "api repos/leehack/llama-web-bridge/actions/artifacts/${artifactId}") cat "$FAKE_ARTIFACT" ;;
+  *) echo "unexpected gh call: $*" >&2; exit 64 ;;
+esac
+`);
+  chmodSync(path.join(dir, 'bin/gh'), 0o755);
+  const base = {
+    ...process.env,
+    PATH: `${path.join(dir, 'bin')}:${process.env.PATH}`, RUNNER_TEMP: dir,
+    BRIDGE_REPO: workflow.env.BRIDGE_REPO, GITHUB_REPOSITORY: 'leehack/llama-web-bridge', GITHUB_REF: 'refs/heads/main',
+    GITHUB_ACTOR: 'leehack', DISPATCHING_ACTOR: 'leehack', GITHUB_RUN_ID: runId, GITHUB_SHA: headSha, ARTIFACT_ID: artifactId,
+  };
+  const run = (step, env) => spawnSync('bash', ['-c', step.run], { cwd: ROOT, encoding: 'utf8', env: { ...base, ...env } });
+  const payload = (name, value) => {
+    const file = path.join(dir, name);
+    writeFileSync(file, JSON.stringify(value));
+    return file;
+  };
+  const jobs = (...list) => ({ total_count: list.length, jobs: list });
+
+  for (const name of ['verify-npm-environment', 'stage-and-verify-package']) {
+    const [guard] = workflow.jobs[name].steps;
+    assert.equal(typeof guard?.run, 'string', `${name} must start with a first-attempt guard`);
+    assert.equal(run(guard, { GITHUB_RUN_ATTEMPT: '1' }).status, 0, name);
+    const rerun = run(guard, { GITHUB_RUN_ATTEMPT: '2' });
+    assert.equal(rerun.status, 1, name);
+    assert.match(rerun.stderr, /first-attempt-only/);
+  }
+  const steps = workflow.jobs['publish-npm'].steps;
+  const [boundary] = steps;
+  assert.equal(typeof boundary?.run, 'string', 'publish-npm must start with the retry boundary');
+  for (const attempt of ['1', '2', '3']) assert.equal(run(boundary, { GITHUB_RUN_ATTEMPT: attempt }).status, 0, attempt);
+  for (const env of [{ DISPATCHING_ACTOR: 'other' }, { GITHUB_ACTOR: 'other' }, { GITHUB_REF: 'refs/heads/topic' },
+    { GITHUB_REPOSITORY: 'fork/llama-web-bridge' }]) {
+    assert.equal(run(boundary, { GITHUB_RUN_ATTEMPT: '2', ...env }).status, 1, JSON.stringify(env));
+  }
+  const proof = steps.find((step) => step.run?.includes('verify-staging-attempt'));
+  assert.ok(proof, 'publish-npm must prove first-attempt staging');
+  const good = { FAKE_JOBS: payload('jobs.json', jobs(job)), FAKE_ARTIFACT: payload('artifact.json', artifact) };
+  for (const attempt of ['1', '3']) {
+    const ok = run(proof, { GITHUB_RUN_ATTEMPT: attempt, ...good });
+    assert.equal(ok.status, 0, ok.stderr);
+  }
+  const restaged = { ...artifact, created_at: '2026-11-22T02:01:40Z' };
+  const deniedCases = [
+    ['staging failed on attempt 1 and passed on a rerun', {
+      FAKE_JOBS: payload('failed.json', jobs({ ...job, conclusion: 'failure' })),
+      FAKE_ARTIFACT: payload('late.json', restaged),
+    }, /did not succeed on the first attempt/],
+    ['a rerun uploaded the artifact', {
+      ...good, FAKE_ARTIFACT: payload('late2.json', restaged),
+    }, /was not uploaded by the first-attempt staging job/],
+    ['no staged artifact ID', { ...good, ARTIFACT_ID: '' }, /staged artifact ID is missing or invalid/],
+  ];
+  for (const [label, env, expected] of deniedCases) {
+    const denied = run(proof, { GITHUB_RUN_ATTEMPT: '2', ...env });
+    assert.equal(denied.status, 1, label + ': ' + denied.stderr);
+    assert.match(denied.stderr, expected, label);
+  }
+});
+
 test('release workflow jobs build and qualify in parallel with first-attempt guards', () => {
   const candidate = parseYaml(read(CANDIDATE_PATH)).jobs;
   assert.deepEqual(candidate['build-core']?.strategy.matrix.variant, ['wasm32', 'wasm64', 'wasm32_st', 'wasm64_st']);
@@ -986,6 +1082,42 @@ function checkReleaseWorkflowMutation(workflowPath, mutate, expected) {
   mutate(workflow.jobs);
   assertRejected(collectRepositoryErrors({ [workflowPath]: stringifyYaml(workflow) }), expected);
 }
+
+test('npm workflow verification requires and orders the retry gates', () => {
+  const npmPath = '.github/workflows/publish_npm.yml';
+  const changePublish = (mutate, expected) => checkReleaseWorkflowMutation(npmPath,
+    (jobs) => mutate(jobs['publish-npm'].steps), expected);
+  for (const job of ['verify-npm-environment', 'stage-and-verify-package']) {
+    checkReleaseWorkflowMutation(npmPath, (jobs) => {
+      const [guard] = jobs[job].steps;
+      assert.ok(guard.run?.includes('"${GITHUB_RUN_ATTEMPT}" != "1"'));
+      guard.run = guard.run.replace('"${GITHUB_RUN_ATTEMPT}" != "1"', '"${GITHUB_RUN_ATTEMPT}" == "0"');
+    }, `job ${job} must refuse any run attempt other than 1 in its first step`);
+  }
+  changePublish(([boundary]) => {
+    boundary.run = boundary.run.replace(' || "${DISPATCHING_ACTOR}" != "leehack"', '');
+  }, 'must restrict publication and its retries to the owner on main');
+  for (const [original, replacement] of [[' ||', ' &&'], ['exit 1', 'exit 0']]) {
+    changePublish(([boundary]) => {
+      assert.ok(boundary.run.includes(original));
+      boundary.run = boundary.run.replaceAll(original, replacement);
+    }, 'must restrict publication and its retries to the owner on main');
+  }
+  changePublish((steps) => {
+    const proof = steps.find((step) => step.run?.includes('verify-staging-attempt'));
+    proof.run = proof.run.replace('attempts/1/jobs', 'attempts/${GITHUB_RUN_ATTEMPT}/jobs');
+  }, 'must bind the staged artifact to the first attempt of this run');
+  changePublish((steps) => {
+    const proof = steps.find((step) => step.run?.includes('verify-staging-attempt'));
+    proof.env.ARTIFACT_ID = '1';
+  }, 'must prove first-attempt staging with the default job token before downloading the package');
+  changePublish((steps) => {
+    const index = steps.findIndex((step) => step.run?.includes('verify-staging-attempt'));
+    const [proof] = steps.splice(index, 1);
+    const download = steps.findIndex((step) => step.uses?.startsWith('actions/download-artifact@'));
+    steps.splice(download + 1, 0, proof);
+  }, 'must prove first-attempt staging with the default job token before downloading the package');
+});
 
 test('candidate rejects a missing or optional patch issue link check', () => {
   const stepName = 'Verify release patch issue links';
