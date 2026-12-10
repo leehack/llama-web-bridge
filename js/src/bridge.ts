@@ -83,6 +83,7 @@ import type {
   WorkerRequestError,
   WorkerResponse,
 } from './worker_protocol.ts';
+import { MultimodalWorkerUnsupportedError } from './internal/multimodal.ts';
 import { keepPublicName } from './internal/public_name.ts';
 
 // Where a queued operation is in its lifecycle. `skipped` and `disposed` end
@@ -2613,6 +2614,19 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
     }
   }
 
+  _forgetRejectedProjector() {
+    this._loadedMmProjUrl = null;
+    this._loadedMmProjOptions = undefined;
+    this._supportsVision = false;
+    this._supportsAudio = false;
+    this._metadata = {
+      ...this._metadata,
+      'llamadart.webgpu.mmproj_loaded': '0',
+      'llamadart.webgpu.supports_vision': '0',
+      'llamadart.webgpu.supports_audio': '0',
+    };
+  }
+
   async loadMultimodalProjector(url: string, options?: MultimodalProjectorLoadOptions) {
     return this._runExclusive(
       () => this._loadMultimodalProjectorUnlocked(url, options),
@@ -2654,6 +2668,17 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
         this._rememberLoadedMmProj(url, cacheOptions);
         return result;
       } catch (error) {
+        if (this._isCpuModelMode() && serializeWorkerError(error).includes('Maximum call stack size exceeded')) {
+          rejectedReplacement = true;
+          this._forgetRejectedProjector();
+          // An overflow unwinds native frames without cleanup, so that core cannot be reused.
+          try {
+            await this._replaceWorkerProxyForMultimodalCpuMode();
+          } catch (_) {
+            this._throwIfDisposed();
+          }
+          throw new MultimodalWorkerUnsupportedError();
+        }
         const retired = isCoreRetiredError(error);
         const hasProjector = (error as WorkerRequestError | null)?.state?.hasMultimodalProjector;
         if (retired || (proxy === this._workerProxy && this._loadedMmProjUrl !== null && typeof hasProjector === 'boolean')) {
@@ -2661,16 +2686,7 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
           // a projector that survived staging or replay one native loading freed.
           rejectedReplacement = true;
           if (retired || !hasProjector) {
-            this._loadedMmProjUrl = null;
-            this._loadedMmProjOptions = undefined;
-            this._supportsVision = false;
-            this._supportsAudio = false;
-            this._metadata = {
-              ...this._metadata,
-              'llamadart.webgpu.mmproj_loaded': '0',
-              'llamadart.webgpu.supports_vision': '0',
-              'llamadart.webgpu.supports_audio': '0',
-            };
+            this._forgetRejectedProjector();
           }
         }
         throw error;
