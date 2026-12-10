@@ -132,10 +132,17 @@ failure during load, `loadModelFromUrl()` rejects and the core stays usable for
 another load. If the failed load released the previous model, load a model
 again before running inference.
 
-If llama.cpp rejects a multimodal projector or cannot read its GGUF,
-`loadMultimodalProjector()` rejects with an error that starts with `Failed to
-load multimodal projector`, and the core and its worker stay in place. Load a
-valid projector before using media again.
+If llama.cpp rejects a multimodal projector it has read,
+`loadMultimodalProjector()` rejects with an `Error` whose message starts with
+`Failed to load multimodal projector`.
+
+If an external reader (OPFS or Cache Storage) fails to read the projector and
+the retry also fails to read it, `loadMultimodalProjector()` rejects with a
+`ModelStagingError` with code `MODEL_READ_FAILED` and a message starting with
+`Failed to read the multimodal projector:`.
+
+In both cases, the core and its worker stay usable. Load a valid projector
+before using media again.
 
 The bridge retires a core after its native abort callback or a
 `WebAssembly.RuntimeError`. It stops calling that core, ends its pthread
