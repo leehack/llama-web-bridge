@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
+import { writeFile } from 'node:fs/promises';
+import path from 'node:path';
 import test from 'node:test';
 
 import {
-  parseArgs, renameProjectorTensor, renderHarness, renderInstrumentedCore, selectCases,
+  parseArgs, renameProjectorTensor, renderHarness, renderInstrumentedCore, runDist, selectCases,
 } from '../../scripts/smoke/core_abort_recovery.mjs';
+import { REQUIRED_ARTIFACTS, withTempDir } from '../../scripts/smoke/support.mjs';
 
 test('abort recovery smoke defaults to every runtime mode on the threaded wasm32 core', () => {
   const args = parseArgs([]);
@@ -93,3 +96,51 @@ test('the projector harness page embeds the projector fixtures', () => {
   assert.match(page, /"projector":\{"failures":5,"leakTolerance":4096\}/);
   assert.match(page, /if \(scenario === 'projector'\)/);
 });
+
+async function withTimedCases(testCases) {
+  await withTempDir('core-abort-budget-test-', async (dist) => {
+    const model = path.join(dist, 'model.gguf');
+    await Promise.all([...REQUIRED_ARTIFACTS.map((file) => path.join(dist, file)), model]
+      .map((file) => writeFile(file, '')));
+    await testCases((elapsedMs, timeoutMs = 90000, payload = { ok: true, parity: { tokens: [42] } }) => {
+      let clock = 0;
+      const args = parseArgs(['--timeout-ms', String(timeoutMs)]);
+      const cases = [{ scenario: 'parity', worker: false, staging: false }];
+      return runDist(args, dist, model, cases, null, {
+        now: () => clock,
+        launchBrowser: async () => ({
+          close: async () => {},
+          newContext: async () => ({
+            close: async () => {},
+            newPage: async () => ({
+              on() {},
+              async goto() { clock += elapsedMs; },
+              async evaluate() { return { ...payload }; },
+            }),
+          }),
+        }),
+      });
+    });
+  });
+}
+
+test('runDist rejects passing cases over half the default timeout', () => withTimedCases(async (runCase) => {
+  for (const elapsedMs of [70000, 66000, 45001]) {
+    await assert.rejects(runCase(elapsedMs), {
+      message: `default-wasm32-direct-parity: passed in ${elapsedMs}ms, exceeding half of --timeout-ms (45000ms of 90000ms)`,
+    });
+  }
+}));
+
+test('runDist accepts the half-timeout boundary and keeps parity results deterministic', () => withTimedCases(async (runCase) => {
+  const expected = { 'default-wasm32-direct-parity': { tokens: [42] } };
+  assert.deepEqual(await runCase(44999), expected);
+  assert.deepEqual(await runCase(45000), expected);
+  assert.deepEqual(await runCase(60000, 120000), expected);
+  await assert.rejects(runCase(60001, 120000), /60001ms.*--timeout-ms \(60000ms of 120000ms\)/);
+}));
+
+test('runDist reports the browser error when a slow case fails', () => withTimedCases(async (runCase) => {
+  await assert.rejects(runCase(70000, 90000, { ok: false, error: 'native regression', events: ['failed to load'] }),
+    /default-wasm32-direct-parity: native regression\n\["failed to load"\]/);
+}));

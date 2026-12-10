@@ -1163,7 +1163,17 @@ async function stageProjectorFixtures(projectorFiles, webRoot) {
   await fsp.writeFile(path.join(webRoot, MMPROJ_MISSING_TENSOR), renameProjectorTensor(mmproj));
 }
 
-async function runDist(args, distDir, modelPath, cases, projectorFiles = null) {
+export function assertCaseDuration(key, elapsedMs, timeoutMs) {
+  const maxAllowedMs = timeoutMs / 2;
+  if (elapsedMs > maxAllowedMs) {
+    assert.fail(`${key}: passed in ${Math.ceil(elapsedMs)}ms, exceeding half of --timeout-ms (${maxAllowedMs}ms of ${timeoutMs}ms)`);
+  }
+}
+
+export async function runDist(args, distDir, modelPath, cases, projectorFiles = null, {
+  launchBrowser = async (options) => (await import('playwright')).chromium.launch(options),
+  now = () => performance.now(),
+} = {}) {
   const single = args.threading === 'single';
   const memory64 = args.memoryMode === 'wasm64';
   const coreName = 'llama_webgpu_core' + (memory64 ? '_mem64' : '') + (single ? '_st' : '');
@@ -1181,8 +1191,7 @@ async function runDist(args, distDir, modelPath, cases, projectorFiles = null) {
     await fsp.writeFile(path.join(webRoot, 'core-frame.html'),
       '<script>window.loadCoreFactory = import("/instrumented-core.js").then(module => module.default)</script>');
     return withServer(webRoot, async (url) => {
-      const { chromium } = await import('playwright');
-      const browser = await chromium.launch({ args: webGpuLaunchArgs(process.platform, { sharedArrayBuffer: !single }) });
+      const browser = await launchBrowser({ args: webGpuLaunchArgs(process.platform, { sharedArrayBuffer: !single }) });
       try {
         const results = {};
         for (const { scenario, worker, staging } of cases) {
@@ -1201,6 +1210,7 @@ async function runDist(args, distDir, modelPath, cases, projectorFiles = null) {
               },
             } : {}),
           }));
+          const startedAt = now();
           const payload = await runPollingPlaywright(url, args.timeoutMs, args.artifactsDir, {
             artifactPrefix: key,
             // The polling helper owns the page and closes its context after each case.
@@ -1209,6 +1219,7 @@ async function runDist(args, distDir, modelPath, cases, projectorFiles = null) {
             stagePrefix: key,
           });
           assert.equal(payload.ok, true, `${key}: ${payload.error || payload.disposeError}\n${JSON.stringify(payload.events)}`);
+          assertCaseDuration(key, now() - startedAt, args.timeoutMs);
           results[key] = scenario === 'parity' ? payload.parity : scenario === PROJECTOR_CASE ? payload.growth
             : scenario === GGUF_CASE ? { leakedDescriptors: payload.leakedDescriptors } : {
             pthreadsCreated: payload.pthreadsCreated,
