@@ -692,7 +692,12 @@ Before dispatching `bridge_candidate.yml` for `vX.Y.Z`, merge a release-prep
 PR that moves the changelog entries under `## Unreleased` to
 `## vX.Y.Z - YYYY-MM-DD` using the planned release date. Keep an empty
 `## Unreleased` at the top. Set the candidate's `bridge_source_sha` to a
-commit on `main` that includes the changelog update.
+commit on `main` that includes the changelog update and the candidate gate.
+The candidate and npm publication check the committed `CHANGELOG.md` with
+`scripts/release/contract.mjs validate-changelog`. It must use LF line endings
+and have exactly one `## <release_tag> - YYYY-MM-DD` section for the release tag
+with a real calendar date and release notes. The candidate runs the validator
+from `bridge_source_sha`.
 
 The candidate builds its JavaScript wrappers with the selected release tag and
 checks `LlamaWebGpuBridge.version` in Chromium before loading a core. Asset and

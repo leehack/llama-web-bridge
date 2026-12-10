@@ -1143,6 +1143,76 @@ export function readPreviousManifest(path) {
   return [releaseTag, upstreamTag, requireCommit(bridgeCommit, 'bridge_commit')];
 }
 
+const CHANGELOG_DATE_RE = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/u;
+
+function changelogContent(text) {
+  let fence = null;
+  let inComment = false;
+  // Only LF starts a new line in the committed blob.
+  return text.split('\n').map((line) => {
+    const marker = /^ {0,3}(`{3,}|~{3,})([\s\S]*)$/.exec(line);
+    if (fence !== null) {
+      const closes = marker && marker[1][0] === fence[0] && marker[1].length >= fence.length
+        && /^[ \t]*$/.test(marker[2]);
+      if (closes) fence = null;
+      return { heading: null, hasNotes: !closes && line.trim() !== '' };
+    }
+    if (!inComment && marker && (marker[1][0] === '~' || !marker[2].includes('`'))) {
+      fence = marker[1];
+      return { heading: null, hasNotes: false };
+    }
+
+    const heading = !inComment && line.startsWith('## ') ? line : null;
+    let visible = '';
+    let offset = 0;
+    while (offset < line.length) {
+      const delimiter = inComment ? '-->' : '<!--';
+      const index = line.indexOf(delimiter, offset);
+      if (!inComment) visible += line.slice(offset, index === -1 ? line.length : index);
+      if (index === -1) break;
+      inComment = !inComment;
+      offset = index + delimiter.length;
+    }
+    return { heading, hasNotes: visible.trim() !== '' && !/^ {0,3}#{3,6}(?:[ \t]|$)/.test(visible) };
+  });
+}
+
+export function validateChangelogRelease(changelogPath, releaseTag) {
+  const { tag } = parseReleaseTag(releaseTag);
+  let text;
+  try {
+    text = pyDecodeUtf8(pyReadBytes(changelogPath));
+  } catch (error) {
+    if (isPyException(error, 'OSError', 'UnicodeDecodeError')) {
+      throw new ContractError(`could not read changelog: ${error.message}`, { cause: error });
+    }
+    throw error;
+  }
+  if (text.includes('\r')) throw new ContractError('changelog must use LF line endings; found a carriage return');
+  const lines = changelogContent(text);
+  const heading = `## ${tag}`;
+  const prefix = `${heading} - `;
+  const headings = [];
+  lines.forEach(({ heading: line }, index) => {
+    if (line === heading || line?.startsWith(`${heading} `)) headings.push(index);
+  });
+  if (headings.length === 0) {
+    throw new ContractError(`changelog has no section for ${tag}; expected a "${prefix}YYYY-MM-DD" heading`);
+  }
+  if (headings.length > 1) throw new ContractError(`changelog has ${headings.length} sections for ${tag}; expected exactly one`);
+  const [index] = headings;
+  const releaseHeading = lines[index].heading;
+  const date = releaseHeading.startsWith(prefix) ? releaseHeading.slice(prefix.length) : '';
+  if (!CHANGELOG_DATE_RE.test(date) || pyStrptimeUtc(`${date}T00:00:00Z`) === null) {
+    throw new ContractError(`changelog heading for ${tag} must be exactly "${prefix}YYYY-MM-DD" with a real date, got ${pyRepr(releaseHeading)}`);
+  }
+  const nextHeading = lines.findIndex((line, at) => at > index && line.heading !== null);
+  if (!lines.slice(index + 1, nextHeading === -1 ? lines.length : nextHeading).some((line) => line.hasNotes)) {
+    throw new ContractError(`changelog section for ${tag} is empty`);
+  }
+  return { release_tag: tag, release_date: date };
+}
+
 const required = (flag, type = 'str') => ({ flag, required: true, type });
 
 export const COMMANDS = Object.freeze({
@@ -1203,6 +1273,7 @@ export const COMMANDS = Object.freeze({
   // exit status 1 otherwise.
   'require-correlation-id': { options: [required('--orchestrator-correlation-id')] },
   'require-repository': { options: [required('--repository'), required('--field')] },
+  'validate-changelog': { options: [required('--changelog', 'path'), required('--release-tag')] },
   'validate-upstream-pin': {
     options: [
       required('--pin-file', 'path'),
@@ -1279,6 +1350,8 @@ function runCommand(command, args, write) {
       emscriptenVersion: args.emscriptenVersion,
       nativeCommit: args.nativeCommit,
     })));
+  } else if (command === 'validate-changelog') {
+    write(dumps(validateChangelogRelease(args.changelog, args.releaseTag)));
   } else if (command === 'require-correlation-id') {
     requireCorrelationId(args.orchestratorCorrelationId);
   } else if (command === 'require-repository') {

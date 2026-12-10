@@ -1424,3 +1424,22 @@ test('candidate builds the SD core once from the pinned checkout and verifies it
   checkReleaseWorkflowMutation(CANDIDATE_PATH, (jobs) => { jobs['build-sd-core'].needs = []; },
     'gate-and-package must depend on validate-inputs, validate-js, build-core and build-sd-core');
 });
+
+test('release workflows require the changelog at the committed source', () => {
+  const npmPath = '.github/workflows/publish_npm.yml';
+  for (const [workflowPath, job, diagnostic] of [
+    [CANDIDATE_PATH, 'validate-inputs', 'must require a changelog section for the release tag at the candidate source'],
+    [npmPath, 'stage-and-verify-package', 'must require the release changelog section at the signed source commit'],
+  ]) {
+    checkReleaseWorkflowMutation(workflowPath, (jobs) => {
+      const step = jobs[job].steps.find((entry) => entry.run?.includes('validate-changelog'));
+      assert.ok(step, job + ' must run the changelog gate');
+      step.run = step.run.split('\n').filter((line) => !line.includes('validate-changelog')
+        && !line.includes('--changelog')).join('\n');
+    }, diagnostic);
+  }
+  checkReleaseWorkflowMutation(npmPath, (jobs) => {
+    const step = jobs['stage-and-verify-package'].steps.find((entry) => entry.run?.includes('validate-changelog'));
+    step.run = step.run.replace('git show "${SOURCE}:CHANGELOG.md"', 'git show "${GITHUB_SHA}:CHANGELOG.md"');
+  }, 'must require the release changelog section at the signed source commit');
+});

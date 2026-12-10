@@ -1675,6 +1675,15 @@ function checkNpmPublication(workflow, errors) {
     'node scripts/release/npm_package.mjs verify-staging-attempt',
     '--run-id "${GITHUB_RUN_ID}" --artifact-id "${ARTIFACT_ID}" --head-sha "${GITHUB_SHA}"',
   ], 'bind the staged artifact to the first attempt of this run');
+  const changelogIndex = workflow.stepIndex(stageJob, (step) => step.run.includes('validate-changelog'));
+  includes(label, stage, [
+    'git show "${SOURCE}:CHANGELOG.md" > "${RUNNER_TEMP}/CHANGELOG.md"',
+    `${RELEASE_CONTRACT_COMMAND} validate-changelog --changelog "\${RUNNER_TEMP}/CHANGELOG.md" --release-tag "\${RELEASE_TAG}"`,
+  ], 'require the release changelog section at the signed source commit');
+  require(changelogIndex !== -1
+    && changelogIndex < workflow.stepIndex(stageJob, (step) => step.run.includes('npm_package.mjs stage')),
+  `${label} must check the release changelog before staging the package`);
+
   includes(label, publish, ['if [[ "${VERSION}" == "0.0.0" || "v${VERSION}" != "${RELEASE_TAG}" ]]; then'],
     'reject fixture version 0.0.0');
   includes(label, publish, [
@@ -1739,6 +1748,10 @@ function checkCandidateAndQualification({ candidate, qualification, publish }, e
       `${candidate.path} job ${job} must validate the request boundary and refuse any run attempt other than 1`,
     );
   }
+  check.includes(candidate.path, shellCommands(candidate.jobRunText('validate-inputs')), [
+    'git show "${BRIDGE_SOURCE_SHA}:CHANGELOG.md" > "${RUNNER_TEMP}/CHANGELOG.md"',
+    `${RELEASE_CONTRACT_COMMAND} validate-changelog --changelog "\${RUNNER_TEMP}/CHANGELOG.md" --release-tag "\${RELEASE_TAG}"`,
+  ], 'require a changelog section for the release tag at the candidate source');
   check.require(
     (candidate.jobRunText('build-core').match(/\.\/scripts\/build\/build_bridge\.sh\b/g) ?? []).length === 1
       && (candidate.jobRunText('build-sd-core').match(/\.\/scripts\/build\/build_bridge\.sh\b/g) ?? []).length === 1

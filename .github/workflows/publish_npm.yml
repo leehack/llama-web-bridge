@@ -137,6 +137,9 @@ jobs:
           fi
           git show "${SOURCE}:LICENSE" > "${RUNNER_TEMP}/LICENSE"
           git show "${SOURCE}:README.md" > "${RUNNER_TEMP}/README.md"
+          git show "${SOURCE}:CHANGELOG.md" > "${RUNNER_TEMP}/CHANGELOG.md"
+          node scripts/release/contract.mjs validate-changelog \
+            --changelog "${RUNNER_TEMP}/CHANGELOG.md" --release-tag "${RELEASE_TAG}"
           VERSION="$(jq -er '.npm_version' "${RUNNER_TEMP}/release-evidence.json")"
           echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
       - name: Stage, pack and verify exact package
