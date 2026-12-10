@@ -1,5 +1,6 @@
 // State and error shapes shared by the worker host and the bridge facade.
 
+import type { BridgeConfig } from './default_assets.ts';
 import type {
   DecisionErrorCode,
   EmbeddingErrorCode,
@@ -10,6 +11,12 @@ import type {
 } from './llama_webgpu_bridge.d.ts';
 import type { BlobWorkerBlockReason } from './internal/worker_start.ts';
 import type { CoreAssetErrorPayload } from './internal/core_preflight.ts';
+
+export const INTERNAL_WORKER_START = Symbol('llamadart.workerStart');
+
+export interface WorkerBridgeConfig extends BridgeConfig {
+  [INTERNAL_WORKER_START]?: unknown;
+}
 
 // Model state a worker reports so the facade can answer synchronous getters.
 export interface BridgeStateSnapshot {
@@ -58,7 +65,8 @@ export type WorkerEventHandler = (message: WorkerResponse) => void;
 export interface WorkerRequest {
   type?: string;
   id?: number;
-  config?: LlamaWebGpuBridgeConfig;
+  config?: LlamaWebGpuBridgeConfig & { workerStart?: unknown };
+  workerStart?: unknown;
   coreWorkerUrls?: string[];
   // `init`: the facade holds the cancel handle and acknowledges it (`remote-fetch-ack`) before the worker blocks.
   supportsRemoteFetchAbort?: boolean;

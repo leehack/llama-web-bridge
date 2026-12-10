@@ -135,8 +135,15 @@ test('a refused blob start rejects the load once with the typed error, well befo
   assert.ok(state.workers.every((worker) => worker.terminated));
 });
 
+function assertPoolAbandoned(state, scriptUrl) {
+  assert.deepEqual(state.workers.map((worker) => worker.terminated), [true, true, true, true]);
+  assert.throws(() => new state.Worker(new URL(scriptUrl), { type: 'module', name: 'em-pthread' }),
+    /core initialization was abandoned/);
+}
+
 test('a blob start that never answers ends in the caller\'s own init timeout, untyped', async (t) => {
-  const state = fakeCore(t, { scriptUrl: 'https://cdn.test/slow/core.js', ready: 'never' });
+  const scriptUrl = 'https://cdn.test/slow/core.js';
+  const state = fakeCore(t, { scriptUrl, ready: 'never' });
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const runtime = runtimeFor({ coreInitTimeoutMs: 12_000 });
   const start = assert.rejects(runtime._ensureCore(), /Bridge core init timeout \(12000ms\)/);
@@ -144,7 +151,34 @@ test('a blob start that never answers ends in the caller\'s own init timeout, un
   t.mock.timers.tick(12_000);
   await start;
   assert.equal(state.calls, 1);
+  assertPoolAbandoned(state, scriptUrl);
 });
+
+for (const memory64 of [false, true]) {
+  test(`a ${memory64 ? 'memory64' : 'wasm32'} factory rejection stops the blob pool`, async (t) => {
+    const scriptUrl = 'https://cdn.test/rejected/core.js';
+    const state = fakeCore(t, { scriptUrl, ready: 'manual' });
+    const runtime = runtimeFor(memory64 ? {
+      preferMemory64: true, coreModuleUrlMem64: CORE,
+      coreModuleUrl: 'data:text/javascript,export default async () => ({ ccall: () => 0 });',
+    } : {});
+    runtime._preferMemory64 = memory64;
+    const error = new Error('factory rejected without a worker refusal');
+    const pending = runtime._ensureCore();
+    const outcome = memory64 ? pending : assert.rejects(pending, (caught) => caught === error);
+    await setImmediate();
+    state.rejectFactory(error);
+    await outcome;
+    assert.equal(state.checks.length, 0);
+    assertPoolAbandoned(state, scriptUrl);
+    if (memory64) {
+      assert.equal(runtime._coreVariant, 'wasm32');
+      assert.equal(runtime._memory64FallbackReason, 'init_error');
+    } else {
+      assert.equal(runtime._core, null);
+    }
+  });
+}
 
 test('a pending classifier is stopped at the 10-second core-init deadline', async (t) => {
   const state = fakeCore(t, { scriptUrl: 'https://cdn.test/deadline/core.js', ready: 'never', check: 'silent' });
@@ -417,6 +451,18 @@ test('the init deadline ends the wait for a refusal that is still being classifi
   assertRefusedCoreUnused(runtime, state);
   assert.equal(state.checks[0].terminated, true);
   await started;
+});
+
+test('disposal while a custom factory promise is pending prevents it from being called', async (t) => {
+  const factory = Promise.withResolvers();
+  const createCore = t.mock.fn(() => ({ ccall: () => 0 }));
+  const runtime = runtimeFor({ coreModuleFactory: factory.promise });
+  const outcome = assert.rejects(runtime._ensureCore(), /Bridge core initialization was abandoned/);
+  await runtime.dispose();
+  factory.resolve(createCore);
+  await outcome;
+  assert.equal(createCore.mock.callCount(), 0);
+  assert.equal(runtime._core, null);
 });
 
 for (const memory64 of [false, true]) {

@@ -3,14 +3,21 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const cmake = await readFile(`${root}/CMakeLists.txt`, 'utf8');
 
-test('the pre-js shadows Worker with the hook, falling back to the global constructor', async () => {
+test('the pre-js prefers the hook and keeps Worker undefined when neither constructor exists', async () => {
   const source = await readFile(`${root}/src/llama_webgpu_core_pthread_pre.js`, 'utf8');
-  const code = source.split('\n').filter((line) => line.trim() && !line.trim().startsWith('//')).join('\n');
-  assert.equal(code, "var Worker = Module[Symbol.for('llamadart.pthreadWorker')] || globalThis.Worker;");
+  const resolveWorker = vm.runInNewContext(`(Module, globalThis) => {
+    ${source}
+    return Worker;
+  }`);
+  const hook = class Hook {};
+  const globals = { Worker: class GlobalWorker {} };
+  assert.equal(resolveWorker({ [Symbol.for('llamadart.pthreadWorker')]: hook }, globals), hook);
+  assert.equal(resolveWorker({}, {}), undefined);
 });
 
 test('only threaded builds link the pre-js, and a change to it relinks the core', () => {

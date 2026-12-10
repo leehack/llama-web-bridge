@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Release a shared core's heap-staged model before staging its replacement through another bridge (#276).
+- Report the actual bridge worker start mode and honor changes to the page's Worker constructor after a threaded core initializes (#279).
 
 ## v0.1.102 - 2026-12-09
 

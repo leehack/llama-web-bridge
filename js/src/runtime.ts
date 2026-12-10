@@ -64,6 +64,8 @@ import { guardCore, isCoreRetired, ModelUnloadedError, releaseCore, retireCore, 
 import { CrossOriginIsolationError, SingleThreadCoreError } from './internal/isolation.ts';
 import { BlobWorkerBlockedError, PTHREAD_WORKER_HOOK, createPthreadWorkerStart } from './internal/worker_start.ts';
 import type { PthreadWorkerStart, WorkerStartMode } from './internal/worker_start.ts';
+import { INTERNAL_WORKER_START } from './worker_protocol.ts';
+import type { WorkerBridgeConfig } from './worker_protocol.ts';
 import { decodeImageBytesToRgb } from './internal/image.ts';
 import {
   EmbeddingError, EMPTY_EMBEDDING_CAPABILITIES, EMBEDDING_MEDIA_MARKER,
@@ -355,7 +357,7 @@ export class LlamaWebGpuBridgeRuntime {
   declare _lastCoreErrorHint: string;
   declare _logLevel: number;
 
-  constructor(config: BridgeConfig = {}) {
+  constructor(config: WorkerBridgeConfig = {}) {
     this._config = config;
     this._core = null;
     this._corePreflight = null;
@@ -389,7 +391,7 @@ export class LlamaWebGpuBridgeRuntime {
     this._textToSpeechDone = null;
     this._resolveTextToSpeechDone = null;
     this._runtimeNotes = [];
-    const workerStart = (config as { workerStart?: unknown }).workerStart;
+    const workerStart = config[INTERNAL_WORKER_START];
     this._startNotes = workerStart === 'direct' || workerStart === 'blob' ? [`worker_start:${workerStart}`] : [];
     this._pthreadStart = 'direct';
     this._pendingPthreadStarts = new Set();

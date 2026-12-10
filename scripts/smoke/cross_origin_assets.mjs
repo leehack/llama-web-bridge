@@ -13,7 +13,11 @@ import {
 } from './support.mjs';
 
 const MODEL = 'cross-origin-model.gguf';
-const WORKER_HOOK = 'var Worker=Module[Symbol.for("llamadart.pthreadWorker")]||globalThis.Worker;';
+const WORKER_HOOK = new RegExp([
+  String.raw`\bvar Worker=Module\[Symbol\.for\("llamadart\.pthreadWorker"\)\]\|\|`,
+  String.raw`(?:globalThis\.Worker|\(typeof globalThis\.Worker={2,3}"function"`,
+  String.raw`\?function\([^)]*\)\{return new globalThis\.Worker\([^)]*\);?\}:(?:undefined|void 0)\));`,
+].join(''));
 const POOL_SIZE = 4;
 
 const scenarios = {
@@ -251,7 +255,7 @@ export function verifyScenario(name, memoryMode, result, workers, wasmRequests, 
 }
 
 export function coreWithoutWorkerHook(source) {
-  assert.ok(source.includes(WORKER_HOOK), 'could not find the generated pthread hook');
+  assert.ok(WORKER_HOOK.test(source), 'could not find the generated pthread hook');
   return source.replace(WORKER_HOOK, '');
 }
 
@@ -324,8 +328,7 @@ async function main() {
     const [threaded, single] = await Promise.all(
       [threadedFile, singleFile].map((file) => fsp.readFile(path.join(assetDir, file), 'utf8')),
     );
-    assert.ok(threaded.includes(WORKER_HOOK), 'threaded core lacks the worker hook');
-    assert.ok(!single.includes(WORKER_HOOK), 'single-thread core includes the worker hook');
+    assert.ok(!WORKER_HOOK.test(single), 'single-thread core includes the worker hook');
     await fsp.writeFile(path.join(assetDir, 'old', threadedFile), coreWithoutWorkerHook(threaded));
     await fsp.writeFile(path.join(assetDir, 'bundled-loader.js'), `
 if (typeof document === 'undefined') throw new Error('Application code requires the page');
