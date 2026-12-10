@@ -33,7 +33,7 @@ export interface ImageGenerationUpstream {
 export interface ImageGenerationCapabilities {
   imageGenerationApiVersion: 1;
   /** Whether the bridge supports full-VAE decoding. Check `supported` for the current page. */
-  fullVaeDecode: boolean;
+  fullVaeDecode?: boolean;
   /** True only when every requirement holds; `unsupportedReasons` is then empty. */
   supported: boolean;
   unsupportedReasons: ImageGenerationUnsupportedReason[];

@@ -111,18 +111,30 @@ export function createImageWorkerHost(post: Post): (message: ImageWorkerRequest)
       if (apiVersion !== SD_CORE_API_VERSION || typeof module.llamadartJsModelFsBindExternal !== 'function') {
         throw new ImageGenerationError('MODEL_LOAD_FAILED', `The image core speaks API version ${apiVersion}; this bridge needs ${SD_CORE_API_VERSION}.`);
       }
-      let capabilities: unknown;
+      let rawCapabilities: unknown;
+      let detail = '';
       try {
         // Listing devices suspends the core while ggml-webgpu starts.
-        capabilities = JSON.parse(String(await Promise.race([
+        rawCapabilities = await Promise.race([
           Promise.resolve(module.ccall('llamadart_sd_webgpu_capabilities_json', 'string', [], [], { async: true })),
           pthreadStart.failed,
-        ])));
-      } catch (_) {
-        // Reported below as a refused pthread start or a core without the flag.
+        ]);
+        if (!pthreadStart.refused() && (rawCapabilities == null || rawCapabilities === '')) {
+          detail = lastError(module);
+        }
+      } catch (error) {
+        if (pthreadStart.refused()) throw await refusal();
+        throw startFailed(error);
       }
       if (pthreadStart.refused()) throw await refusal();
-      if ((capabilities as { full_vae_decode?: unknown } | null | undefined)?.full_vae_decode !== true) {
+      if (detail) throw startFailed(new Error(detail));
+      let capabilities: { full_vae_decode?: unknown } | null = null;
+      try {
+        capabilities = JSON.parse(String(rawCapabilities));
+      } catch (_) {
+        // A core without a valid capability report needs matching assets.
+      }
+      if (capabilities?.full_vae_decode !== true) {
         throw new ImageGenerationError('MODEL_LOAD_FAILED', 'The image core does not report full-VAE decode support; update sd_webgpu_core.wasm to match this bridge.');
       }
       const rc = Number(module.ccall('llamadart_webgpu_mount_js_model_fs', 'number', ['string'], [MOUNT_PATH]));

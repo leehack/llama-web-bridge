@@ -50,6 +50,16 @@ function(llamadart_apply_source_patches label tool upstream_dir patches_dir outp
         endwhile()
         llamadart_embed_patched_webgpu_shaders("${upstream_dir}" "${output_dir}" ${shaders})
     endif()
+
+    set(satisfied_patches "")
+    string(JSON patch_count LENGTH "${configuration}" satisfiedPatches)
+    set(index 0)
+    while (index LESS patch_count)
+        string(JSON patch GET "${configuration}" satisfiedPatches "${index}")
+        list(APPEND satisfied_patches "${patch}")
+        math(EXPR index "${index} + 1")
+    endwhile()
+    set(LLAMADART_SATISFIED_PATCHES "${satisfied_patches}" PARENT_SCOPE)
 endfunction()
 
 function(llamadart_embed_patched_webgpu_shaders upstream_dir output_dir)

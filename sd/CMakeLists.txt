@@ -64,6 +64,12 @@ llamadart_apply_source_patches("stable-diffusion.cpp" "${LLAMADART_SD_PATCH_TOOL
     "${LLAMADART_BRIDGE_DIR}/patches/stable-diffusion.cpp" "${CMAKE_BINARY_DIR}/stable-diffusion.cpp-patched"
     "${LLAMADART_SD_PATCH_MODE}")
 
+if ("0003-webgpu-copy-2d-dispatch.patch" IN_LIST LLAMADART_SATISFIED_PATCHES)
+    set(LLAMADART_SD_WEBGPU_FULL_VAE_DECODE 1)
+else()
+    set(LLAMADART_SD_WEBGPU_FULL_VAE_DECODE 0)
+endif()
+
 add_executable(sd_webgpu_core
     "${LLAMADART_BRIDGE_DIR}/src/sd/sd_webgpu_core.cpp"
     "${LLAMADART_BRIDGE_DIR}/src/llama_webgpu_js_model_fs.cpp"
@@ -71,6 +77,7 @@ add_executable(sd_webgpu_core
 target_compile_features(sd_webgpu_core PRIVATE cxx_std_17)
 target_compile_definitions(sd_webgpu_core PRIVATE
     LLAMADART_SD_WEBGPU_PTHREAD_POOL_SIZE=${LLAMADART_SD_WEBGPU_PTHREAD_POOL_SIZE}
+    LLAMADART_SD_WEBGPU_FULL_VAE_DECODE=${LLAMADART_SD_WEBGPU_FULL_VAE_DECODE}
     LLAMADART_WEBGPU_ALLOW_MEMORY_GROWTH=1
 )
 target_include_directories(sd_webgpu_core PRIVATE

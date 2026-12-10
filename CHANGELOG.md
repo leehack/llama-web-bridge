@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Report image core capability-probe failures during startup and advertise full-VAE decode in the core only when its WebGPU copy fix is present (#403). The TypeScript `fullVaeDecode` field is now optional. Use `fullVaeDecode === true` to get a boolean.
+
 ## v0.1.102 - 2026-12-09
 
 - Report multimodal projector loading that overflows the bridge worker's call stack as `MultimodalWorkerUnsupportedError` (`MULTIMODAL_WORKER_UNSUPPORTED`) instead of advising a smaller image (#295). It applies to CPU-loaded models, as on an iPhone with iOS 18.3.2, and does not retry; `disableWorker: true` loaded the projector on that device.
