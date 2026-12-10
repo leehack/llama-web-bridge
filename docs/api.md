@@ -255,7 +255,7 @@ it.
 | `coreModuleUrlMem64` | `string` | URL for the optional wasm64 Emscripten JS loader. |
 | `wasmUrl` | `string` | URL for the wasm32 `llama_webgpu_core.wasm` binary. |
 | `wasmUrlMem64` | `string` | URL for the optional wasm64 wasm binary. |
-| `coreModuleFactory` | `LlamaCoreModuleFactory \| Promise<LlamaCoreModuleFactory>` | Preloaded Emscripten factory. Supplying this disables worker mode because factories cannot be transferred to the worker. It also skips the default isolation check. A core that starts a pthread pool can hit `coreInitTimeoutMs` if the page cannot share memory with workers. See [the custom core contract](#custom-core-factory). A core instance holds one loaded model. Bridges that share the same core instance must serialize their calls across bridges and must not hold models at the same time. A load on either bridge releases the model in that core. Return a separate core instance for each bridge that needs an independent model. |
+| `coreModuleFactory` | `LlamaCoreModuleFactory \| Promise<LlamaCoreModuleFactory>` | Preloaded Emscripten factory. Supplying this disables worker mode because factories cannot be transferred to the worker. It also skips the default isolation check. A core that starts a pthread pool can hit `coreInitTimeoutMs` if the page cannot share memory with workers. See [the custom core contract](#custom-core-factory). A core instance holds one loaded model. Bridges that share the same core instance must serialize their calls across bridges and must not hold models at the same time. A load on either bridge releases the model in that core. When a second bridge replaces a heap-staged model, it frees the first bridge's model before downloading the replacement, even if the new load later fails. Return a separate core instance for each bridge that needs an independent model. |
 | `workerUrl` | `string` | URL for `llama_webgpu_bridge_worker.js`. Defaults to a sibling of the bridge module when possible. |
 | `disableWorker` | `boolean` | Force direct runtime mode. |
 | `allowSingleThreadCore` | `boolean` | Set to `true` to select the single-thread defaults on pages without cross-origin isolation. When supplying core URLs, point them at single-thread cores for those pages. Single-thread cores use one CPU thread and report `core_single_thread`. A core that starts a pthread pool can still hit `Bridge core init timeout` if the page cannot share memory with workers. See [single-thread setup and timeout behavior](single_thread.md). |
@@ -1941,9 +1941,9 @@ in use. Each bridge cleans up only its own mounts. The WasmFS backend table
 retains each created backend for the core's lifetime.
 
 A core holds one loaded model. To keep multiple models loaded, give each
-bridge a separate core instance. Loading a replacement through another bridge
-on the same core can keep the previous heap block resident until its owning
-bridge releases it.
+bridge a separate core instance. When a second bridge replaces a heap-staged
+model on the same core, it releases the previous model's heap block before
+staging the replacement.
 
 A staging failure may be a `ModelStagingError` even when the option is unset
 on WebKit. Use its `code` to distinguish these cases.

@@ -416,6 +416,70 @@ test('heap model staging selects the writer using the effective layer count and 
   }
 });
 
+for (const busy of [false, true]) {
+  test(`a shared core ${busy ? 'keeps its active model when release is refused' : 'releases its heap block before staging a replacement'}`, async (t) => {
+    const { core, ccalls, mountIds } = createStagingHarness({ apiVersion: 4 });
+    const fetchModel = t.mock.method(globalThis, 'fetch', async () => new Response(
+      Uint8Array.of(1, 2, 3, 4),
+      { headers: { 'content-length': '4', 'content-encoding': 'identity' } },
+    ));
+    const modelBlockBytes = 65536;
+    let residentBytes = 0;
+    let peakBytes = 0;
+    const free = 'llamadart_webgpu_free_model';
+    const open = 'llamadart_webgpu_js_model_fs_open_direct_heap';
+    const ccall = core.ccall;
+    core.ccall = (name, ...args) => {
+      if (name === 'llamadart_webgpu_js_model_fs_heap_resident_bytes') return residentBytes;
+      if (name === free) {
+        ccalls.push([name]);
+        if (busy) return -1;
+        return Promise.resolve().then(() => {
+          residentBytes = 0;
+          return 0;
+        });
+      }
+      if (name === open) {
+        residentBytes += modelBlockBytes;
+        peakBytes = Math.max(peakBytes, residentBytes);
+      }
+      return ccall(name, ...args);
+    };
+    const createBridge = () => new LlamaWebGpuBridge({
+      coreModuleFactory: async () => core,
+      disableWorker: true,
+      allowSingleThreadCore: true,
+      jsBackedModelStaging: true,
+    });
+    const first = createBridge();
+    const second = createBridge();
+    t.after(async () => {
+      await second.dispose();
+      await first.dispose();
+    });
+    const options = { nCtx: 128, nGpuLayers: 0, useCache: false, forceRemoteFetchBackend: false };
+    await first.loadModelFromUrl('https://models.test/first.gguf', options);
+    assert.equal(mountIds.size, 0);
+    assert.equal(residentBytes, modelBlockBytes);
+    assert.deepEqual(ccalls.filter(([name]) => name === free || name === open).map(([name]) => name), [open]);
+    const firstRequests = fetchModel.mock.callCount();
+
+    const replacement = second.loadModelFromUrl('https://models.test/second.gguf', options);
+    if (busy) {
+      await assert.rejects(replacement, /Failed to release the loaded model/);
+      assert.equal(fetchModel.mock.callCount(), firstRequests);
+    } else {
+      await replacement;
+    }
+    assert.equal(peakBytes, modelBlockBytes);
+    assert.equal(residentBytes, modelBlockBytes);
+    assert.deepEqual(ccalls.filter(([name]) => name === free || name === open).map(([name]) => name),
+      busy ? [open, free] : [open, free, open]);
+    const notes = second.getModelMetadata()['llamadart.webgpu.runtime_notes'].split(';');
+    assert.equal(notes.includes('previous_model_released'), !busy);
+  });
+}
+
 test('model staging releases unshared stream chunks on WebKit and Chromium', async () => {
   for (const userAgent of [SAFARI_26, CHROMIUM]) {
     const { runtime } = createStagingHarness({ apiVersion: 4, userAgent });

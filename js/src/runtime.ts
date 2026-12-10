@@ -2024,6 +2024,16 @@ export class LlamaWebGpuBridgeRuntime {
     }
   }
 
+  _coreHeapResidentBytes(core: LlamaCoreModule): number {
+    if (typeof core._llamadart_webgpu_js_model_fs_heap_resident_bytes !== 'function') return 0;
+    try {
+      const bytes = Number(core.ccall('llamadart_webgpu_js_model_fs_heap_resident_bytes', 'number', [], []));
+      return Number.isFinite(bytes) ? bytes : 0;
+    } catch (_) {
+      return 0;
+    }
+  }
+
   // A load replaces the current model. Free it, its projector and their FS files
   // before downloading the next model so both never occupy the wasm heap at once.
   // The core refuses while a generation or speech synthesis is still active,
@@ -2032,7 +2042,9 @@ export class LlamaWebGpuBridgeRuntime {
     const projectorPath = this._mmProjPath;
     const hasModelFiles = this._ownedModelPaths.length > 0
       || (Array.isArray(this._modelPaths) && this._modelPaths.length > 0);
-    if (this._modelBytes <= 0 && !projectorPath && !this._ownedMmProjPath && !hasModelFiles) {
+    // A different bridge may have loaded the model that owns the heap block.
+    if (this._modelBytes <= 0 && !projectorPath && !this._ownedMmProjPath
+      && !hasModelFiles && this._coreHeapResidentBytes(core) <= 0) {
       return false;
     }
 
