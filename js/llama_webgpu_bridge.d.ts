@@ -436,6 +436,15 @@ export interface NextTokenScores {
   promptTokens: number;
 }
 
+/**
+ * Thrown when loading a multimodal projector overflows the bridge worker's call
+ * stack on a CPU-loaded model.
+ */
+export class MultimodalWorkerUnsupportedError extends Error {
+  readonly code: 'MULTIMODAL_WORKER_UNSUPPORTED';
+  constructor();
+}
+
 /** Thrown when a worker script does not declare streamed PCM support. */
 export class TextToSpeechStreamingUnsupportedError extends Error {
   readonly code: 'TTS_STREAMING_UNSUPPORTED';

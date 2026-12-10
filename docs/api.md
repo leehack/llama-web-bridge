@@ -56,6 +56,7 @@ The same module exports these error classes for callers to import:
 | `CrossOriginIsolationError` | [Browser and asset requirements](#browser-and-asset-requirements) |
 | `SingleThreadCoreError` | [Model loading options](#loadmodelfromurlurl-options) |
 | `ModelStagingError` | [Browser and asset requirements](#browser-and-asset-requirements) |
+| `MultimodalWorkerUnsupportedError` | [Multimodal projector APIs](#loadmultimodalprojectorurl-options) |
 | `TextToSpeechStreamingUnsupportedError` | [Streamed audio](#streamed-audio) |
 | `BlobWorkerBlockedError` | [Blocked blob workers](#blobworkerblockederror) |
 
@@ -1360,6 +1361,15 @@ its vision/audio capabilities. In worker mode,
 This applies to errors from restoring a remembered projector as well as the
 requested load. If the error also retires the core, the bridge still attempts
 to replace the worker and surfaces the typed error.
+
+Loading a projector in a bridge worker is unsupported where it overflows the
+worker's call stack, as on an iPhone with iOS 18.3.2. For a CPU-loaded model,
+the call rejects with `MultimodalWorkerUnsupportedError` (code
+`MULTIMODAL_WORKER_UNSUPPORTED`), the projector is forgotten and the worker is
+replaced; text inference reloads the model there. To use the projector, create a
+bridge with `disableWorker: true` and load both again. That runs inference on the
+main thread. Projector loading passed that way on this device; media inference
+after it was not tested.
 
 | Option | Behavior |
 | --- | --- |

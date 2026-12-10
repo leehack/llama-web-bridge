@@ -7,8 +7,8 @@ const root = new URL('../../', import.meta.url);
 const cmake = readFileSync(new URL('CMakeLists.txt', root), 'utf8');
 const publicConstructors = [
   'BlobWorkerBlockedError', 'CoreAssetError', 'CrossOriginIsolationError', 'EmbeddingError',
-  'LlamaWebGpuBridge', 'ModelStagingError', 'ModelUnloadedError', 'SingleThreadCoreError',
-  'TextToSpeechStreamingUnsupportedError',
+  'LlamaWebGpuBridge', 'ModelStagingError', 'ModelUnloadedError', 'MultimodalWorkerUnsupportedError',
+  'SingleThreadCoreError', 'TextToSpeechStreamingUnsupportedError',
 ];
 const publicNames = {
   'llama_webgpu_bridge.js': [...publicConstructors, 'enableBridgeWorkerHost'].sort(),
@@ -20,7 +20,8 @@ const publicNames = {
 const textErrorNames = [
   'BlobWorkerBlockedError', 'CoreAssetError', 'CrossOriginIsolationError', 'EmbeddingError', 'Error',
   'Error', 'Error', 'ExternalReadRetry', 'ModelCacheEntryError', 'ModelStagingError',
-  'ModelUnloadedError', 'SingleThreadCoreError', 'TextToSpeechStreamingUnsupportedError',
+  'ModelUnloadedError', 'MultimodalWorkerUnsupportedError', 'SingleThreadCoreError',
+  'TextToSpeechStreamingUnsupportedError',
 ];
 const errorNames = {
   'llama_webgpu_bridge.js': textErrorNames,
@@ -133,6 +134,7 @@ test('exported error instances report their class name', async () => {
     ModelUnloadedError: new bridge.ModelUnloadedError(),
     SingleThreadCoreError: new bridge.SingleThreadCoreError('m'),
     TextToSpeechStreamingUnsupportedError: new bridge.TextToSpeechStreamingUnsupportedError(),
+    MultimodalWorkerUnsupportedError: new bridge.MultimodalWorkerUnsupportedError(),
   };
   for (const [name, error] of Object.entries(instances)) {
     assert.equal(error.name, name);

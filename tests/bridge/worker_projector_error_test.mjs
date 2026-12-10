@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { createModelTransferLengthError } from '../../js/src/internal/download.ts';
-import { LlamaWebGpuBridge, ModelStagingError } from '../../js/src/llama_webgpu_bridge.js';
+import {
+  LlamaWebGpuBridge, ModelStagingError, MultimodalWorkerUnsupportedError,
+} from '../../js/src/llama_webgpu_bridge.js';
 import { LlamaWebGpuBridgeRuntime } from '../../js/src/runtime.ts';
 import { installBridgeWorkerHost } from '../../js/src/worker_host.ts';
 import {
@@ -403,3 +405,66 @@ for (const [worker, cancelled] of [[false, false], [true, false], [true, true]])
     });
   }
 }
+
+// The message iOS 18.3 WebKit rejects the worker projector load with.
+const stackOverflow = () => new RangeError('Maximum call stack size exceeded.');
+const assertWorkerUnsupported = (error) => {
+  assert.ok(error instanceof MultimodalWorkerUnsupportedError);
+  assert.equal(error.name, 'MultimodalWorkerUnsupportedError');
+  assert.equal(error.code, 'MULTIMODAL_WORKER_UNSUPPORTED');
+  assert.match(error.message, /^Multimodal projector loading is unsupported in this bridge worker/);
+  assert.match(error.message, /iOS 18\.3/);
+  assert.match(error.message, /disableWorker: true/);
+  return true;
+};
+
+test('a CPU worker projector stack overflow is typed, not retried, and drops that worker', async (t) => {
+  await withWorkerProjector(t, 0, async () => { throw stackOverflow(); },
+    async ({ bridge, workers, workerLoads, totalLoads }) => {
+      await assert.rejects(bridge.loadMultimodalProjector(PROJECTOR), assertWorkerUnsupported);
+      assert.equal(totalLoads(), 1);
+      assert.equal(workerLoads(), 1);
+      assert.equal(workers.length, 2);
+      assert.equal(workers[0].terminated, 1);
+      assert.equal(bridge._workerProxy._worker, workers[1]);
+      assert.equal(bridge._workerModelMissing, true);
+      assert.equal(bridge._runtime, null);
+    });
+});
+
+test('a CPU worker projector stack overflow forgets the projector it replaced', async (t) => {
+  const nextProjector = 'https://models.test/next-mmproj.gguf';
+  await withWorkerProjector(t, 0, async (url) => {
+    if (url === nextProjector) throw stackOverflow();
+    return 1;
+  }, async ({ bridge }) => {
+    await bridge.loadMultimodalProjector(PROJECTOR);
+    bridge._supportsVision = true;
+    await assert.rejects(bridge.loadMultimodalProjector(nextProjector), assertWorkerUnsupported);
+    assert.equal(bridge._loadedMmProjUrl, null);
+    assert.equal(bridge.supportsVision(), false);
+    assert.equal(bridge.getModelMetadata()['llamadart.webgpu.mmproj_loaded'], '0');
+  });
+});
+
+test('a stack overflow on the CPU worker retry is typed', async (t) => {
+  let calls = 0;
+  await withWorkerProjector(t, 0, async () => {
+    throw ++calls === 1 ? new Error('Worker request timed out') : stackOverflow();
+  }, async ({ bridge, totalLoads }) => {
+    await assert.rejects(bridge.loadMultimodalProjector(PROJECTOR), assertWorkerUnsupported);
+    assert.equal(totalLoads(), 2);
+  });
+});
+
+test('a non-CPU worker projector stack overflow still falls back to the main thread', async (t) => {
+  let calls = 0;
+  await withWorkerProjector(t, 1, async () => {
+    if (++calls === 1) throw stackOverflow();
+    return 1;
+  }, async ({ bridge, totalLoads }) => {
+    assert.equal(await bridge.loadMultimodalProjector(PROJECTOR), 1);
+    assert.equal(totalLoads(), 2);
+    assert.equal(bridge._workerProxy, null);
+  });
+});
