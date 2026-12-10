@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.1.102 - 2026-12-09
+
 - Report multimodal projector loading that overflows the bridge worker's call stack as `MultimodalWorkerUnsupportedError` (`MULTIMODAL_WORKER_UNSUPPORTED`) instead of advising a smaller image (#295). It applies to CPU-loaded models, as on an iPhone with iOS 18.3.2, and does not retry; `disableWorker: true` loaded the projector on that device.
 - Reclaim 8.5 KiB in each minified text bridge bundle by disabling global esbuild `keepNames` and keeping `.name` only on public constructors and functions (#410). The image bridge and worker bundles shrink by 0.5 KiB and 1.5 KiB. Public API and error names are unchanged; internal function and class names in stack traces are now minified.
 
