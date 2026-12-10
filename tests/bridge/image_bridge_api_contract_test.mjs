@@ -99,7 +99,17 @@ export const supportsFullVaeDecode: true = LlamaWebGpuImageBridge.supportsFullVa
 const bridge = new LlamaWebGpuImageBridge({ assetBaseUrl: '/bridge/', cacheName: 'images' });
 export const capabilities: Promise<ImageGenerationCapabilities> = bridge.getImageGenerationCapabilities();
 export const supported = async () => (await capabilities).supported === true;
-export const fullVaeDecode = async (): Promise<boolean> => (await capabilities).fullVaeDecode;
+export const fullVaeDecode = async (): Promise<boolean> => (await capabilities).fullVaeDecode === true;
+export const legacyCapabilities: ImageGenerationCapabilities = {
+  imageGenerationApiVersion: 1,
+  supported: false,
+  unsupportedReasons: ['WEBGPU_UNAVAILABLE'],
+  adapter: null,
+  crossOriginIsolated: true,
+  worker: true,
+  opfs: true,
+  upstream: { stableDiffusionNativeTag: '', tag: '', commit: '', ggmlCommit: '' },
+};
 export const reason: ImageGenerationUnsupportedReason = 'SHADER_F16_UNAVAILABLE';
 export const prefetched = bridge.prefetchImageModel('/m.gguf', { signal: new AbortController().signal, progressCallback: (p) => p.loaded + (p.total ?? 0) });
 export const loaded = bridge.loadImageModel({ files: { model: '/m.gguf', taesd: '/taesd.safetensors' } });

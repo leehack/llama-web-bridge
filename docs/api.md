@@ -2012,7 +2012,8 @@ if (capabilities.supported === true) {
   capability checks and finds its files, and is reused after an unload.
 - A failed worker handshake or a failed dynamic import of the core module
   rejects with `WORKER_FAILED`. If the core factory fails to instantiate or
-  the core fails its compatibility checks (including `full_vae_decode: true`),
+  the core fails its compatibility checks (including `full_vae_decode: true`)
+  or fails to mount the image model filesystem,
   the load rejects with `MODEL_LOAD_FAILED`. In each case the bridge ends the
   worker, rejects other calls in flight with `WORKER_FAILED`, and starts a
   fresh worker on the next call.

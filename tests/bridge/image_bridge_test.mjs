@@ -98,7 +98,7 @@ function fakeCore(state) {
   let nextHandle = 1;
   let progress = { stage: '', completed: 0, total: 0 };
   let cancelled = false;
-  let lastError = '';
+  let lastError = state.capabilitiesError ?? '';
   const module = {
     HEAPU8: new Uint8Array(1024),
     FS: {
@@ -508,6 +508,12 @@ test('late events from a stale worker do not stop its replacement', async () => 
 
 for (const [cause, overrides, message] of [
   ['stale capabilities', { capabilities: () => JSON.stringify({ api_version: 1, text_to_image: true }) }, /does not report full-VAE decode support/],
+  ['malformed capabilities JSON', { capabilities: () => '{' }, /does not report full-VAE decode support/],
+  ['an empty capability result without a native error', { capabilities: () => '' }, /does not report full-VAE decode support/],
+  ['a synchronous capability trap', { capabilities: () => { throw new WebAssembly.RuntimeError('capability trap'); } }, /could not start: capability trap/],
+  ['an asynchronous capability trap', { capabilities: async () => { throw new WebAssembly.RuntimeError('async capability trap'); } }, /could not start: async capability trap/],
+  ['a native capability failure', { capabilities: () => null, capabilitiesError: 'device enumeration failed' }, /could not start: device enumeration failed/],
+  ['an empty capability result with a native error', { capabilities: () => '', capabilitiesError: 'device enumeration failed' }, /could not start: device enumeration failed/],
   ['an incompatible API version', { apiVersion: 2 }, /speaks API version 2/],
   ['a failed mount', { mountRc: 2 }, /filesystem could not be mounted/],
 ]) {

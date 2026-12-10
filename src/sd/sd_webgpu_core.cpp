@@ -18,6 +18,10 @@
 #error "LLAMADART_SD_WEBGPU_PTHREAD_POOL_SIZE must be defined"
 #endif
 
+#ifndef LLAMADART_SD_WEBGPU_FULL_VAE_DECODE
+#define LLAMADART_SD_WEBGPU_FULL_VAE_DECODE 0
+#endif
+
 namespace {
 
 using json = nlohmann::json;
@@ -153,7 +157,7 @@ EMSCRIPTEN_KEEPALIVE const char * llamadart_sd_webgpu_capabilities_json() {
             {"upstream_commit", sd_commit()},
             {"upstream_version", sd_version()},
             {"text_to_image", true},
-            {"full_vae_decode", true},
+            {"full_vae_decode", LLAMADART_SD_WEBGPU_FULL_VAE_DECODE != 0},
             {"n_threads", kThreads},
             {"pthread_pool_size", LLAMADART_SD_WEBGPU_PTHREAD_POOL_SIZE},
             {"devices", device_list()},

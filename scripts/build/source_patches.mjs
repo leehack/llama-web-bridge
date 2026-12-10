@@ -191,6 +191,7 @@ export function patchSeries({ patchDir, repository, headers = false, webgpuShade
     const sources = new Map();
     const applied = [];
     const skipped = [];
+    const satisfiedPatches = [];
     for (const entry of loadSeries(patches)) {
       const parsed = parsePatch(entry.file, readText(path.join(patches, entry.file)));
       const relative = parsed.relative;
@@ -204,7 +205,10 @@ export function patchSeries({ patchDir, repository, headers = false, webgpuShade
         sources.set(relative, source);
       }
       if (source.target !== entry.target) throw new Error(entry.file + ': source has conflicting targets');
-      if (entry.upstream_fix && source.original?.includes(entry.upstream_fix)) continue;
+      if (entry.upstream_fix && source.original?.includes(entry.upstream_fix)) {
+        satisfiedPatches.push(entry.file);
+        continue;
+      }
       if (source.current?.includes(entry.wasm_marker)) {
         throw new Error(entry.file + ': marker already present in ' + relative);
       }
@@ -221,6 +225,7 @@ export function patchSeries({ patchDir, repository, headers = false, webgpuShade
         throw new Error(entry.file + ': patched source lacks its Wasm marker');
       }
       applied.push({ ...entry, relative, text: result.text });
+      satisfiedPatches.push(entry.file);
       source.current = result.text;
     }
 
@@ -240,7 +245,7 @@ export function patchSeries({ patchDir, repository, headers = false, webgpuShade
         includers.push({ header: entry.relative, relative: includer, target: entry.target, text: source.current });
       }
     }
-    return { sources: [...sources.keys()], applied, skipped, includers };
+    return { sources: [...sources.keys()], applied, skipped, includers, satisfiedPatches };
   }
 
   function verifyMarkers(applied, wasmFiles) {
@@ -259,7 +264,7 @@ export function patchSeries({ patchDir, repository, headers = false, webgpuShade
   }
 
   function configure(upstream, patches, output, qualification) {
-    const { sources, applied, skipped, includers } = applySeries(upstream, patches, { qualification });
+    const { sources, applied, skipped, includers, satisfiedPatches } = applySeries(upstream, patches, { qualification });
     const outputs = new Map();
     for (const { relative, target, text } of [...applied, ...includers]) outputs.set(relative, { relative, target, text });
     for (const [relative, { text }] of outputs) {
@@ -278,6 +283,7 @@ export function patchSeries({ patchDir, repository, headers = false, webgpuShade
       replacements: [...outputs.values()].filter(({ relative }) => translationUnit.test(relative))
         .map(({ relative, target }) => ({ relative, target })),
       webgpuShaders: [...outputs.keys()].filter(isShader),
+      satisfiedPatches,
     }));
   }
 
