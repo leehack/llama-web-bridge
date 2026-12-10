@@ -38,7 +38,7 @@
 ## v0.1.97 - 2026-12-04
 
 - Update the runtime to llama.cpp v1.1.1, which brings upstream WebGPU weight scales for matrix multiplication, faster flash-attention prefill and `CONV_TRANSPOSE_1D`. The bounded weight-upload and chunked tensor-read carries still apply.
-- Keep the WebGPU core and its worker for another load when llama.cpp rejects a multimodal projector or cannot read its GGUF.
+- Keep the WebGPU core and its worker for another load when llama.cpp rejects a multimodal projector it has read (`Failed to load multimodal projector`) or an external reader still cannot read it on retry (`MODEL_READ_FAILED`, `Failed to read the multimodal projector:`).
 - Keep mmap disabled when Safari reloads a model backed by an external reader after a failed GPU probe. If the reader fails during the reload, replace a damaged cache entry once or report `MODEL_READ_FAILED`.
 - Expose the loaded JavaScript release tag as `LlamaWebGpuBridge.version`. Builds from a checkout without release metadata return `undefined`.
 - Add `ignoreEos` to completion options and capabilities. It suppresses all end-of-generation tokens in target sampling and rejects a nonempty grammar.
