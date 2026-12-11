@@ -94,6 +94,38 @@ test('worker facade reads every state identity from the worker', async (t) => {
     Array.from({ length: 4 }, () => ['getStateIdentity', []]));
 });
 
+test('worker state identity waits for the missing model to reload', async (t) => {
+  const modelUrl = 'model.gguf';
+  const modelOptions = { nCtx: 256, nGpuLayers: 0 };
+  const expected = identity(256);
+  let modelLoaded = false;
+  const call = t.mock.fn(async (method) => {
+    if (method === 'loadModelFromUrl') {
+      await setImmediate();
+      modelLoaded = true;
+      return 1;
+    }
+    assert.equal(method, 'getStateIdentity');
+    assert.ok(modelLoaded, 'the worker has no model when asked for its state identity');
+    return expected;
+  });
+  const bridge = createWorkerBridge({
+    _workerModelMissing: true,
+    _loadedModelUrl: modelUrl,
+    _loadedModelOptions: modelOptions,
+    _loadedMmProjUrl: null,
+    _callWorker: call,
+  });
+
+  assert.deepEqual(await bridge.getStateIdentity(), expected);
+  assert.deepEqual(await bridge.getStateIdentity(), expected);
+  assert.deepEqual(call.mock.calls.map(({ arguments: args }) => args), [
+    ['loadModelFromUrl', [modelUrl, modelOptions]],
+    ['getStateIdentity', []],
+    ['getStateIdentity', []],
+  ]);
+});
+
 test('worker host returns a state identity as a generic response', async (t) => {
   const previousSelf = globalThis.self;
   const replies = [];
