@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.1.103 - 2026-12-10
+
 - Report image core capability-probe failures during startup and advertise full-VAE decode in the core only when its WebGPU copy fix is present (#403). The TypeScript `fullVaeDecode` field is now optional. Use `fullVaeDecode === true` to get a boolean.
 - Release a shared core's heap-staged model before staging its replacement through another bridge (#276).
 - Report the actual bridge worker start mode and honor changes to the page's Worker constructor after a threaded core initializes (#279).
