@@ -580,6 +580,20 @@ export interface LoraAdapterInfo {
 
 export type ModelMetadata = Record<string, unknown>;
 
+export interface StateIdentityInfo {
+  runtimeBuild: string;
+  sessionFormatVersion: number;
+  contextSize: number;
+  typeK: string;
+  typeV: string;
+  flashAttn: 'auto' | 'disabled' | 'enabled';
+  nSeqMax: number;
+  kvUnified: boolean;
+  swaFull: boolean;
+  ropeFreqBase: number;
+  ropeFreqScale: number;
+}
+
 export interface StateLoadResult {
   tokens: number[];
 }
@@ -615,6 +629,11 @@ export interface CorePreflightResult {
    * `false` for an older or single-thread core. Absent from a bridge or worker before this flag.
    */
   remoteFetchAbort?: boolean;
+  /**
+   * The loaded core's build identity. Empty for an unidentified build, null for a core
+   * without the export, and absent from a bridge or worker before this field.
+   */
+  buildIdentity?: string | null;
 }
 
 export type CoreAssetErrorCode = 'CORE_ASSET_UNAVAILABLE' | 'CORE_PREFLIGHT_UNSUPPORTED';
@@ -706,6 +725,7 @@ export class LlamaWebGpuBridge {
     customTemplate?: string | null,
   ): Promise<string>;
 
+  getStateIdentity(): Promise<StateIdentityInfo | null>;
   stateSaveFile(path: string, tokens?: number[] | ArrayLike<number>): Promise<true>;
   stateLoadFile(path: string, tokenCapacity?: number): Promise<StateLoadResult>;
   stateSaveBytes(tokens?: number[] | ArrayLike<number>): Promise<Uint8Array>;

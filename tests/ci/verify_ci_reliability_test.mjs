@@ -757,7 +757,7 @@ assertRejected(validatePublicationPatContract('jobs: [unterminated', EXPECTED_ST
       'resolve emsdk.version and verify the resolved emcc version before building'],
     [CANDIDATE_PATH, 'node scripts/build/verify_emscripten_version.mjs --emit-github-env', 'python3 scripts/verify_emscripten_version.py --emit-github-env',
       'resolve emsdk.version and verify the resolved emcc version before building'],
-    [EMSCRIPTEN_VERIFIER, "spawnSync('emcc', ['--version']", "spawnSync('emcc', ['-v']", 'the Emscripten verifier must compare emcc'],
+    [EMSCRIPTEN_VERIFIER, "spawnSync(emcc, ['--version']", "spawnSync(emcc, ['-v']", 'the Emscripten verifier must compare emcc'],
     [EMSCRIPTEN_VERIFIER, 'if (resolved !== expected)', 'if (false)', 'the Emscripten verifier must compare emcc'],
     [EMSCRIPTEN_VERIFIER, '`EMSCRIPTEN_VERSION=${resolved}\\n`', '`EMSCRIPTEN_VERSION=${expected}\\n`', 'the Emscripten verifier must compare emcc'],
     [EMSCRIPTEN_VERIFIER, "const PIN_NAME = 'emsdk.version';", "const PIN_NAME = 'emsdk.txt';", 'the Emscripten verifier must compare emcc'],
@@ -1130,6 +1130,19 @@ test('candidate rejects a missing or optional patch issue link check', () => {
   }
 });
 
+test('candidate contract guards the Wasm build identity before staging', () => {
+  for (const mutate of [
+    (run) => run.replace(/node scripts\/build\/build_identity\.mjs verify[^]*?--variant "\$\{VARIANT\}"\n/, ''),
+    (run) => run.replace('--owner "${BRIDGE_SOURCE_SHA}"', '--owner "wrong"'),
+    (run) => run.replace('--variant "${VARIANT}"', '--variant "wasm32"'),
+  ]) {
+    checkReleaseWorkflowMutation(CANDIDATE_PATH, (jobs) => {
+      const stage = jobs['build-core'].steps.find((step) => step.id === 'stage_core');
+      stage.run = mutate(stage.run);
+    }, 'must verify each clean Wasm core identity before staging the pair');
+  }
+});
+
 test('candidate contract guards all four core variants and the packaging dependencies', () => {
   const core = 'must build the memory64 and single-thread cores in the fail-fast four-variant matrix';
   for (const mutate of [
@@ -1293,12 +1306,26 @@ test('candidate transfer verifies staged pairs and requires five positive, disti
   const dist = path.join(directory, 'dist');
   const staging = path.join(directory, 'candidate-core');
   mkdirSync(dist);
-  const env = { OUT_DIR: dist };
+  const env = {
+    OUT_DIR: dist, BRIDGE_SOURCE_SHA: '1'.repeat(40), UPSTREAM_COMMIT: '2'.repeat(40), EMSCRIPTEN_VERSION: '6.0.8',
+  };
   const files = [];
-  const cells = [['wasm32', ''], ['wasm64', '_mem64'], ['wasm32_st', '_st'], ['wasm64_st', '_mem64_st']];
-  for (const [index, [variant, suffix]] of cells.entries()) {
+  const cells = [
+    ['wasm32', '', 'wasm32,threaded'], ['wasm64', '_mem64', 'wasm64,threaded'],
+    ['wasm32_st', '_st', 'wasm32,single'], ['wasm64_st', '_mem64_st', 'wasm64,single'],
+  ];
+  for (const [index, [variant, suffix, target]] of cells.entries()) {
     const pair = [`llama_webgpu_core${suffix}.js`, `llama_webgpu_core${suffix}.wasm`];
-    for (const name of pair) writeFileSync(path.join(dist, name), name);
+    const embedded = 'llama-web-bridge-build/1'
+      + `;owner=${env.BRIDGE_SOURCE_SHA};llama.cpp=${env.UPSTREAM_COMMIT};ggml=${'3'.repeat(40)}`
+      + `;patches=none;config=Release;compiler=emcc-${env.EMSCRIPTEN_VERSION};target=${target}`
+      + `;backends=cpu,webgpu;options=${'4'.repeat(16)}`;
+    writeFileSync(path.join(dist, pair[0]), pair[0]);
+    writeFileSync(path.join(dist, pair[1]), Buffer.from(`\0asm\x01\0\0\0${embedded}\0`));
+    const denied = run(stage, { ...env, VARIANT: variant, UPSTREAM_COMMIT: '0'.repeat(40) });
+    assert.equal(denied.status, 1, denied.logs);
+    assert.match(denied.logs, /Wasm build identity does not match/);
+    assert.equal(denied.output, '');
     const staged = run(stage, { ...env, VARIANT: variant });
     assert.equal(staged.status, 0, staged.logs);
     assert.match(staged.output, /^sha256=[0-9a-f]{64}\n$/u);

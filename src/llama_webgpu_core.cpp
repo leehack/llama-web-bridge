@@ -37,6 +37,13 @@
 #include "speculative.h"
 
 #include "llama_webgpu_batch_compat.h"
+#if __has_include("llama_webgpu_build_identity.h")
+#include "llama_webgpu_build_identity.h"
+#endif
+#ifndef LLAMADART_WEBGPU_BUILD_IDENTITY
+#define LLAMADART_WEBGPU_BUILD_IDENTITY ""
+#endif
+
 #include "llama_webgpu_decision.h"
 #include "llama_webgpu_embedding_json.h"
 #include "llama_webgpu_embedding.h"

@@ -1186,7 +1186,8 @@ function checkToolchainPins({ ci, candidate, publish }, files, errors) {
   const buildGate = build.indexOf(`node "$BRIDGE_DIR/${EMSCRIPTEN_VERIFIER}"`);
   check.require(
     verifier.includes("const PIN_NAME = 'emsdk.version';")
-      && verifier.includes("spawnSync('emcc', ['--version']")
+      && verifier.includes("resolveEmccVersion(emcc = 'emcc')")
+      && verifier.includes("spawnSync(emcc, ['--version']")
       && verifier.includes('if (resolved !== expected)')
       && verifier.includes('`EMSCRIPTEN_VERSION=${resolved}\\n`')
       && buildGate >= 0
@@ -1822,6 +1823,19 @@ function checkCandidateAndQualification({ candidate, qualification, publish }, e
     candidate.path + " must verify release patch issue links before building a core",
   );
   const stageCore = coreBuildSteps.find((step) => step.id === 'stage_core');
+  const identityGate = 'node scripts/build/build_identity.mjs verify'
+    + ' --wasm "${OUT_DIR}/llama_webgpu_core${suffix}.wasm"'
+    + ' --owner "${BRIDGE_SOURCE_SHA}" --commit "${UPSTREAM_COMMIT}"'
+    + ' --compiler "${EMSCRIPTEN_VERSION}" --variant "${VARIANT}"';
+  const stageCommands = shellCommands(stageCore?.run ?? '');
+  const identityIndex = stageCommands.indexOf(identityGate);
+  check.require(
+    isRequiredStep(stageCore) && stageCore.env.VARIANT === '${{ matrix.variant }}'
+      && stageCore.env.OUT_DIR === '${{ runner.temp }}/webgpu_bridge_dist'
+      && stageCommands.includes('set -euo pipefail')
+      && identityIndex >= 0 && identityIndex < stageCommands.indexOf('mkdir "${RUNNER_TEMP}/candidate-core"'),
+    `${candidate.path} must verify each clean Wasm core identity before staging the pair`,
+  );
   const uploadCore = coreBuildSteps.find((step) => step.id === 'upload_core');
   const buildOutputs = mapping(candidate.job('build-core').outputs);
   check.require(

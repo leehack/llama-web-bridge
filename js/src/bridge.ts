@@ -71,6 +71,7 @@ import type {
   NextTokenScores,
   LlamaWebGpuBridge as PublicLlamaWebGpuBridge,
   RemoteFetchCancelHandle,
+  StateIdentityInfo,
   StateLoadResult,
   TextToSpeechCapabilities,
   TextToSpeechOptions,
@@ -221,7 +222,7 @@ function validateGpuLayerRequest(value: unknown) {
 const MODEL_OPERATION_KINDS: ReadonlySet<string> = new Set([
   'generation', 'projector-load', 'draft-model-load', 'text-to-speech',
   'lora-adapter-load', 'lora-adapter-set', 'lora-adapter-remove', 'lora-adapters-clear',
-  'tokenize', 'detokenize', 'state-save-file', 'state-load-file', 'state-save-bytes',
+  'tokenize', 'detokenize', 'state-identity', 'state-save-file', 'state-load-file', 'state-save-bytes',
   'state-load-bytes', 'embedding', 'embedding-batch', 'next-token-scoring',
 ]);
 
@@ -3707,6 +3708,19 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
       await this._ensureRuntimeReadyAfterWorkerFallback({}, error);
       return this._runtime!.tokenize(text, addSpecial);
     }
+  }
+
+  async getStateIdentity(): Promise<StateIdentityInfo | null> {
+    return this._runExclusive(() => this._getStateIdentityUnlocked(), { kind: 'state-identity' });
+  }
+
+  async _getStateIdentityUnlocked(): Promise<StateIdentityInfo | null> {
+    if (!this._workerProxy) {
+      return this._runtime!.getStateIdentity();
+    }
+
+    await this._restoreWorkerModelIfMissing();
+    return this._callWorker<StateIdentityInfo | null>('getStateIdentity', []);
   }
 
   async stateSaveFile(path: string, tokens: number[] | ArrayLike<number> = []) {

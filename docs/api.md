@@ -424,6 +424,7 @@ retry that import, reload the page or use a different loader URL.
 | `wasmUrl` | The Wasm URL from the explicit override, resolved assets, or the loader's `locateFile` call. `null` if unavailable. |
 | `externalModelReader` | `true` when the core reads a model on demand (JS model filesystem API version 5), which `loadModelFromSource()` needs. Absent from a bridge before this field, and from a worker script that predates it. |
 | `remoteFetchAbort` | `true` when the core can cancel a fetch-backed model load: it exports the cancel word and is threaded. `false` for an older or single-thread core. Absent from a bridge before this field, and from a worker script that predates it. |
+| `buildIdentity` | The compiled core's [build identity](build_identity.md). An unidentified build returns `''`. An older core without the export returns `null`. Older bridges and worker scripts omit the field. |
 
 Core retirement invalidates the cached result. The next preflight initializes
 the replacement core without restoring the previous model. After `dispose()`,
@@ -1124,6 +1125,31 @@ restoring state. An empty list leaves no prefix metadata to reuse.
 
 State save and load calls share the operation queue with generation. After a
 successful load, reissuing the same prompt can reuse the restored KV state.
+
+### `getStateIdentity()`
+
+```ts
+getStateIdentity(): Promise<StateIdentityInfo | null>
+```
+
+Reads the core on every call in the bridge's operation queue. The result
+describes the context used by state save and load.
+
+| Field | Value |
+| --- | --- |
+| `runtimeBuild` | The core's [build identity](build_identity.md). A core built without identifiable git checkouts reports `''`. |
+| `sessionFormatVersion` | The loaded core's llama.cpp session format version. |
+| `contextSize` | Allocated context size in tokens. |
+| `typeK`, `typeV` | ggml types for the key and value caches. |
+| `flashAttn` | Flash attention setting. One of `auto`, `disabled`, or `enabled`. |
+| `nSeqMax` | Maximum number of sequences in the context parameters. |
+| `kvUnified`, `swaFull` | Unified KV cache and full-size sliding-window cache settings. |
+| `ropeFreqBase`, `ropeFreqScale` | RoPE frequency base and scale in the context parameters. Zero selects the model default. |
+
+An older or custom core without the state identity export returns `null`.
+The call rejects with `No model loaded. Call loadModelFromUrl first.` when
+there is no model context to read, or with `ModelUnloadedError` after a core
+abort until a new model is loaded.
 
 ### `stateSaveFile(path, tokens?)`
 
@@ -1943,7 +1969,11 @@ retains each created backend for the core's lifetime.
 A core holds one loaded model. To keep multiple models loaded, give each
 bridge a separate core instance. When a second bridge replaces a heap-staged
 model on the same core, it releases the previous model's heap block before
-staging the replacement.
+staging the replacement. On a shared core, `getStateIdentity()` describes the
+model the core holds now, including one another bridge loaded. It rejects with
+`No model loaded` if another bridge released or disposed the model.
+`getContextSize()` and `getModelMetadata()` keep this bridge's last snapshot.
+Read the identity and save the state without another bridge's load in between.
 
 A staging failure may be a `ModelStagingError` even when the option is unset
 on WebKit. Use its `code` to distinguish these cases.

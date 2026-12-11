@@ -182,6 +182,7 @@ export const LIFECYCLE_CONTRACT_CASES = [
         'removeLoraAdapter',
         'clearLoraAdapters',
         'tokenize',
+        'getStateIdentity',
         'stateSaveFile',
         'stateLoadFile',
         'stateSaveBytes',

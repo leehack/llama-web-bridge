@@ -150,6 +150,42 @@ async function loadOnSharedCore({ coreName, isolated, scenario }) {
   };
 }
 
+async function readIdentityOnSharedCore({ coreName, isolated }) {
+  if (crossOriginIsolated !== isolated) throw new Error('unexpected isolation');
+  const { LlamaWebGpuBridge } = await import('/llama_webgpu_bridge.js');
+  const { default: createCore } = await import(`/${coreName}.js`);
+  const core = await createCore();
+  const makeBridge = () => new LlamaWebGpuBridge({
+    disableWorker: true,
+    allowSingleThreadCore: !isolated,
+    jsBackedModelStaging: true,
+    coreModuleFactory: async () => core,
+  });
+  const first = makeBridge();
+  const second = makeBridge();
+  const options = { nThreads: 1, nGpuLayers: 0, useCache: false, forceRemoteFetchBackend: false };
+  try {
+    await first.loadModelFromUrl('/tiny.gguf', { ...options, nCtx: 256 });
+    const original = await first.getStateIdentity();
+    await second.loadModelFromUrl('/tiny.gguf', { ...options, nCtx: 512, ropeFrequencyScale: 0.1 });
+    const replacementFromFirst = await first.getStateIdentity();
+    const replacementFromSecond = await second.getStateIdentity();
+    const { buildIdentity } = await first.preflightCore();
+
+    await second.dispose();
+    let afterDisposeError = null;
+    try {
+      await first.getStateIdentity();
+    } catch (error) {
+      afterDisposeError = error.message;
+    }
+    return { original, replacementFromFirst, replacementFromSecond, buildIdentity, afterDisposeError };
+  } finally {
+    await second.dispose();
+    await first.dispose();
+  }
+}
+
 async function loadWithUnreadableRoot({ coreName, isolated, worker }) {
   if (crossOriginIsolated !== isolated || (typeof SharedArrayBuffer !== 'undefined') !== isolated) {
     throw new Error('unexpected isolation');
@@ -266,6 +302,16 @@ test('shared-core staging survives leftover and application-owned mount paths', 
                 assert.equal(result.allocatedBytes, result.appBefore?.allocated ?? 0);
               });
             }
+            await t.test(`live state identity on ${coreName}`, async () => {
+              const result = await page.evaluate(readIdentityOnSharedCore, { coreName, isolated });
+              assert.equal(result.original.contextSize, 256);
+              assert.deepEqual(result.replacementFromFirst, result.replacementFromSecond);
+              assert.equal(result.replacementFromFirst.contextSize, 512);
+              assert.equal(result.replacementFromFirst.ropeFreqScale, Math.fround(0.1));
+              assert.ok(result.buildIdentity);
+              assert.equal(result.replacementFromFirst.runtimeBuild, result.buildIdentity);
+              assert.match(result.afterDisposeError, /No model loaded/);
+            });
             for (const worker of [false, true]) {
               const execution = worker ? 'worker' : 'main-thread';
               await t.test(`unreadable root on ${coreName} (${execution})`, async () => {

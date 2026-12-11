@@ -511,6 +511,10 @@ jobs:
             wasm64_st) suffix="_mem64_st" ;;
             *) exit 1 ;;
           esac
+          node scripts/build/build_identity.mjs verify \
+            --wasm "${OUT_DIR}/llama_webgpu_core${suffix}.wasm" \
+            --owner "${BRIDGE_SOURCE_SHA}" --commit "${UPSTREAM_COMMIT}" \
+            --compiler "${EMSCRIPTEN_VERSION}" --variant "${VARIANT}"
           mkdir "${RUNNER_TEMP}/candidate-core"
           cp "${OUT_DIR}/llama_webgpu_core${suffix}.js" \
             "${OUT_DIR}/llama_webgpu_core${suffix}.wasm" "${RUNNER_TEMP}/candidate-core/"

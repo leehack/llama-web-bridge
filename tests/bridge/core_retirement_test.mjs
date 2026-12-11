@@ -570,6 +570,7 @@ test('typed error after a direct-mode abort', async () => {
     embed: (b) => b.embed('hi'),
     embedBatch: (b) => b.embedBatch(['hi']),
     scoreNextToken: (b) => b.scoreNextToken('hi', {}),
+    getStateIdentity: (b) => b.getStateIdentity(),
     stateSaveFile: (b) => b.stateSaveFile('/s.bin', [1]),
     stateLoadFile: (b) => b.stateLoadFile('/s.bin', 8),
     stateSaveBytes: (b) => b.stateSaveBytes([1]),
