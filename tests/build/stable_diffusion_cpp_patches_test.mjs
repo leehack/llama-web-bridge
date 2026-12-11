@@ -119,21 +119,33 @@ test('the patch tool stages WebGPU shader changes for the embedder without rewri
 +${entry.wasm_marker}
 `);
   const output = path.join(dir, 'patched');
-  const configure = () => spawnSync(process.execPath, [
-    path.join(root, 'scripts/build/stable_diffusion_cpp_patches.mjs'), 'configure', upstream, patches, output,
+  const configure = (...options) => spawnSync(process.execPath, [
+    path.join(root, 'scripts/build/stable_diffusion_cpp_patches.mjs'), ...options, 'configure', upstream, patches, output,
   ], { encoding: 'utf8' });
   const result = configure();
   assert.equal(result.status, 0, result.stderr);
-  const { webgpuShaders, replacements } = JSON.parse(result.stdout);
+  const { webgpuShaders, replacements, satisfiedPatches } = JSON.parse(result.stdout);
   assert.deepEqual(webgpuShaders, [relative]);
   assert.deepEqual(replacements, [{ relative: 'src/io/reader.cpp', target: 'stable-diffusion' }]);
   assert.equal(readFileSync(path.join(output, relative), 'utf8'), entry.wasm_marker + '\n');
   assert.equal(readFileSync(original, 'utf8'), 'let index = gid.x;\n');
+  const appliedPatches = [series.patches[0].file, entry.file];
+  assert.deepEqual(satisfiedPatches, appliedPatches);
 
   writeFileSync(original, entry.upstream_fix + '\n');
   const alreadyFixed = configure();
   assert.equal(alreadyFixed.status, 0, alreadyFixed.stderr);
-  assert.deepEqual(JSON.parse(alreadyFixed.stdout).webgpuShaders, []);
+  const fixedConfiguration = JSON.parse(alreadyFixed.stdout);
+  assert.deepEqual(fixedConfiguration.webgpuShaders, []);
+  assert.deepEqual(fixedConfiguration.satisfiedPatches, appliedPatches);
+
+  writeFileSync(original, 'let index = gid.y;\n');
+  const skipped = configure('--qualification');
+  assert.equal(skipped.status, 0, skipped.stderr);
+  assert.match(skipped.stderr, /Skipped 0002-sample-copy\.patch/);
+  const skippedConfiguration = JSON.parse(skipped.stdout);
+  assert.deepEqual(skippedConfiguration.webgpuShaders, []);
+  assert.deepEqual(skippedConfiguration.satisfiedPatches, [series.patches[0].file]);
 
   entry.target = 'stable-diffusion';
   entry.upstream = `https://github.com/leejet/stable-diffusion.cpp/blob/${'a'.repeat(40)}/src/placeholder.cpp#L1`;
@@ -182,6 +194,9 @@ add_subdirectory("${f.upstream}" upstream)
 include("${root}/cmake/source_patches.cmake")
 llamadart_apply_source_patches("stable-diffusion.cpp" "${root}/scripts/build/stable_diffusion_cpp_patches.mjs"
     "${f.upstream}" "${f.patches}" "\${CMAKE_BINARY_DIR}/stable-diffusion.cpp-patched" "")
+if (NOT "0001-reader-offset.patch" IN_LIST LLAMADART_SATISFIED_PATCHES)
+    message(FATAL_ERROR "Patch status is missing from the caller scope")
+endif()
 `);
   const configured = spawnSync('cmake', ['-S', project, '-B', build, '-DCMAKE_EXPORT_COMPILE_COMMANDS=ON'], { encoding: 'utf8' });
   if (configured.error?.code === 'ENOENT') {

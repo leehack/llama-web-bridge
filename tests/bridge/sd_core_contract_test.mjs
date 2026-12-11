@@ -45,10 +45,17 @@ test('the SD core exports exactly the C surface it defines', () => {
     ['FS', 'ccall', 'UTF8ToString', 'HEAPU8', 'llamadartJsModelFsWriteDirect', 'llamadartJsModelFsBindExternal']);
 });
 
-test('the SD core advertises full-VAE decode in the capability export', () => {
+test('the SD core advertises full-VAE decode when CMake verifies the copy shader patch', () => {
   const start = core.indexOf('llamadart_sd_webgpu_capabilities_json()');
   const end = core.indexOf('\nEMSCRIPTEN_KEEPALIVE', start);
-  assert.match(core.slice(start, end), /\{"full_vae_decode", true\}/);
+  assert.match(core.slice(start, end), /\{"full_vae_decode", LLAMADART_SD_WEBGPU_FULL_VAE_DECODE != 0\}/);
+  assert.match(cmake, /if \("0003-webgpu-copy-2d-dispatch\.patch" IN_LIST LLAMADART_SATISFIED_PATCHES\)\s+set\(LLAMADART_SD_WEBGPU_FULL_VAE_DECODE 1\)\s+else\(\)\s+set\(LLAMADART_SD_WEBGPU_FULL_VAE_DECODE 0\)\s+endif\(\)/);
+  assert.match(cmake, /target_compile_definitions\(sd_webgpu_core PRIVATE\s+[^)]*LLAMADART_SD_WEBGPU_FULL_VAE_DECODE=\$\{LLAMADART_SD_WEBGPU_FULL_VAE_DECODE\}/);
+});
+
+test('the image API documents worker retirement on a startup mount failure', () => {
+  const runtime = read('docs/api.md').split('### Runtime model').at(-1).split('### Configuration')[0];
+  assert.match(runtime, /fails to mount the image model filesystem,\s+the load rejects with `MODEL_LOAD_FAILED`\. In each case the bridge ends the\s+worker, rejects other calls in flight with `WORKER_FAILED`, and starts a\s+fresh worker on the next call\./);
 });
 
 test('the SD core links as its own wasm32 pthread module with the Phase 0 settings', () => {
