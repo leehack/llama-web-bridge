@@ -163,24 +163,47 @@ async function readIdentityOnSharedCore({ coreName, isolated }) {
   });
   const first = makeBridge();
   const second = makeBridge();
+  const observer = makeBridge();
   const options = { nThreads: 1, nGpuLayers: 0, useCache: false, forceRemoteFetchBackend: false };
+  const rejectionMessage = (promise) => promise.then(() => null, (error) => error.message);
+  const fetchModel = globalThis.fetch;
   try {
     await first.loadModelFromUrl('/tiny.gguf', { ...options, nCtx: 256 });
     const original = await first.getStateIdentity();
-    await second.loadModelFromUrl('/tiny.gguf', { ...options, nCtx: 512, ropeFrequencyScale: 0.1 });
+    const { buildIdentity } = await observer.preflightCore();
+    const neverLoadedError = await rejectionMessage(observer.getStateIdentity());
+
+    const replacementOptions = { ...options, nCtx: 512, ropeFrequencyScale: 0.1 };
+    await second.loadModelFromUrl('/tiny.gguf', replacementOptions);
     const replacementFromFirst = await first.getStateIdentity();
     const replacementFromSecond = await second.getStateIdentity();
-    const { buildIdentity } = await first.preflightCore();
 
+    // Fetch starts after the shared core drops its old context, while the replacement is pending.
+    let duringReplacementError = null;
+    globalThis.fetch = async (input, init) => {
+      if (String(input).endsWith('/missing.gguf')) {
+        duringReplacementError = await rejectionMessage(first.getStateIdentity());
+      }
+      return fetchModel(input, init);
+    };
+    const replacementError = await rejectionMessage(second.loadModelFromUrl('/missing.gguf', replacementOptions));
+    globalThis.fetch = fetchModel;
+    const afterFailureErrors = [
+      await rejectionMessage(first.getStateIdentity()),
+      await rejectionMessage(second.getStateIdentity()),
+    ];
+
+    await second.loadModelFromUrl('/tiny.gguf', replacementOptions);
+    const recovered = await first.getStateIdentity();
     await second.dispose();
-    let afterDisposeError = null;
-    try {
-      await first.getStateIdentity();
-    } catch (error) {
-      afterDisposeError = error.message;
-    }
-    return { original, replacementFromFirst, replacementFromSecond, buildIdentity, afterDisposeError };
+    const afterDisposeError = await rejectionMessage(first.getStateIdentity());
+    return {
+      original, neverLoadedError, replacementFromFirst, replacementFromSecond, buildIdentity,
+      duringReplacementError, replacementError, afterFailureErrors, recovered, afterDisposeError,
+    };
   } finally {
+    globalThis.fetch = fetchModel;
+    await observer.dispose();
     await second.dispose();
     await first.dispose();
   }
@@ -305,12 +328,17 @@ test('shared-core staging survives leftover and application-owned mount paths', 
             await t.test(`live state identity on ${coreName}`, async () => {
               const result = await page.evaluate(readIdentityOnSharedCore, { coreName, isolated });
               assert.equal(result.original.contextSize, 256);
+              assert.match(result.neverLoadedError ?? '', /No model loaded/);
               assert.deepEqual(result.replacementFromFirst, result.replacementFromSecond);
               assert.equal(result.replacementFromFirst.contextSize, 512);
               assert.equal(result.replacementFromFirst.ropeFreqScale, Math.fround(0.1));
               assert.ok(result.buildIdentity);
               assert.equal(result.replacementFromFirst.runtimeBuild, result.buildIdentity);
-              assert.match(result.afterDisposeError, /No model loaded/);
+              assert.match(result.duringReplacementError ?? '', /No model loaded/);
+              assert.match(result.replacementError ?? '', /404/);
+              for (const error of result.afterFailureErrors) assert.match(error ?? '', /No model loaded/);
+              assert.deepEqual(result.recovered, result.replacementFromSecond);
+              assert.match(result.afterDisposeError ?? '', /No model loaded/);
             });
             for (const worker of [false, true]) {
               const execution = worker ? 'worker' : 'main-thread';
