@@ -7,6 +7,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import * as npmPackage from '../../scripts/release/npm_package.mjs';
 import { ARTIFACTS, renderManifestFiles } from '../../scripts/release/manifest.mjs';
 import { SD_MANIFEST_ARGS } from './core_wasm_fixture.mjs';
 
@@ -233,4 +234,79 @@ test('staging and tarball verification reject changed core bytes', (t) => {
   writeFileSync(path.join(f.dist, core), 'changed');
   assert.match(f.stage('--allow-test-fixture').stderr, /checksum mismatch.*llama_webgpu_core\.wasm/);
   assert.ok(!existsSync(f.staged));
+});
+
+test('staging attempt proof binds the artifact to the first attempt', (t) => {
+  const runId = '44973583662';
+  const artifactId = '14734128295';
+  const headSha = 'f266d06c3d997831ae10c578c562244ed6e4e63f';
+  const job = {
+    id: 137058465254,
+    name: 'stage-and-verify-package',
+    run_id: Number(runId),
+    run_attempt: 1,
+    head_sha: headSha,
+    status: 'completed',
+    conclusion: 'success',
+    started_at: '2026-11-22T01:54:18Z',
+    completed_at: '2026-11-22T01:55:39Z',
+  };
+  const artifact = {
+    id: Number(artifactId),
+    name: 'verified-npm-package',
+    expired: false,
+    created_at: '2026-11-22T01:55:35Z',
+    workflow_run: { id: Number(runId), head_sha: headSha },
+  };
+  const jobs = { total_count: 1, jobs: [job] };
+  const request = { jobs, artifact, runId, artifactId, headSha };
+  const verify = npmPackage.verifyStagingAttempt;
+  const evidence = {
+    staging_job_id: job.id, staged_artifact_id: artifact.id, staged_at: artifact.created_at, staged_run_attempt: 1,
+  };
+  assert.equal(typeof verify, 'function');
+  assert.deepEqual(verify(request), evidence);
+  const changeJob = (fields) => ({ jobs: { ...jobs, jobs: [{ ...job, ...fields }] } });
+  const changeArtifact = (fields) => ({ artifact: { ...artifact, ...fields } });
+  const mutations = [
+    [changeJob({ conclusion: 'failure' }), /did not succeed on the first attempt/],
+    [changeJob({ status: 'in_progress' }), /did not succeed on the first attempt/],
+    [changeJob({ run_attempt: 2 }), /does not belong to the first attempt/],
+    [changeJob({ run_id: 1 }), /does not belong to the first attempt/],
+    [changeJob({ head_sha: 'a'.repeat(40) }), /does not belong to the first attempt/],
+    [{ jobs: { total_count: 0, jobs: [] } }, /exactly one/],
+    [{ jobs: { total_count: 2, jobs: [job, job] } }, /exactly one/],
+    [{ jobs: { ...jobs, total_count: 2 } }, /list is missing or incomplete/],
+    [changeArtifact({ id: 1 }), /does not belong to this run/],
+    [changeArtifact({ name: 'other-package' }), /does not belong to this run/],
+    [changeArtifact({ expired: true }), /does not belong to this run/],
+    [changeArtifact({ workflow_run: { ...artifact.workflow_run, id: 1 } }), /does not belong to this run/],
+    [changeArtifact({ workflow_run: { ...artifact.workflow_run, head_sha: 'b'.repeat(40) } }), /does not belong to this run/],
+    [changeArtifact({ created_at: '2026-11-22T01:54:17Z' }), /was not uploaded by the first-attempt staging job/],
+    [changeArtifact({ created_at: '2026-11-22T01:55:40Z' }), /was not uploaded by the first-attempt staging job/],
+    [changeArtifact({ created_at: '2026-11-22' }), /was not uploaded by the first-attempt staging job/],
+    [{ runId: '0' }, /run ID, artifact ID and head SHA must be exact/],
+    [{ artifactId: '01' }, /run ID, artifact ID and head SHA must be exact/],
+    [{ headSha: 'ABC' }, /run ID, artifact ID and head SHA must be exact/],
+  ];
+  for (const [mutation, expected] of mutations) {
+    assert.throws(() => verify({ ...request, ...mutation }), expected, JSON.stringify(mutation));
+  }
+  for (const created_at of [job.started_at, job.completed_at]) {
+    assert.deepEqual(verify({ ...request, ...changeArtifact({ created_at }) }), { ...evidence, staged_at: created_at });
+  }
+
+  const temp = mkdtempSync(path.join(tmpdir(), 'laneD-group2-staging-proof-'));
+  t.after(() => rmSync(temp, { recursive: true, force: true }));
+  const jobsJson = path.join(temp, 'jobs.json');
+  const artifactJson = path.join(temp, 'artifact.json');
+  writeFileSync(jobsJson, JSON.stringify(jobs));
+  writeFileSync(artifactJson, JSON.stringify(artifact));
+  const args = ['verify-staging-attempt', '--jobs-json', jobsJson, '--artifact-json', artifactJson,
+    '--run-id', runId, '--artifact-id', artifactId, '--head-sha', headSha];
+  assert.deepEqual(JSON.parse(succeeded(cli(...args))), evidence);
+  writeFileSync(artifactJson, JSON.stringify({ ...artifact, expired: true }));
+  const rejected = cli(...args);
+  assert.equal(rejected.status, 1, rejected.stderr);
+  assert.match(rejected.stderr, /staged artifact does not belong to this run/);
 });

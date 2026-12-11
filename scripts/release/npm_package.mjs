@@ -188,6 +188,36 @@ export function verifyTarball({ tarball, distDir, expectedVersion }) {
   };
 }
 
+const STAGING_JOB = 'stage-and-verify-package';
+const STAGED_ARTIFACT = 'verified-npm-package';
+const POSITIVE_ID = /^[1-9][0-9]*$/;
+const UTC_SECOND = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$/;
+
+export function verifyStagingAttempt({ jobs, artifact, runId, artifactId, headSha }) {
+  requireThat(POSITIVE_ID.test(runId) && POSITIVE_ID.test(artifactId) && /^[0-9a-f]{40}$/.test(headSha),
+    'run ID, artifact ID and head SHA must be exact');
+  const sameId = (value, expected) => Number.isSafeInteger(value) && String(value) === expected;
+  const listed = jobs?.jobs;
+  requireThat(Array.isArray(listed) && jobs.total_count === listed.length,
+    'first-attempt job list is missing or incomplete');
+  const staging = listed.filter((job) => job?.name === STAGING_JOB);
+  requireThat(staging.length === 1, `first attempt must list exactly one ${STAGING_JOB} job`);
+  const [job] = staging;
+  requireThat(sameId(job.run_id, runId) && job.run_attempt === 1 && job.head_sha === headSha,
+    `${STAGING_JOB} job does not belong to the first attempt of this run`);
+  requireThat(job.status === 'completed' && job.conclusion === 'success',
+    `${STAGING_JOB} did not succeed on the first attempt; dispatch a new run`);
+  requireThat(sameId(artifact?.id, artifactId) && artifact.name === STAGED_ARTIFACT && artifact.expired === false
+    && sameId(artifact.workflow_run?.id, runId) && artifact.workflow_run.head_sha === headSha,
+  'staged artifact does not belong to this run');
+  const { started_at: started, completed_at: completed } = job;
+  const { created_at: created } = artifact;
+  requireThat([started, created, completed].every((time) => typeof time === 'string' && UTC_SECOND.test(time))
+    && started <= created && created <= completed,
+  'staged artifact was not uploaded by the first-attempt staging job; dispatch a new run');
+  return { staging_job_id: job.id, staged_artifact_id: artifact.id, staged_at: artifact.created_at, staged_run_attempt: 1 };
+}
+
 const required = (flag) => ({ flag, required: true, type: 'str' });
 const releaseOptions = [required('--release-tag'), required('--release-rebuild')];
 const commands = new Map([
@@ -195,6 +225,8 @@ const commands = new Map([
   ['stage', [...releaseOptions, required('--dist-dir'), required('--out-dir'),
     required('--license'), required('--readme'), { flag: '--allow-test-fixture', type: 'flag' }]],
   ['verify-tarball', [required('--tarball'), required('--dist-dir'), required('--expected-version')]],
+  ['verify-staging-attempt', [required('--jobs-json'), required('--artifact-json'),
+    required('--run-id'), required('--artifact-id'), required('--head-sha')]],
 ]);
 
 function main(argv, write) {
@@ -207,12 +239,24 @@ function main(argv, write) {
   }
   const args = parseArguments(flags, { prog: `${prog} ${command}`, options: commands.get(command) });
   try {
-    if (command !== 'verify-tarball') {
+    if (command === 'stage' || command === 'resolve-version') {
       requireThat(args.releaseRebuild === '0', 'npm packaging requires rebuild 0');
       args.releaseRebuild = 0;
     }
-    const result = command === 'stage' ? stagePackage(args)
-      : command === 'verify-tarball' ? verifyTarball(args) : resolveVersion(args.releaseTag, args.releaseRebuild);
+    let result;
+    if (command === 'verify-staging-attempt') {
+      result = verifyStagingAttempt({
+        ...args,
+        jobs: strictJsonLoads(readFileSync(args.jobsJson, 'utf8'), 'first-attempt jobs'),
+        artifact: strictJsonLoads(readFileSync(args.artifactJson, 'utf8'), 'staged artifact'),
+      });
+    } else if (command === 'verify-tarball') {
+      result = verifyTarball(args);
+    } else if (command === 'stage') {
+      result = stagePackage(args);
+    } else {
+      result = resolveVersion(args.releaseTag, args.releaseRebuild);
+    }
     write(`${JSON.stringify(result)}\n`);
   } catch (error) {
     throw new SystemExitError(`error: ${error.message}`);

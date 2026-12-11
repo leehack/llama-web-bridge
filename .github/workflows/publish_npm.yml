@@ -61,6 +61,13 @@ jobs:
     outputs:
       environment_name: ${{ steps.environment.outputs.environment_name }}
     steps:
+      - name: Require the first run attempt
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_RUN_ATTEMPT}" != "1" ]]; then
+            echo "error: npm environment verification is first-attempt-only; dispatch a new run" >&2
+            exit 1
+          fi
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.sha }}
@@ -91,6 +98,13 @@ jobs:
       version: ${{ steps.evidence.outputs.version }}
       tarball_sha256: ${{ steps.stage.outputs.tarball_sha256 }}
     steps:
+      - name: Require the first run attempt
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_RUN_ATTEMPT}" != "1" ]]; then
+            echo "error: npm staging is first-attempt-only; dispatch a new run" >&2
+            exit 1
+          fi
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.sha }}
@@ -123,6 +137,9 @@ jobs:
           fi
           git show "${SOURCE}:LICENSE" > "${RUNNER_TEMP}/LICENSE"
           git show "${SOURCE}:README.md" > "${RUNNER_TEMP}/README.md"
+          git show "${SOURCE}:CHANGELOG.md" > "${RUNNER_TEMP}/CHANGELOG.md"
+          node scripts/release/contract.mjs validate-changelog \
+            --changelog "${RUNNER_TEMP}/CHANGELOG.md" --release-tag "${RELEASE_TAG}"
           VERSION="$(jq -er '.npm_version' "${RUNNER_TEMP}/release-evidence.json")"
           echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
       - name: Stage, pack and verify exact package
@@ -167,6 +184,17 @@ jobs:
       VERSION: ${{ needs.stage-and-verify-package.outputs.version }}
       EXPECTED_TARBALL_SHA256: ${{ needs.stage-and-verify-package.outputs.tarball_sha256 }}
     steps:
+      - name: Validate publication retry boundary
+        env:
+          DISPATCHING_ACTOR: ${{ github.triggering_actor }}
+        run: |
+          set -euo pipefail
+          # Only this job may be retried; the staging proof below keeps a retry on the first attempt's package.
+          if [[ "${GITHUB_REPOSITORY}" != "${BRIDGE_REPO}" || "${GITHUB_REF}" != "refs/heads/main" ||
+                "${GITHUB_ACTOR}" != "leehack" || "${DISPATCHING_ACTOR}" != "leehack" ]]; then
+            echo "error: npm publication and its retries require the repository owner on main" >&2
+            exit 1
+          fi
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.sha }}
@@ -174,6 +202,22 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
+      - name: Prove the package was staged on the first attempt
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.stage-and-verify-package.outputs.artifact_id }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${ARTIFACT_ID}" =~ ^[1-9][0-9]*$ ]]; then
+            echo "error: staged artifact ID is missing or invalid" >&2
+            exit 1
+          fi
+          gh api "repos/${BRIDGE_REPO}/actions/runs/${GITHUB_RUN_ID}/attempts/1/jobs?per_page=100" \
+            > "${RUNNER_TEMP}/first-attempt-jobs.json"
+          gh api "repos/${BRIDGE_REPO}/actions/artifacts/${ARTIFACT_ID}" > "${RUNNER_TEMP}/staged-artifact.json"
+          node scripts/release/npm_package.mjs verify-staging-attempt \
+            --jobs-json "${RUNNER_TEMP}/first-attempt-jobs.json" --artifact-json "${RUNNER_TEMP}/staged-artifact.json" \
+            --run-id "${GITHUB_RUN_ID}" --artifact-id "${ARTIFACT_ID}" --head-sha "${GITHUB_SHA}"
       - name: Download verified package by artifact ID
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:

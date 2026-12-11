@@ -168,6 +168,9 @@ jobs:
           node scripts/release/contract.mjs validate-release \
             --release-tag "${RELEASE_TAG}" --release-rebuild "${RELEASE_REBUILD}" \
             --upstream-tag "${UPSTREAM_TAG}"
+          git show "${BRIDGE_SOURCE_SHA}:CHANGELOG.md" > "${RUNNER_TEMP}/CHANGELOG.md"
+          node scripts/release/contract.mjs validate-changelog \
+            --changelog "${RUNNER_TEMP}/CHANGELOG.md" --release-tag "${RELEASE_TAG}"
           node scripts/release/contract.mjs validate-native-request \
             --native-release-tag "${NATIVE_RELEASE_TAG}" \
             --upstream-tag "${UPSTREAM_TAG}" --upstream-commit "${UPSTREAM_COMMIT}" \

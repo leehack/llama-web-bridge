@@ -25,6 +25,7 @@ import {
   resolveNativeManifest,
   resolveTagCommit,
   validateCandidatePrequalification,
+  validateChangelogRelease,
   validateGithubPrerelease,
   validateImmutableReleaseGovernance,
   validateNativeFile,
@@ -1269,4 +1270,100 @@ test('test_validate_upstream_pin_checks_bridge_source_and_override', () => {
     }
     assert.throws(() => validateUpstreamPin(path.join(directory, 'missing/llama_cpp.version'), 'v1.0.0'), ContractError);
   });
+});
+
+test('validate-changelog CLI checks the committed release section format', () => withTemporaryDirectory((dir) => {
+  const changelog = path.join(dir, 'CHANGELOG.md');
+  const args = ['validate-changelog', '--changelog', changelog, '--release-tag', 'v0.1.103'];
+  writeFileSync(changelog, '## v0.1.103 - 2026-12-10\n\n- Notes.\n');
+  const valid = runCli(args);
+  assert.equal(valid.returncode, 0, valid.stderr);
+  assert.deepEqual(JSON.parse(valid.stdout), { release_tag: 'v0.1.103', release_date: '2026-12-10' });
+
+  writeFileSync(changelog, '## Unreleased\n\n- Notes.\n');
+  const missing = runCli(args);
+  assert.equal(missing.returncode, 1, missing.stderr);
+  assert.match(missing.stderr, /^error: changelog has no section for v0\.1\.103/);
+}));
+
+test('validateChangelogRelease requires one exact LF heading with dated notes', () => {
+  withTemporaryDirectory((dir) => {
+    const changelog = path.join(dir, 'CHANGELOG.md');
+    const tag = 'v0.1.103';
+    const heading = '## v0.1.103 - 2026-12-10';
+    const valid = heading + '\n\n- Notes.\n';
+    assert.throws(() => validateChangelogRelease(changelog, tag), /could not read changelog/);
+    const cases = [
+      ['## Unreleased\n\n## v0.1.102 - 2026-12-09\n- Notes.\n', tag, /has no section/],
+      ['## v0.1.102 - 2026-12-09\n- Notes.\n', 'v0.1.10', /has no section/],
+      ['## v0.1.1030 - 2026-12-10\n- Notes.\n', tag, /has no section/],
+      ['## v0.1.92-1 - 2026-12-10\n- Notes.\n', 'v0.1.92', /has no section/],
+      [valid + '\n' + valid, tag, /has 2 sections/],
+      [valid + '\n## v0.1.103\n- Other notes.\n', tag, /has 2 sections/],
+      [heading, tag, /section for v0\.1\.103 is empty/],
+      [heading + '\n \n\t\n## v0.1.102 - 2026-12-09\n- Older.\n', tag, /section for v0\.1\.103 is empty/],
+      ['## v0.1.103\n- Notes.\n', tag, /heading.*with a real date/],
+      [valid.replace('2026-12-10', '2026-13-40'), tag, /heading.*with a real date/],
+      [valid.replace('2026-12-10', '2026-02-30'), tag, /heading.*with a real date/],
+      [valid.replace('2026-12-10', '2026-12-10 '), tag, /heading.*with a real date/],
+      [valid.replace(' - ', ' – '), tag, /heading.*with a real date/],
+      [valid.replaceAll('\n', '\r\n'), tag, /must use LF line endings/],
+      ['junk\r' + valid, tag, /must use LF line endings/],
+      ['para\u2028' + valid, tag, /has no section/],
+      [Buffer.from([0xff]), tag, /could not read changelog/],
+      [valid, '0.1.103', /unsupported release tag/],
+      [valid, 'v0.1.103-llamadart.1', /unsupported release tag/],
+    ];
+    writeFileSync(changelog, valid.replace('2026-12-10', '2024-02-29'));
+    assert.deepEqual(validateChangelogRelease(changelog, tag), { release_tag: tag, release_date: '2024-02-29' });
+    for (const [content, releaseTag, expected] of cases) {
+      writeFileSync(changelog, content);
+      assert.throws(() => validateChangelogRelease(changelog, releaseTag), { name: 'ContractError', message: expected },
+        JSON.stringify({ content, releaseTag }));
+    }
+  });
+});
+
+test('validateChangelogRelease ignores fenced and commented headings and empty note stubs', () => {
+  withTemporaryDirectory((dir) => {
+    const changelog = path.join(dir, 'CHANGELOG.md');
+    const tag = 'v0.1.103';
+    const heading = '## v0.1.103 - 2026-12-10';
+    const fence = '`'.repeat(3);
+    const cases = [
+      [heading + '\n### Fixed\n### Added ###\n', /section for v0\.1\.103 is empty/],
+      [heading + '\n<!-- Add notes here -->\n', /section for v0\.1\.103 is empty/],
+      [heading + '\n<!-- Notes\non two lines -->\n### Fixed\n', /section for v0\.1\.103 is empty/],
+      [heading + '\n' + fence + '\n\n' + fence + '\n', /section for v0\.1\.103 is empty/],
+      [[fence + 'md', heading, '- Example.', fence, ''].join('\n'), /has no section/],
+      [['   ~~~~md', '~~~', heading, '- Example.', '  ~~~~', ''].join('\n'), /has no section/],
+      [['<!--', heading, '- Example.', '-->', ''].join('\n'), /has no section/],
+    ];
+    for (const [content, expected] of cases) {
+      writeFileSync(changelog, content);
+      assert.throws(() => validateChangelogRelease(changelog, tag), { name: 'ContractError', message: expected }, content);
+    }
+
+    writeFileSync(changelog, [
+      fence, heading, '- Example.', fence,
+      heading,
+      '### Fixed',
+      '<!-- Comment -->',
+      '- Actual release note.',
+      '~~~md', '## Unreleased', heading, '~~~',
+      '',
+    ].join('\n'));
+    assert.deepEqual(validateChangelogRelease(changelog, tag), { release_tag: tag, release_date: '2026-12-10' });
+  });
+});
+
+test('every release heading in the repository changelog passes the gate', () => {
+  const filename = path.join(rootDir, 'CHANGELOG.md');
+  const headings = readFileSync(filename, 'utf8').split('\n').filter((line) => line.startsWith('## v'));
+  assert.ok(headings.some((line) => line.startsWith('## v0.1.102 ')));
+  for (const heading of headings) {
+    const tag = heading.split(' ')[1];
+    const section = validateChangelogRelease(filename, tag);
+    assert.equal(heading, '## ' + section.release_tag + ' - ' + section.release_date);
+  }
 });
