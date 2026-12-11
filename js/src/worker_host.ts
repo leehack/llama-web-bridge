@@ -15,10 +15,11 @@ import { toUint8Array } from './internal/typed_values.ts';
 import {
   bridgeWorkerModeParam,
   emptyBridgeState,
+  INTERNAL_WORKER_START,
   serializeWorkerError,
   snapshotBridgeState,
 } from './worker_protocol.ts';
-import type { WorkerRequest } from './worker_protocol.ts';
+import type { WorkerBridgeConfig, WorkerRequest } from './worker_protocol.ts';
 import type {
   CompletionOptions,
   CompletionUsage,
@@ -101,16 +102,18 @@ export function installBridgeWorkerHost() {
     try {
       if (type === 'init') {
         facadeAcksRemoteFetchHandle = message.supportsRemoteFetchAbort === true;
-        const config = message.config || {};
+        const { workerStart: legacyWorkerStart, ...config } = message.config ?? {};
         const workerUrls = Array.isArray(message.coreWorkerUrls)
           ? message.coreWorkerUrls.filter((url) => typeof url === 'string') : [];
         if (scope.location?.href) workerUrls.push(scope.location.href);
-        bridge = new LlamaWebGpuBridge({
+        const workerConfig: WorkerBridgeConfig = {
           ...config,
           ...resolveCoreAssets(config, false),
+          [INTERNAL_WORKER_START]: message.workerStart ?? legacyWorkerStart,
           _coreWorkerUrls: workerUrls,
           disableWorker: true,
-        });
+        };
+        bridge = new LlamaWebGpuBridge(workerConfig);
         // Posted when the core retires, so it reaches the facade before the
         // reply of the call that hit the abort, whatever that reply carries.
         bridge._onCoreRetired = () => self.postMessage({ type: 'core-retired' });

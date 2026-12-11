@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { LlamaWebGpuBridge, BlobWorkerBlockedError } from '../../js/src/llama_webgpu_bridge.js';
-import { LlamaWebGpuBridgeRuntime } from '../../js/src/runtime.ts';
+import { installBridgeWorkerHost } from '../../js/src/worker_host.ts';
 import { BridgeWorkerProxy } from '../../js/src/worker_proxy.ts';
 import { blobStartBlockedReasonOf } from '../../js/src/internal/worker_start.ts';
 
@@ -47,24 +47,55 @@ function stub(t, { blob = 'constructs' } = {}) {
   return state;
 }
 
-test('worker_start:<mode> is re-added on every load, exactly once, and only for a known mode', async () => {
-  for (const workerStart of ['blob', 'direct', 'invalid', undefined]) {
-    const runtime = new LlamaWebGpuBridgeRuntime({ ...coreConfig, workerStart });
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      await assert.rejects(runtime.loadModelFromUrl(modelUrl), /core factory reached/);
-      assert.deepEqual(runtime._runtimeNotes.filter((note) => note.startsWith('worker_start')), workerStart === 'blob' || workerStart === 'direct' ? [`worker_start:${workerStart}`] : []);
-    }
-    await runtime.dispose();
-  }
+function startNotes(metadata) {
+  return metadata['llamadart.webgpu.runtime_notes'].split(';').filter((note) => note.startsWith('worker_start:'));
+}
+
+test('page-thread config cannot add a worker start note', async () => {
+  const bridge = new LlamaWebGpuBridge({ ...coreConfig, disableWorker: true, workerStart: 'blob' });
+  await assert.rejects(bridge.loadModelFromUrl(modelUrl), /core factory reached/);
+  assert.deepEqual(startNotes(bridge.getModelMetadata()), []);
+  await bridge.dispose();
 });
 
-test('the proxy tells its worker how it was started', (t) => {
+for (const { name, envelope, expected } of [
+  { name: 'the envelope wins over config', envelope: { workerStart: 'blob', config: { workerStart: 'direct' } }, expected: ['worker_start:blob'] },
+  { name: 'a legacy proxy only sends config', envelope: { config: { workerStart: 'direct' } }, expected: ['worker_start:direct'] },
+  { name: 'an invalid mode is ignored', envelope: { workerStart: 'invalid', config: { workerStart: 'blob' } }, expected: [] },
+]) {
+  test(`a worker adds the start note once on each load when ${name}`, async (t) => {
+    const posted = [];
+    const scope = { postMessage: (message) => posted.push(message) };
+    const createRuntime = t.mock.method(LlamaWebGpuBridge.prototype, '_createRuntime');
+    const original = Object.getOwnPropertyDescriptor(globalThis, 'self');
+    Object.defineProperty(globalThis, 'self', { value: scope, configurable: true });
+    t.after(() => {
+      if (original) Object.defineProperty(globalThis, 'self', original); else delete globalThis.self;
+    });
+    installBridgeWorkerHost();
+    const send = (data) => scope.onmessage({ data });
+    await send({ type: 'init', ...envelope, config: { ...coreConfig, ...envelope.config } });
+    assert.equal(posted.at(-1).type, 'ready');
+    assert.equal(Object.hasOwn(createRuntime.mock.calls[0].this._config, 'workerStart'), false);
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await send({ type: 'call', id: attempt + 1, method: 'loadModelFromUrl', args: [modelUrl] });
+      const reply = posted.at(-1);
+      assert.equal(reply.type, 'error');
+      assert.match(reply.message, /core factory reached/);
+      assert.deepEqual(startNotes(reply.state.metadata), expected);
+    }
+    await send({ type: 'call', id: 3, method: 'dispose' });
+  });
+}
+
+test('the proxy reports its actual start mode to current and legacy hosts', (t) => {
   const state = stub(t);
-  const direct = new BridgeWorkerProxy({ moduleUrl: 'https://app.test/llama_webgpu_bridge_worker.js', config: { ...coreConfig } });
-  const blob = new BridgeWorkerProxy({ moduleUrl: CDN_WORKER, config: { ...coreConfig } });
+  const direct = new BridgeWorkerProxy({ moduleUrl: 'https://app.test/llama_webgpu_bridge_worker.js', config: { ...coreConfig, workerStart: 'blob' } });
+  const blob = new BridgeWorkerProxy({ moduleUrl: CDN_WORKER, config: { ...coreConfig, workerStart: 'direct' } });
   t.after(() => { direct._clearReadyTimeout(); blob._clearReadyTimeout(); blob._endCspWatch(); });
   assert.equal(direct.startMode, 'direct');
   assert.equal(blob.startMode, 'blob');
+  assert.deepEqual(state.workers.map((w) => w.posted[0].workerStart), ['direct', 'blob']);
   assert.deepEqual(state.workers.map((w) => w.posted[0].config.workerStart), ['direct', 'blob']);
   assert.equal(state.listeners, 1);   // only the blob start watches for a CSP refusal
 });

@@ -68,11 +68,21 @@ test('the harness waits for queued CSP events before publishing the result', asy
   assert.equal(window.__crossOriginSmoke.error.typed, true);
 });
 
-test('the legacy control removes the generated hook and keeps the direct worker branch', () => {
-  const direct = 'worker=new Worker(new URL("llama_webgpu_core.js",import.meta.url),{type:"module"});';
-  const compiled = 'var Worker=Module[Symbol.for("llamadart.pthreadWorker")]||globalThis.Worker;var worker;' + direct;
-  assert.equal(coreWithoutWorkerHook(compiled), 'var worker;' + direct);
-  assert.throws(() => coreWithoutWorkerHook(direct), /could not find the generated pthread hook/);
+const directWorker = 'var worker;worker=new Worker(new URL("llama_webgpu_core.js",import.meta.url),{type:"module"});';
+const hookAssignment = 'var Worker=Module[Symbol.for("llamadart.pthreadWorker")]||';
+for (const [label, fallback] of [
+  ['captured', 'globalThis.Worker;'],
+  ['dynamic', '(typeof globalThis.Worker==="function"?function(u,o){return new globalThis.Worker(u,o)}:undefined);'],
+]) {
+  test(`the legacy control removes the ${label} hook and keeps the direct worker branch`, () => {
+    assert.equal(coreWithoutWorkerHook(hookAssignment + fallback + directWorker), directWorker);
+  });
+}
+
+test('the legacy control rejects a core without a recognized worker hook', () => {
+  assert.throws(() => coreWithoutWorkerHook(directWorker), /could not find the generated pthread hook/);
+  assert.throws(() => coreWithoutWorkerHook(hookAssignment + 'otherWorker;' + directWorker),
+    /could not find the generated pthread hook/);
 });
 
 test('the direct single-thread acceptance rejects an extra worker or CSP violation', () => {

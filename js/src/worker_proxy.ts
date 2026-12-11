@@ -295,7 +295,11 @@ export class BridgeWorkerProxy {
     };
 
     this._worker.postMessage({
-      type: 'init', config: { ...config, workerStart: this.startMode }, coreWorkerUrls: [...workerUrls],
+      type: 'init',
+      // Older worker hosts read the start mode from config.
+      config: { ...config, workerStart: this.startMode },
+      workerStart: this.startMode,
+      coreWorkerUrls: [...workerUrls],
       supportsRemoteFetchAbort: true,
     });
   }

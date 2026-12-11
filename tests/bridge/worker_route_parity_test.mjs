@@ -74,7 +74,10 @@ for (const [workerUrl, engine, attempts, imports] of routes) {
     assert.equal(state.workers.length, 1);
     assert.equal(state.workers[0].url, attempts.at(-1));
     assert.equal(state.workers[0].posted.length, 1);
-    assert.equal(state.workers[0].posted[0].type, 'init');
+    const init = state.workers[0].posted[0];
+    assert.equal(init.type, 'init');
+    assert.equal(init.workerStart, imports.length ? 'blob' : 'direct');
+    assert.equal(init.config.workerStart, init.workerStart);
   });
 }
 

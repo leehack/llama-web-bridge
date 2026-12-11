@@ -1,7 +1,9 @@
 // New behaviour: the pthread Worker constructor the runtime hands to a threaded core.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
+import vm from 'node:vm';
 import { BlobWorkerBlockedError, PTHREAD_WORKER_HOOK, createPthreadWorkerStart } from '../../js/src/internal/worker_start.ts';
 
 function stub(t, { construct } = {}) {
@@ -45,6 +47,23 @@ const OPTIONS = { type: 'module', name: 'em-pthread' };
 
 test('the hook key is the registered symbol the core pre-js reads', () => {
   assert.equal(PTHREAD_WORKER_HOOK, Symbol.for('llamadart.pthreadWorker'));
+});
+
+test('the pre-js uses a Worker installed after the core factory ran', () => {
+  const source = readFileSync(new URL('../../src/llama_webgpu_core_pthread_pre.js', import.meta.url), 'utf8');
+  const global = { Worker: class OriginalWorker {} };
+  const createWorker = vm.runInNewContext(`(Module) => {
+    ${source}
+    return (url, options) => new Worker(url, options);
+  }`, { globalThis: global })({});
+  const url = new URL('https://app.test/core.js');
+  global.Worker = class PatchedWorker {
+    constructor(url, options) { Object.assign(this, { url, options }); }
+  };
+  const worker = createWorker(url, OPTIONS);
+  assert.ok(worker instanceof global.Worker);
+  assert.equal(worker.url, url);
+  assert.equal(worker.options, OPTIONS);
 });
 
 for (const url of [
@@ -233,6 +252,23 @@ test('with no refusal, failure() returns the caller error itself', async (t) => 
   const timeout = new Error('Bridge core init timeout (10000ms)');
   assert.equal(await start.failure(timeout), timeout);
   start.settle();
+});
+
+test('settling a refused start cancels classification before the classifier starts', async (t) => {
+  const state = stub(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const start = createPthreadWorkerStart();
+  const worker = new start.Worker(new URL('https://cdn.test/settled/core.js'), OPTIONS);
+  worker.dispatchEvent(new Event('error'));
+  assert.equal(start.refused(), true);
+  assert.equal(worker.terminated, false);
+  start.settle(false);
+  t.mock.timers.tick(0);
+  await Promise.resolve();
+
+  assert.equal(worker.terminated, true);
+  assert.equal(state.checks.length, 0);
+  assert.equal(state.listeners, 0);
 });
 
 test('abandoning a classifier discards both its pending and late results', async (t) => {
