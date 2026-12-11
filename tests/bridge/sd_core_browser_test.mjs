@@ -57,11 +57,13 @@ self.onmessage = async ({ data }) => {
     const logs = [];
     const core = await createCore({ print: (l) => logs.push(l), printErr: (l) => logs.push(l) });
     const result = { apiVersion: core.ccall('llamadart_sd_webgpu_api_version', 'number', [], []) };
+    if (data.scenario !== 'gguf') {
+      result.capabilities = JSON.parse(await call(core, 'llamadart_sd_webgpu_capabilities_json', 'string', [], []));
+    }
     if (data.scenario === 'gguf') {
       core.FS.writeFile('/synthetic.gguf', new Uint8Array(await (await fetch('/synthetic.gguf')).arrayBuffer()));
       result.gguf = JSON.parse(core.ccall('llamadart_sd_webgpu_test_gguf_tensors_json', 'string', ['string'], ['/synthetic.gguf']));
-    } else {
-      result.capabilities = JSON.parse(await call(core, 'llamadart_sd_webgpu_capabilities_json', 'string', [], []));
+    } else if (data.scenario === 'generate') {
       core.FS.writeFile('/model.gguf', new Uint8Array(await (await fetch('/model.gguf')).arrayBuffer()));
       result.load = await call(core, 'llamadart_sd_webgpu_load', 'number', ['string'], [JSON.stringify({ model_path: '/model.gguf' })]);
       result.loadError = core.ccall('llamadart_sd_webgpu_last_error', 'string', [], []);
@@ -134,6 +136,14 @@ test('the SD core reads every 64-bit tensor offset of a GGUF on wasm32', {
   const result = await runScenario('gguf', { 'synthetic.gguf': bytes });
   assert.equal(result.apiVersion, 1);
   assert.deepEqual(result.gguf, { ok: true, error: '', tensors: expected }, JSON.stringify(result.logTail));
+});
+
+test('the production SD core reports full-VAE decode without loading a model', {
+  skip: process.env.LLAMADART_SD_CORE_BROWSER_SMOKE !== '1',
+  timeout: 120_000,
+}, async () => {
+  const result = await runScenario('capabilities', {});
+  assert.equal(result.capabilities?.full_vae_decode, true, JSON.stringify(result.capabilities));
 });
 
 // Local qualification on a WebGPU adapter with shader-f16; hosted runners have

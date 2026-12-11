@@ -53,6 +53,10 @@ test('the SD core advertises full-VAE decode when CMake verifies the copy shader
   assert.match(cmake, /target_compile_definitions\(sd_webgpu_core PRIVATE\s+[^)]*LLAMADART_SD_WEBGPU_FULL_VAE_DECODE=\$\{LLAMADART_SD_WEBGPU_FULL_VAE_DECODE\}/);
 });
 
+test('the SD core defaults to no full-VAE decode without the build definition', () => {
+  assert.match(core, /^#ifndef LLAMADART_SD_WEBGPU_FULL_VAE_DECODE\r?\n#define LLAMADART_SD_WEBGPU_FULL_VAE_DECODE 0\r?\n#endif$/m);
+});
+
 test('the image API documents worker retirement on a startup mount failure', () => {
   const runtime = read('docs/api.md').split('### Runtime model').at(-1).split('### Configuration')[0];
   assert.match(runtime, /fails to mount the image model filesystem,\s+the load rejects with `MODEL_LOAD_FAILED`\. In each case the bridge ends the\s+worker, rejects other calls in flight with `WORKER_FAILED`, and starts a\s+fresh worker on the next call\./);
