@@ -9,6 +9,8 @@ const README = readRepoText('README.md');
 const API_DOCS = readRepoText('docs/api.md').replace(/\s+/g, ' ');
 
 const REQUIRED_NATIVE = [
+  'llamadart_webgpu_build_identity',
+  'llamadart_webgpu_state_context_json',
   'llamadart_webgpu_state_save_file',
   'llamadart_webgpu_state_load_file',
 ];
@@ -37,7 +39,7 @@ function methodCount(name) {
 }
 
 function extractNativeFunction(name) {
-  const match = new RegExp(String.raw`EMSCRIPTEN_KEEPALIVE\s+int32_t\s+${escapeRegExp(name)}\s*\(`).exec(SRC);
+  const match = new RegExp(String.raw`EMSCRIPTEN_KEEPALIVE\s+(?:int32_t|const\s+char\s*\*)\s+${escapeRegExp(name)}\s*\(`).exec(SRC);
   if (match === null) {
     return '';
   }
@@ -66,6 +68,24 @@ for (const symbol of REQUIRED_NATIVE) {
   require(SRC.includes(symbol), `missing native wrapper ${symbol} in src/llama_webgpu_core.cpp`);
   require(CMAKE.includes(`_${symbol}`), `missing exported function _${symbol} in CMakeLists.txt`);
 }
+
+const identityGetter = extractNativeFunction('llamadart_webgpu_state_context_json');
+require(
+  extractNativeFunction('llamadart_webgpu_build_identity').length > 0
+    && identityGetter.length > 0
+    && /g_state\.model == nullptr \|\| g_state\.ctx == nullptr/.test(identityGetter)
+    && !/\b(?:ensure_loaded|set_error|clear_error)\s*\(/.test(identityGetter)
+    && (identityGetter.match(/"%.17g"/g) ?? []).length === 2
+    && /llama_n_ctx\(g_state\.ctx\)/.test(identityGetter),
+  'state identity must use the live context, preserve the last error, and print both RoPE floats with %.17g',
+);
+require(
+  methodCount('getStateIdentity') === 1
+    && readRepoText('js/llama_webgpu_bridge.d.ts').includes('getStateIdentity(): Promise<StateIdentityInfo | null>')
+    && API_DOCS.includes('### `getStateIdentity()`')
+    && API_DOCS.includes('| `buildIdentity` |'),
+  'the async facade, TypeScript declaration and preflight/state identity docs must expose the API',
+);
 
 require(
   SRC.includes('llama_state_save_file'),

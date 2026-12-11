@@ -480,6 +480,112 @@ for (const busy of [false, true]) {
   });
 }
 
+function stateIdentityCore(runtimeBuild = 'fixture-build') {
+  const { core } = createStagingHarness({ apiVersion: 4 });
+  let contextSize = 0;
+  let residentBytes = 0;
+  const ccall = core.ccall;
+  core._llamadart_webgpu_state_context_json = () => {};
+  core.ccall = (name, returnType, argTypes, args, options) => {
+    switch (name) {
+      case 'llamadart_webgpu_js_model_fs_heap_resident_bytes':
+        return residentBytes;
+      case 'llamadart_webgpu_js_model_fs_open_direct_heap':
+        residentBytes = 65536;
+        break;
+      case 'llamadart_webgpu_free_model':
+      case 'llamadart_webgpu_shutdown':
+        residentBytes = contextSize = 0;
+        return 0;
+      case 'llamadart_webgpu_load_model':
+        contextSize = args[1];
+        break;
+      case 'llamadart_webgpu_state_context_json':
+        return contextSize ? JSON.stringify({
+          runtimeBuild, sessionFormatVersion: 9, contextSize, typeK: 'f16', typeV: 'f16',
+          flashAttn: 'auto', nSeqMax: 1, kvUnified: false, swaFull: true,
+          ropeFreqBase: 0, ropeFreqScale: 0,
+        }) : '';
+    }
+    return ccall(name, returnType, argTypes, args, options);
+  };
+  return core;
+}
+
+function createStateIdentityBridge(t, core) {
+  const bridge = new LlamaWebGpuBridge({
+    coreModuleFactory: async () => core,
+    disableWorker: true,
+    allowSingleThreadCore: true,
+    jsBackedModelStaging: true,
+  });
+  t.after(() => bridge.dispose());
+  return bridge;
+}
+
+function loadForStateIdentity(bridge, nCtx, name = 'model') {
+  return bridge.loadModelFromUrl(`https://models.test/${name}.gguf`, {
+    nCtx, nGpuLayers: 0, useCache: false, forceRemoteFetchBackend: false,
+  });
+}
+
+function stateIdentityModelResponse() {
+  return new Response(Uint8Array.of(1, 2, 3, 4), {
+    headers: { 'content-length': '4', 'content-encoding': 'identity' },
+  });
+}
+
+test('a shared core reports the identity of the model it holds to every bridge', async (t) => {
+  const core = stateIdentityCore();
+  const first = createStateIdentityBridge(t, core);
+  const second = createStateIdentityBridge(t, core);
+  let checkedDuringFetch = false;
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    if (String(url).endsWith('/second.gguf')) {
+      await assert.rejects(first.getStateIdentity(), /No model loaded/);
+      checkedDuringFetch = true;
+    }
+    if (String(url).endsWith('/missing.gguf')) return new Response(null, { status: 404 });
+    return stateIdentityModelResponse();
+  });
+
+  await loadForStateIdentity(first, 128);
+  assert.equal((await first.getStateIdentity()).contextSize, 128);
+
+  await loadForStateIdentity(second, 256, 'second');
+  assert.equal(checkedDuringFetch, true);
+  const replacement = await first.getStateIdentity();
+  assert.equal(replacement.contextSize, 256);
+  assert.deepEqual(replacement, await second.getStateIdentity());
+
+  await assert.rejects(loadForStateIdentity(second, 256, 'missing'), /404/);
+  await assert.rejects(first.getStateIdentity(), /No model loaded/);
+  await assert.rejects(second.getStateIdentity(), /No model loaded/);
+
+  await loadForStateIdentity(second, 512);
+  await second.dispose();
+  await assert.rejects(first.getStateIdentity(), /No model loaded/);
+  await first.dispose();
+  await assert.rejects(first.getStateIdentity(), /Bridge has been disposed/);
+});
+
+test('a core without the identity export reports null', async (t) => {
+  const core = stateIdentityCore();
+  delete core._llamadart_webgpu_state_context_json;
+  const bridge = createStateIdentityBridge(t, core);
+  t.mock.method(globalThis, 'fetch', async () => stateIdentityModelResponse());
+  await assert.rejects(bridge.getStateIdentity(), /No model loaded/);
+  await loadForStateIdentity(bridge, 128);
+  assert.equal(await bridge.getStateIdentity(), null);
+});
+
+test('an unidentified core keeps its empty build identity', async (t) => {
+  const bridge = createStateIdentityBridge(t, stateIdentityCore(''));
+  t.mock.method(globalThis, 'fetch', async () => stateIdentityModelResponse());
+  await loadForStateIdentity(bridge, 128);
+  assert.equal((await bridge.getStateIdentity()).runtimeBuild, '');
+});
+
 test('model staging releases unshared stream chunks on WebKit and Chromium', async () => {
   for (const userAgent of [SAFARI_26, CHROMIUM]) {
     const { runtime } = createStagingHarness({ apiVersion: 4, userAgent });

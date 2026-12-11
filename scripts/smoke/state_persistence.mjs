@@ -48,6 +48,7 @@ integrity-pinned tiny model so core API regressions are caught without large
 downloads.`;
 
 export const REQUIRED_METHODS = Object.freeze([
+  'getStateIdentity',
   'stateSaveFile',
   'stateLoadFile',
   'stateSaveBytes',
@@ -169,6 +170,14 @@ ${isolationCheck}
       const missing = methods.filter((name) => typeof bridge[name] !== 'function');
       assert(missing.length === 0, \`\${mode} missing public state methods: \${missing.join(', ')}\`);
 
+      let identityRejected = false;
+      try {
+        await bridge.getStateIdentity();
+      } catch (error) {
+        identityRejected = String(error?.message ?? error).includes('No model loaded');
+      }
+      assert(identityRejected, \`\${mode} getStateIdentity did not reject cleanly before model load\`);
+
       let saveRejected = false;
       try {
         await bridge.stateSaveBytes([]);
@@ -218,6 +227,15 @@ ${isolationCheck}
         ...(singleWorker ? {} : { forceRemoteFetchBackend: false }),
         progressCallback: (event) => progress.push(event || {}),
       });
+
+      const stateIdentity = await bridge.getStateIdentity();
+      const { buildIdentity } = await bridge.preflightCore();
+      assert(typeof buildIdentity === 'string' && buildIdentity.length > 0 && stateIdentity?.runtimeBuild === buildIdentity,
+        \`\${mode} did not report matching build and state identities\`);
+      assert(buildIdentity.split(';').includes('target=${memoryMode},${singleThread ? 'single' : 'threaded'}'),
+        \`\${mode} build identity reported the wrong core variant\`);
+      assert(stateIdentity.sessionFormatVersion > 0 && stateIdentity.contextSize === bridge.getContextSize(),
+        \`\${mode} did not report the live context and session version\`);
 
       const metadata = bridge.getModelMetadata();
       if (${pyJson(checkTokenizerMetadata)}) {
@@ -517,6 +535,8 @@ ${isolationCheck}
         forceRemoteFetchBackend: false,
       });
       assert(bridge._workerProxy === workerBeforeReload, \`\${mode} model reload replaced the runtime\`);
+      assert(JSON.stringify(await bridge.getStateIdentity()) === JSON.stringify(stateIdentity),
+        \`\${mode} state identity changed after model reload\`);
       const reloadedTokens = await bridge.tokenize(prompt, true);
       assert(arraysEqual(reloadedTokens, tokens), \`\${mode} tokenization changed after model reload\`);
 
@@ -550,6 +570,7 @@ ${isolationCheck}
         : null;
       return {
         progressEvents: progress.length,
+        stateIdentity,
         embedding,
         embeddingComponents: embedding.length,
         embeddingBatchSize: embeddingBatch.length,
@@ -652,6 +673,8 @@ ${isolationCheck}
       const direct = modeResults.find((entry) => entry.mode === 'direct runtime');
       const worker = modeResults.find((entry) => entry.mode === 'worker runtime');
       assert(direct && worker && arraysEqual(direct.embedding, worker.embedding), 'direct and worker embeddings differed');
+      assert(JSON.stringify(direct.stateIdentity) === JSON.stringify(worker.stateIdentity),
+        'direct and worker state identities differed');
       delete direct.embedding;
       delete worker.embedding;
       assert(worker && worker.detachedAfterLoadTransfer === true, 'worker stateLoadBytes transfer did not detach transferred buffer');

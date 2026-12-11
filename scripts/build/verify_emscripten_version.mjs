@@ -53,8 +53,8 @@ export function readPin() {
   return version;
 }
 
-export function resolveEmccVersion() {
-  const result = spawnSync('emcc', ['--version'], { cwd: ROOT, encoding: 'buffer', maxBuffer: Infinity });
+export function resolveEmccVersion(emcc = 'emcc') {
+  const result = spawnSync(emcc, ['--version'], { cwd: ROOT, encoding: 'buffer', maxBuffer: Infinity });
   if (result.error) {
     // Python names the working directory when it is the one that is missing.
     const cwdMissing = result.error.code === 'ENOENT' && !fs.existsSync(ROOT);

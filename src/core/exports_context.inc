@@ -2,6 +2,37 @@
 // Part of llama_webgpu_core.cpp, included inside its extern "C" block;
 // not a standalone translation unit.
 
+EMSCRIPTEN_KEEPALIVE const char * llamadart_webgpu_build_identity() {
+  return LLAMADART_WEBGPU_BUILD_IDENTITY;
+}
+
+EMSCRIPTEN_KEEPALIVE const char * llamadart_webgpu_state_context_json() {
+  if (g_state.model == nullptr || g_state.ctx == nullptr) {
+    return "";
+  }
+
+  const auto & params = g_context_params;
+  char rope_base[32];
+  char rope_scale[32];
+  // Preserve the widened float values that native consumers receive through FFI.
+  std::snprintf(rope_base, sizeof(rope_base), "%.17g", static_cast<double>(params.rope_freq_base));
+  std::snprintf(rope_scale, sizeof(rope_scale), "%.17g", static_cast<double>(params.rope_freq_scale));
+
+  g_state_context_json =
+      std::string("{\"runtimeBuild\":\"") + llamadart_webgpu_build_identity()
+      + "\",\"sessionFormatVersion\":" + std::to_string(LLAMA_SESSION_VERSION)
+      + ",\"contextSize\":" + std::to_string(llama_n_ctx(g_state.ctx))
+      + ",\"typeK\":\"" + ggml_type_name(params.type_k)
+      + "\",\"typeV\":\"" + ggml_type_name(params.type_v)
+      + "\",\"flashAttn\":\"" + llama_flash_attn_type_name(params.flash_attn_type)
+      + "\",\"nSeqMax\":" + std::to_string(params.n_seq_max)
+      + ",\"kvUnified\":" + (params.kv_unified ? "true" : "false")
+      + ",\"swaFull\":" + (params.swa_full ? "true" : "false")
+      + ",\"ropeFreqBase\":" + rope_base
+      + ",\"ropeFreqScale\":" + rope_scale + "}";
+  return g_state_context_json.c_str();
+}
+
 EMSCRIPTEN_KEEPALIVE int32_t llamadart_webgpu_tokenize_bytes_to_json(
     const char * text,
     int32_t text_length,

@@ -154,6 +154,7 @@ import type {
   MultimodalProjectorLoadOptions,
   NextTokenScoreOptions,
   RemoteFetchCancelHandle,
+  StateIdentityInfo,
   TextToSpeechOptions,
   TextToSpeechProgress,
 } from './llama_webgpu_bridge.d.ts';
@@ -2908,7 +2909,18 @@ export class LlamaWebGpuBridgeRuntime {
   async preflightCore(): Promise<CorePreflightResult> {
     const core = await this._ensureCore();
     this._assertCoreLive(core);
-    return { ...this._corePreflight!, externalModelReader: this._coreReadsExternalModels(core) };
+    return {
+      ...this._corePreflight!,
+      externalModelReader: this._coreReadsExternalModels(core),
+      buildIdentity: this._coreBuildIdentity(core),
+    };
+  }
+
+  _coreBuildIdentity(core: LlamaCoreModule): string | null {
+    if (typeof core._llamadart_webgpu_build_identity !== 'function') return null;
+    const identity = core.ccall('llamadart_webgpu_build_identity', 'string', [], []);
+    if (typeof identity !== 'string') throw new Error('Invalid build identity from the Wasm core.');
+    return identity;
   }
 
   _coreReadsExternalModels(core: LlamaCoreModule): boolean {
@@ -5835,6 +5847,46 @@ export class LlamaWebGpuBridgeRuntime {
     this._ensureStateDir();
     this._stateFileCounter += 1;
     return `/states/state_${Date.now()}_${this._stateFileCounter}.bin`;
+  }
+
+  getStateIdentity(): StateIdentityInfo | null {
+    const core = this._core;
+    if (this._modelBytes <= 0 || !core) {
+      throw new Error('No model loaded. Call loadModelFromUrl first.');
+    }
+    if (typeof core._llamadart_webgpu_state_context_json !== 'function') return null;
+
+    const raw = core.ccall('llamadart_webgpu_state_context_json', 'string', [], []);
+    if (raw === '') throw new Error('No model loaded. Call loadModelFromUrl first.');
+
+    const identity = raw === null ? null : JSON.parse(raw) as Partial<StateIdentityInfo> | null;
+    if (!identity
+      || typeof identity.runtimeBuild !== 'string'
+      || typeof identity.sessionFormatVersion !== 'number'
+      || !Number.isInteger(identity.sessionFormatVersion) || identity.sessionFormatVersion <= 0
+      || typeof identity.contextSize !== 'number'
+      || !Number.isInteger(identity.contextSize) || identity.contextSize <= 0
+      || typeof identity.typeK !== 'string' || typeof identity.typeV !== 'string'
+      || (identity.flashAttn !== 'auto' && identity.flashAttn !== 'disabled' && identity.flashAttn !== 'enabled')
+      || typeof identity.nSeqMax !== 'number' || !Number.isInteger(identity.nSeqMax) || identity.nSeqMax <= 0
+      || typeof identity.kvUnified !== 'boolean' || typeof identity.swaFull !== 'boolean'
+      || typeof identity.ropeFreqBase !== 'number' || !Number.isFinite(identity.ropeFreqBase)
+      || typeof identity.ropeFreqScale !== 'number' || !Number.isFinite(identity.ropeFreqScale)) {
+      throw new Error('Invalid state identity from the Wasm core.');
+    }
+    return {
+      runtimeBuild: identity.runtimeBuild,
+      sessionFormatVersion: identity.sessionFormatVersion,
+      contextSize: identity.contextSize,
+      typeK: identity.typeK,
+      typeV: identity.typeV,
+      flashAttn: identity.flashAttn,
+      nSeqMax: identity.nSeqMax,
+      kvUnified: identity.kvUnified,
+      swaFull: identity.swaFull,
+      ropeFreqBase: identity.ropeFreqBase,
+      ropeFreqScale: identity.ropeFreqScale,
+    };
   }
 
   async stateSaveFile(path: string, tokens: number[] | ArrayLike<number> = []): Promise<true> {

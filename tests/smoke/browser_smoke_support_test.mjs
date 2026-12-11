@@ -583,7 +583,7 @@ assert.deepEqual(webGpuLaunchArgs('linux'), [
   });
   const statePayload = () => ({
     ok: true,
-    methods: ['stateSaveFile', 'stateLoadFile', 'stateSaveBytes', 'stateLoadBytes'],
+    methods: ['getStateIdentity', 'stateSaveFile', 'stateLoadFile', 'stateSaveBytes', 'stateLoadBytes'],
     modes: ['direct runtime', 'worker runtime'],
     modelBacked: true,
     modeResults: [stateEntry('direct runtime'), stateEntry('worker runtime')],
@@ -634,7 +634,7 @@ assert.deepEqual(webGpuLaunchArgs('linux'), [
 // The harness pages embed their configuration as Python's json.dumps did.
 {
   const state = stateSmoke.renderHarness('state-smoke-model.gguf');
-  assert.ok(state.includes('    const methods = ["stateSaveFile", "stateLoadFile", "stateSaveBytes", "stateLoadBytes"];\n'));
+  assert.ok(state.includes('    const methods = ["getStateIdentity", "stateSaveFile", "stateLoadFile", "stateSaveBytes", "stateLoadBytes"];\n'));
   assert.ok(state.includes('    const modelUrl = "/state-smoke-model.gguf";\n'));
   assert.ok(stateSmoke.renderHarness(null).includes('    const modelUrl = null;\n'));
   assert.ok(state.includes('assert(missing.length === 0, `${mode} missing public state methods: ${missing.join(\', \')}`);'));
@@ -1186,6 +1186,19 @@ const stateBridge = (tweak = {}) => class FakeStateBridge {
 
   getContextSize() { return 64; }
 
+  async preflightCore() {
+    const target = `${this.coreVariant},${this.allowSingleThreadCore ? 'single' : 'threaded'}`;
+    return { buildIdentity: tweak.buildIdentity ?? `fixture;target=${target};` };
+  }
+
+  async getStateIdentity() {
+    this.requireModel();
+    const { buildIdentity } = await this.preflightCore();
+    return {
+      runtimeBuild: buildIdentity, contextSize: this.getContextSize(), sessionFormatVersion: 11,
+    };
+  }
+
   async stateSaveBytes(tokens) {
     this.requireModel();
     return encodeSnapshot(tokens, this.cache);
@@ -1272,6 +1285,10 @@ const stateBridge = (tweak = {}) => class FakeStateBridge {
   assert.equal(memory64Passed.ok, true, memory64Passed.error);
   assert.match(firstErrorLine(await runHarnessPage(memory64Page, stateBridge({ coreVariant: 'wasm32' }))),
     /did not use the requested wasm64 core/);
+  assert.match(firstErrorLine(await runHarnessPage(page, stateBridge({ buildIdentity: '' }))),
+    /did not report matching build and state identities/);
+  assert.match(firstErrorLine(await runHarnessPage(page, stateBridge({ buildIdentity: 'fixture;target=wasm64,threaded;' }))),
+    /build identity reported the wrong core variant/);
   assert.match(firstErrorLine(await runHarnessPage(page, stateBridge({ execution: 'main-thread' }))),
     /worker runtime silently changed execution path/);
   assert.match(firstErrorLine(await runHarnessPage(page, stateBridge({ stateFileError: 'Aborted(undefined)' }))),

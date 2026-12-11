@@ -65,11 +65,13 @@ function withImports(t, entries) {
   return imports;
 }
 
-function makeCore({ threaded = false, trace = [], cancelBegin = false } = {}) {
+function makeCore({ threaded = false, trace = [], cancelBegin = false, buildIdentity } = {}) {
   const core = createStubCore();
+  if (buildIdentity !== undefined) core._llamadart_webgpu_build_identity = () => {};
   if (cancelBegin) core._llamadart_webgpu_remote_fetch_cancel_begin = () => {};
   const ccall = core.ccall.bind(core);
   core.ccall = (name, ...args) => {
+    if (name === 'llamadart_webgpu_build_identity') return buildIdentity;
     if (name === 'llamadart_webgpu_supports_pthreads') return Number(threaded);
     if (name === 'llamadart_webgpu_backends_json') return '["CPU"]';
     if (name === 'llamadart_webgpu_probe') trace.push('probe');
@@ -141,12 +143,27 @@ function assertResult(result, {
   loaderUrl = loader, wasmUrl = wasm, fallbackReason = null,
 } = {}) {
   // The mock cores export no JS model filesystem, so none reads models on demand.
-  const { externalModelReader, remoteFetchAbort, ...reported } = result;
-  if (mode === 'direct') assert.equal(externalModelReader, false);
+  const { externalModelReader, remoteFetchAbort, buildIdentity, ...reported } = result;
+  if (mode === 'direct') {
+    assert.equal(buildIdentity, null);
+    assert.equal(externalModelReader, false);
+  }
   assert.equal(remoteFetchAbort, false, 'the mock cores export no remote fetch cancel');
   assert.deepEqual(reported, {
     variant, threading, execution: mode === 'direct' ? 'main-thread' : 'worker',
     fallback: fallbackReason !== null, fallbackReason, loaderUrl, wasmUrl,
+  });
+}
+
+for (const mode of ['direct', 'worker']) {
+  test(`preflight reports core build identity in the ${mode} runtime`, async (t) => {
+    for (const identity of ['fixture-build', '', undefined]) {
+      const coreUrl = `${loader}?identity=${encodeURIComponent(String(identity))}`;
+      withImports(t, { [coreUrl]: () => makeCore({ buildIdentity: identity }) });
+      await withBridge(mode, { ...config32, coreModuleUrl: coreUrl }, async (bridge) => {
+        assert.equal((await bridge.preflightCore()).buildIdentity, identity ?? null);
+      });
+    }
   });
 }
 

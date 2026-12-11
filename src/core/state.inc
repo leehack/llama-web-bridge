@@ -64,6 +64,7 @@ int32_t g_usage_cached_prompt_tokens = 0;
 int32_t g_usage_completion_tokens = 0;
 std::string g_generation_usage_json = "{}";
 std::string g_completion_capabilities_json = "{}";
+std::string g_state_context_json;
 bool g_model_is_qwen3_asr = false;
 bool g_generation_has_qwen3_asr_audio = false;
 bool g_qwen3_asr_prefix_seed_attempted = false;
