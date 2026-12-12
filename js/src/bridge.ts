@@ -20,6 +20,8 @@ import {
 } from './internal/decision.ts';
 import { ModelUnloadedError } from './internal/core_guard.ts';
 import { CoreAssetError } from './internal/core_preflight.ts';
+import { projectorMetadata, readSharedCoreState } from './internal/shared_core_state.ts';
+import type { SharedCoreSnapshot } from './internal/shared_core_state.ts';
 import { SingleThreadCoreError } from './internal/isolation.ts';
 import { BlobWorkerBlockedError, blobStartBlockedReasonOf } from './internal/worker_start.ts';
 import type { BlobWorkerBlockReason } from './internal/worker_start.ts';
@@ -240,6 +242,7 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
   declare _workerFallbackReason: string | null;
   declare _metadata: ModelMetadata;
   declare _contextSize: number;
+  declare _sharedCoreGeneration: number;
   declare _gpuActive: boolean;
   declare _backendName: string;
   declare _supportsVision: boolean;
@@ -308,6 +311,7 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
 
     this._metadata = {};
     this._contextSize = 0;
+    this._sharedCoreGeneration = 0;
     this._gpuActive = false;
     this._backendName = 'WASM (Prototype bridge)';
     this._supportsVision = false;
@@ -396,9 +400,11 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
       this._activeOperation?.runtimes?.add(replacement);
     }
     this._runtime = replacement;
+    this._sharedCoreGeneration = 0;
     if (!this._workerProxy) {
       this._forgetLoadedModel();
       this._modelUnloadedAfterCoreAbort = true;
+      this._captureDirectRuntimeState();
     } else {
       this._dropLoraAdaptersOf(runtime);
     }
@@ -890,26 +896,59 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
     }
   }
 
-  /**
-   * Mirror the direct runtime's model/context state into facade fields so the
-   * synchronous getters can answer from cache. Reading them straight from the
-   * runtime would ccall into the singleton core outside the queue, racing
-   * whichever async operation currently owns it.
-   */
+  _sharedCoreSnapshot() {
+    if (this._workerProxy || this._lifecycleState === 'disposed') return undefined;
+    const shared = readSharedCoreState(this._runtime?._core);
+    return shared && shared.generation > this._sharedCoreGeneration ? shared : undefined;
+  }
+
+  _applySharedCoreState(shared: SharedCoreSnapshot) {
+    this._metadata = shared.metadata;
+    this._contextSize = shared.contextSize;
+    this._gpuActive = shared.gpuActive;
+    this._backendName = shared.backendName;
+    this._supportsVision = shared.supportsVision;
+    this._supportsAudio = shared.supportsAudio;
+    this._sharedCoreGeneration = shared.generation;
+  }
+
   _captureDirectRuntimeState() {
-    // Worker mode owns the snapshot through _applyShadowState; a stale direct
-    // runtime must never overwrite it.
-    if (this._workerProxy || !this._runtime) {
-      return;
+    const runtime = this._runtime;
+    if (this._workerProxy || !runtime) return;
+
+    const shared = readSharedCoreState(runtime._core);
+    if (shared) {
+      this._applySharedCoreState(shared);
+      if (shared.loaded ? shared.ownerId !== runtime._runtimeId : runtime._modelBytes > 0) {
+        return;
+      }
     }
 
     try {
-      this._metadata = this._runtime.getModelMetadata();
-      this._contextSize = this._runtime.getContextSize();
-      this._gpuActive = this._runtime.isGpuActive();
-      this._backendName = this._runtime.getBackendName();
-      this._supportsVision = this._runtime.supportsVision();
-      this._supportsAudio = this._runtime.supportsAudio();
+      const metadata = runtime.getModelMetadata();
+      const contextSize = shared?.contextSize ?? runtime.getContextSize();
+      // A trap in either native read can replace the runtime during capture.
+      if (runtime !== this._runtime) return;
+      this._metadata = metadata;
+      if (shared?.loaded) {
+        // Another bridge can change the projector without changing the model owner.
+        this._metadata = {
+          ...this._metadata,
+          ...projectorMetadata(
+            shared.metadata['llamadart.webgpu.mmproj_loaded'] === '1',
+            shared.supportsVision,
+            shared.supportsAudio,
+          ),
+        };
+      }
+      if (!shared) {
+        this._contextSize = contextSize;
+        this._gpuActive = runtime.isGpuActive();
+        this._backendName = runtime.getBackendName();
+        this._supportsVision = runtime.supportsVision();
+        this._supportsAudio = runtime.supportsAudio();
+        this._sharedCoreGeneration = 0;
+      }
     } catch (_) {
       // Keep the previously cached snapshot when the core is unavailable.
     }
@@ -927,6 +966,8 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
       return;
     }
 
+    const shared = this._sharedCoreSnapshot();
+    if (shared) this._applySharedCoreState(shared);
     this._metadata = {
       ...(this._metadata || {}),
       'llamadart.webgpu.model_source': String(runtime._modelSource ?? ''),
@@ -1575,6 +1616,7 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
       this._runtime = null;
       this._metadata = {};
       this._contextSize = 0;
+      this._sharedCoreGeneration = 0;
       this._gpuActive = false;
       this._backendName = '';
       this._supportsVision = false;
@@ -2901,11 +2943,11 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
   }
 
   supportsVision() {
-    return this._supportsVision;
+    return this._sharedCoreSnapshot()?.supportsVision ?? this._supportsVision;
   }
 
   supportsAudio() {
-    return this._supportsAudio;
+    return this._sharedCoreSnapshot()?.supportsAudio ?? this._supportsAudio;
   }
 
   supportsRemoteFetchAbort() {
@@ -4016,7 +4058,7 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
         : null;
 
     return {
-      ...(this._metadata || {}),
+      ...(this._sharedCoreSnapshot()?.metadata ?? this._metadata ?? {}),
       'llamadart.webgpu.execution': this._workerProxy ? 'worker' : 'main-thread',
       ...(workerReason == null
         ? {}
@@ -4024,20 +4066,17 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
     };
   }
 
-  // The synchronous getters answer from the facade snapshot in both modes.
-  // Reading the direct runtime here would ccall into the singleton core outside
-  // the queue and race whichever async operation currently owns it; the snapshot
-  // is refreshed by _captureDirectRuntimeState() while the slot is held.
+  // Read published state without re-entering a core with an active async call.
   getContextSize() {
-    return this._contextSize || 0;
+    return this._sharedCoreSnapshot()?.contextSize ?? (this._contextSize || 0);
   }
 
   isGpuActive() {
-    return this._gpuActive;
+    return this._sharedCoreSnapshot()?.gpuActive ?? this._gpuActive;
   }
 
   getBackendName() {
-    return this._backendName;
+    return this._sharedCoreSnapshot()?.backendName ?? this._backendName;
   }
 
   setLogLevel(level: string | number) {
@@ -4149,6 +4188,7 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
       // The getters read this snapshot, so teardown must clear it in both modes.
       this._metadata = {};
       this._contextSize = 0;
+      this._sharedCoreGeneration = 0;
       this._gpuActive = false;
       this._backendName = 'WASM (Prototype bridge)';
       this._supportsVision = false;

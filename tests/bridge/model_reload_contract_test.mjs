@@ -444,10 +444,14 @@ const cases = [
   }],
 
   ['every model free and shutdown, including Safari probe retries, is an awaited async ccall', async () => {
-    const calls = [...bridgeJsSource().matchAll(
+    const source = bridgeJsSource();
+    const calls = [...source.matchAll(
       /(\bawait\s+)?[\w.!?]*ccall\(\s*'llamadart_webgpu_(free_model|shutdown)'[^;]*;/g,
     )];
-    assert.ok(calls.length >= 5, `expected the free and shutdown call sites, found ${calls.length}`);
+    assert.ok(calls.length >= 3, `expected the free and shutdown call sites, found ${calls.length}`);
+    const helpers = [...source.matchAll(/(\bawait\s+)?this\._(?:discardNativeModel|shutdownNativeCore)\(/g)];
+    assert.ok(helpers.length >= 5, 'expected model cleanup through the async helpers');
+    for (const [call, awaited] of helpers) assert.ok(awaited, `unawaited core cleanup: ${call}`);
     for (const [call, awaited] of calls) {
       assert.ok(awaited && call.includes('{ async: true }'), `synchronous core free: ${call}`);
     }
