@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { LlamaWebGpuBridge } from '../../js/src/llama_webgpu_bridge.js';
+import { LlamaWebGpuBridge, ModelStagingError } from '../../js/src/llama_webgpu_bridge.js';
 import { installBridgeWorkerHost } from '../../js/src/worker_host.ts';
 import {
   createRealWorkerBridge, createStubCore, withStubWorkerEnvironment,
@@ -14,13 +14,15 @@ const load = (bridge, name, nCtx, nGpuLayers = 0) => bridge.loadModelFromUrl(ori
 });
 const loadProjector = (bridge, name) => bridge.loadMultimodalProjector(origin + name + '.gguf');
 
-function modelCore({ heapResident = true } = {}) {
+function modelCore({ heapResident = true, unloadedMetadata = '{}' } = {}) {
   const core = createStubCore();
   const ccall = core.ccall;
   let contextSize = 0;
   let model;
   let projector;
   let calls = 0;
+  let metadataCalls = 0;
+  core.backendLabels = '["WebGPU", "CPU"]';
   const clear = () => {
     contextSize = 0;
     model = projector = undefined;
@@ -32,12 +34,14 @@ function modelCore({ heapResident = true } = {}) {
     calls++;
     switch (name) {
       case 'llamadart_webgpu_probe': return 1;
-      case 'llamadart_webgpu_backends_json': return '["WebGPU", "CPU"]';
+      case 'llamadart_webgpu_backends_json': return core.backendLabels;
+      case 'llamadart_webgpu_supports_pthreads': return 1;
       case 'llamadart_webgpu_js_model_fs_heap_resident_bytes': return heapResident && model ? 65536 : 0;
       case 'llamadart_webgpu_get_context_size': return contextSize;
       case 'llamadart_webgpu_model_meta_json':
+        metadataCalls++;
         if (core.trapOnMetadata) throw new WebAssembly.RuntimeError('metadata trap');
-        return model ? JSON.stringify({ 'general.name': model }) : '{}';
+        return model ? JSON.stringify({ 'general.name': model }) : unloadedMetadata;
       case 'llamadart_webgpu_state_context_json':
         return contextSize ? JSON.stringify({
           runtimeBuild: 'fixture-build', sessionFormatVersion: 9, contextSize,
@@ -55,29 +59,91 @@ function modelCore({ heapResident = true } = {}) {
         contextSize = args[1];
         model = args[0].split('/').at(-1).replace('.gguf', '');
         return 0;
+      case 'llamadart_webgpu_load_model_from_url':
+        assert.match(args[0], /\/missing\.gguf$/);
+        clear();
+        return -3;
       case 'llamadart_webgpu_free_model':
       case 'llamadart_webgpu_shutdown':
         clear();
         return 0;
-      case 'llamadart_webgpu_mmproj_load':
+      case 'llamadart_webgpu_mmproj_load': {
+        const filename = args[0].split('/').at(-1);
+        const refused = /^refused-([124])\.gguf$/.exec(filename);
+        if (refused) return -Number(refused[1]);
         projector = undefined;
-        if (args[0].endsWith('/invalid.gguf')) return -3;
-        projector = args[0].split('/').at(-1);
+        if (filename === 'invalid.gguf') return -3;
+        projector = filename;
         return 0;
-      case 'llamadart_webgpu_mmproj_supports_vision': return Number(projector === 'vision.gguf');
-      case 'llamadart_webgpu_mmproj_supports_audio': return Number(projector === 'audio.gguf');
+      }
+      case 'llamadart_webgpu_mmproj_supports_vision':
+        return Number(projector === 'vision.gguf' || projector === 'both.gguf');
+      case 'llamadart_webgpu_mmproj_supports_audio':
+        return Number(projector === 'audio.gguf' || projector === 'both.gguf');
       case 'llamadart_webgpu_mmproj_free':
         projector = undefined;
         return 0;
     }
     return ccall(name, result, types, args);
   };
-  return { core, calls: () => calls };
+  return { core, calls: () => calls, metadataCalls: () => metadataCalls };
+}
+
+function stubExternalStaging(core, onLoad) {
+  const mounts = new Map();
+  let nextMount = 1;
+  let reader;
+  for (const name of [
+    'js_model_fs_api_version', 'js_model_fs_mount_id', 'mount_js_model_fs',
+    'unmount_js_model_fs', 'js_model_fs_prealloc_next', 'js_model_fs_open_direct',
+    'js_model_fs_close_direct', 'js_model_fs_consume_oom_bytes',
+    'js_model_fs_allocated_bytes', 'js_model_fs_release_mount_chunks',
+    'js_model_fs_open_external',
+  ]) {
+    core['_llamadart_webgpu_' + name] = () => {};
+  }
+  core.llamadartJsModelFsWriteDirect = (handle, chunk) => chunk.byteLength;
+  core.llamadartJsModelFsBindExternal = (handle, mountId, boundReader) => {
+    reader = boundReader;
+    return 0;
+  };
+  core.FS.lstat = (path) => {
+    if (!mounts.has(path)) throw Object.assign(new Error('No such file'), { errno: 44 });
+    return {};
+  };
+  core.FS.rmdir = () => {};
+  const ccall = core.ccall;
+  core.ccall = (name, result, types, args) => {
+    switch (name) {
+      case 'llamadart_webgpu_js_model_fs_api_version': return 5;
+      case 'llamadart_webgpu_mount_js_model_fs':
+        mounts.set(args[0], nextMount++);
+        return 0;
+      case 'llamadart_webgpu_unmount_js_model_fs':
+        mounts.delete(args[0]);
+        reader?.close();
+        return 0;
+      case 'llamadart_webgpu_js_model_fs_mount_id': return mounts.get(args[0]) ?? 0;
+      case 'llamadart_webgpu_js_model_fs_open_external': return 1;
+      case 'llamadart_webgpu_js_model_fs_close_direct': return 0;
+      case 'llamadart_webgpu_load_model':
+        if (args[0].startsWith('/jsmodels-')) onLoad(reader);
+        break;
+    }
+    return ccall(name, result, types, args);
+  };
+}
+
+function minimalGguf() {
+  const header = Buffer.alloc(24);
+  header.write('GGUF', 0);
+  header.writeUInt32LE(3, 4);
+  return header;
 }
 
 function direct(t, core) {
   const bridge = new LlamaWebGpuBridge({
-    disableWorker: true, coreModuleFactory: async () => core, logLevel: 0,
+    disableWorker: true, jsBackedModelStaging: false, coreModuleFactory: async () => core, logLevel: 0,
   });
   t.after(() => bridge.dispose());
   return bridge;
@@ -99,7 +165,7 @@ async function withWorker(core, run) {
         config: { ...worker.posted[0].config, coreModuleFactory: async () => core },
       } });
       worker.postMessage = (data) => host.onmessage({ data: structuredClone(data) });
-      await run(bridge);
+      await run(bridge, worker);
     } finally {
       try {
         await bridge.dispose();
@@ -140,7 +206,7 @@ function assertGetters(bridge, {
     contextSize, gpuActive, backendName: gpuActive ? 'WebGPU, CPU' : 'WASM (Prototype bridge)',
     vision, audio, model, bytes: bytes ?? undefined,
   });
-  if (contextSize) assert.equal(metadata[key('mmproj_loaded')], vision || audio ? '1' : '0');
+  if (bytes !== null) assert.equal(metadata[key('mmproj_loaded')], vision || audio ? '1' : '0');
 }
 
 const modelA = { contextSize: 128, model: 'model-a' };
@@ -166,6 +232,14 @@ test('an unloaded runtime reports CPU defaults even after probing an available G
   assertGetters(bridge);
 });
 
+test('unloaded metadata capture skips stale native model metadata', async (t) => {
+  const { core, metadataCalls } = modelCore({ unloadedMetadata: '{"general.name":"stale"}' });
+  const bridge = direct(t, core);
+  await bridge.preflightCore();
+  assert.equal(metadataCalls(), 0);
+  assertGetters(bridge);
+});
+
 test('worker getters stay unloaded through preflight', async () => {
   const { core } = modelCore();
   await withWorker(core, async (bridge) => {
@@ -174,6 +248,57 @@ test('worker getters stay unloaded through preflight', async () => {
     assertGetters(bridge);
     assert.equal(bridge.getModelMetadata()[key('core_variant')], 'wasm32');
     assert.equal(bridge.getModelMetadata()[key('execution')], 'worker');
+  });
+});
+
+test('backend name stays unloaded when disposal races failed worker recovery', async (t) => {
+  const { core: workerCore } = modelCore();
+  const { core: fallbackCore } = modelCore();
+  const shutdownStarted = Promise.withResolvers();
+  const finishShutdown = Promise.withResolvers();
+  const ccall = fallbackCore.ccall;
+  fallbackCore.ccall = (name, result, types, args) => {
+    if (name === 'llamadart_webgpu_load_model') return -3;
+    if (name === 'llamadart_webgpu_shutdown') {
+      shutdownStarted.resolve();
+      return finishShutdown.promise;
+    }
+    return ccall(name, result, types, args);
+  };
+  mockDownloads(t);
+  await withWorker(workerCore, async (bridge, worker) => {
+    // Installing the direct factory earlier would prevent worker startup.
+    bridge._config.coreModuleFactory = async () => fallbackCore;
+    await load(bridge, 'model-a', 128, 99);
+    assert.equal(bridge.getBackendName(), 'WebGPU, CPU');
+    const postMessage = worker.postMessage;
+    worker.postMessage = (message) => {
+      if (message.method === 'tokenize') {
+        worker.onerror({ message: 'Bridge worker crashed' });
+        return;
+      }
+      return postMessage(message);
+    };
+    const active = bridge.tokenize('alpha').catch((error) => ({
+      error,
+      backendName: bridge.getBackendName(),
+    }));
+    const queued = assert.rejects(bridge.tokenize('beta'), /disposed/i);
+    let disposal;
+    try {
+      const earlyResult = await Promise.race([shutdownStarted.promise, active]);
+      assert.equal(earlyResult, undefined, 'fallback must enter native shutdown before rejecting');
+      disposal = bridge.dispose();
+    } finally {
+      finishShutdown.resolve();
+      await Promise.allSettled([active, queued, disposal]);
+    }
+    const { error, backendName } = await active;
+    assert.match(error.message, /Failed to load GGUF model/);
+    assert.equal(backendName, 'WASM (Prototype bridge)');
+    await queued;
+    await disposal;
+    assert.equal(bridge.getBackendName(), 'WASM (Prototype bridge)');
   });
 });
 
@@ -201,19 +326,30 @@ test('failure before releasing a CPU model preserves its backend and context', a
   mockDownloads(t);
   const bridge = direct(t, core);
   await load(bridge, 'model-a', 128);
+  core.backendLabels = '["CPU"]';
   await assert.rejects(bridge.loadModelFromUrl('', { nGpuLayers: 99 }), /Model URL is empty/);
   assertGetters(bridge, modelA);
+  // The facade reads the shared snapshot even if its runtime lost the backend state.
+  assertGetters(bridge._runtime, modelA);
+  assert.equal(bridge._runtime.getModelMetadata()[key('backends')], 'WebGPU,CPU');
 });
 
 test('retirement clears loaded getters and preserves retirement diagnostics', async (t) => {
-  const { core } = modelCore();
+  const { core, calls } = modelCore();
   mockDownloads(t);
   const bridge = direct(t, core);
+  const peer = direct(t, core);
   await load(bridge, 'model-a', 128, 99);
+  await peer.preflightCore();
+  assertGetters(peer, { ...modelA, gpuActive: true });
   core.trap = true;
   await assert.rejects(bridge.tokenize('hello'), /fixture trap/);
-  assertGetters(bridge);
-  assert.match(bridge.getModelMetadata()[key('runtime_notes')], /core_retired/);
+  const before = calls();
+  for (const instance of [bridge, peer]) {
+    assertGetters(instance);
+    assert.match(instance.getModelMetadata()[key('runtime_notes')], /core_retired/);
+  }
+  assert.equal(calls(), before);
 });
 
 test('retirement during snapshot capture clears the facade immediately', async (t) => {
@@ -298,4 +434,92 @@ test('shared non-heap model survives a fetch failure but clears on native failur
   await assert.rejects(load(second, 'invalid-header', 512), /Failed to load GGUF model/);
   assertGetters(first);
   assertGetters(second);
+});
+
+test('projector load refusals preserve the live projector across direct bridges', async (t) => {
+  const { core } = modelCore();
+  mockDownloads(t);
+  const first = direct(t, core);
+  const peer = direct(t, core);
+  await load(first, 'model-a', 128);
+  await loadProjector(first, 'vision');
+  await peer.preflightCore();
+  for (const code of [1, 2, 4]) {
+    await assert.rejects(loadProjector(first, 'refused-' + code), /Failed to load multimodal projector/);
+    assertGetters(first, { ...modelA, vision: true });
+    assertGetters(peer, { ...modelA, vision: true });
+  }
+});
+
+for (const code of ['MODEL_READ_FAILED', 'MODEL_SOURCE_CHANGED']) {
+  test(`shared getters clear when native load succeeds but caller source reports ${code}`, async (t) => {
+    const { core } = modelCore({ heapResident: false });
+    mockDownloads(t);
+    const first = direct(t, core);
+    const second = direct(t, core);
+    const bytes = minimalGguf();
+    let lastModified = 100;
+    const source = code === 'MODEL_READ_FAILED' ? new Blob([bytes]) : {
+      kind: 'file',
+      getFile: async () => new File([bytes], 'model.gguf', { lastModified }),
+    };
+    stubExternalStaging(core, (reader) => {
+      if (code === 'MODEL_READ_FAILED') {
+        reader.failure = { code: 5, error: new Error('Blob is damaged') };
+      } else {
+        lastModified++;
+      }
+    });
+    await load(first, 'model-a', 128);
+    await assert.rejects(
+      second.loadModelFromSource(source, { useCache: false, forceRemoteFetchBackend: false }),
+      (error) => error instanceof ModelStagingError && error.code === code,
+    );
+    assertGetters(first);
+    assertGetters(second);
+  });
+}
+
+test('shared getters clear after fetch-backed native load destroys the previous model', async (t) => {
+  const { core } = modelCore({ heapResident: false });
+  mockDownloads(t);
+  const first = direct(t, core);
+  const second = direct(t, core);
+  await load(first, 'model-a', 128, 99);
+  t.mock.method(second._runtime, '_isWorkerRuntime', () => true);
+  await assert.rejects(second.loadModelFromUrl(origin + 'missing.gguf', {
+    nCtx: 256, nGpuLayers: 99, useCache: false, forceRemoteFetchBackend: true, modelBytesHint: 16,
+  }), /404/);
+  assertGetters(first);
+  assertGetters(second);
+});
+
+test('a failed load clears stale runtime state after a peer released the shared model', async (t) => {
+  const { core } = modelCore();
+  mockDownloads(t);
+  const first = direct(t, core);
+  const second = direct(t, core);
+  await load(first, 'model-a', 128, 99);
+  await loadProjector(first, 'both');
+  assertGetters(first._runtime, { ...modelA, gpuActive: true, vision: true, audio: true });
+  await assert.rejects(load(second, 'missing', 256), /404/);
+  await assert.rejects(first.loadModelFromUrl('', { nGpuLayers: 99 }), /Model URL is empty/);
+  assertGetters(first._runtime);
+});
+
+test('the shared model owner keeps peer projector updates when capturing runtime metadata', async (t) => {
+  const { core } = modelCore();
+  mockDownloads(t);
+  const first = direct(t, core);
+  const second = direct(t, core);
+  await load(first, 'model-a', 128);
+  await load(second, 'model-b', 512, 99);
+  await load(first, 'model-a', 128);
+  await loadProjector(second, 'vision');
+  await first.getStateIdentity();
+  assertGetters(first, { ...modelA, vision: true });
+  await loadProjector(first, 'audio');
+  await second.unloadMultimodalProjector();
+  await first.getStateIdentity();
+  assertGetters(first, modelA);
 });
