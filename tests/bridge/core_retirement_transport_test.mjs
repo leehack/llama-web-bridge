@@ -74,6 +74,7 @@ test('core retirement and unloaded errors cross the worker transport', async () 
     workers.length = 0;
   }
 
+  const freshCore = { ...fakeCore };
   globalThis.Worker = class StubWorker {
     constructor(url) {
       if (!String(url).startsWith('blob:')) {
@@ -91,7 +92,7 @@ test('core retirement and unloaded errors cross the worker transport', async () 
       }
       if (this.index === 0) {
         const forwarded = message.type === 'init'
-          ? { ...message, config: { ...message.config, coreModuleFactory: async () => fakeCore } }
+          ? { ...message, config: { ...message.config, coreModuleFactory: async () => freshCore } }
           : message;
         queueMicrotask(() => globalThis.self.onmessage({ data: forwarded }));
         return;

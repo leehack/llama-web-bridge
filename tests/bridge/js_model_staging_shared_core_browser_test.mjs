@@ -167,39 +167,64 @@ async function readIdentityOnSharedCore({ coreName, isolated }) {
   const options = { nThreads: 1, nGpuLayers: 0, useCache: false, forceRemoteFetchBackend: false };
   const rejectionMessage = (promise) => promise.then(() => null, (error) => error.message);
   const fetchModel = globalThis.fetch;
+  const snapshots = {};
+  const capture = (step, bridges) => {
+    snapshots[step] = bridges.map((bridge) => {
+      const metadata = bridge.getModelMetadata();
+      return {
+        contextSize: bridge.getContextSize(),
+        bytes: metadata['llamadart.webgpu.model_bytes'],
+        model: metadata['general.name'],
+        gpu: bridge.isGpuActive(),
+        backend: bridge.getBackendName(),
+        vision: bridge.supportsVision(),
+        audio: bridge.supportsAudio(),
+      };
+    });
+  };
   try {
+    capture('initial', [first, second, observer]);
     await first.loadModelFromUrl('/tiny.gguf', { ...options, nCtx: 256 });
+    capture('firstLoad', [first]);
     const original = await first.getStateIdentity();
     const { buildIdentity } = await observer.preflightCore();
+    capture('observerPreflight', [observer]);
     const neverLoadedError = await rejectionMessage(observer.getStateIdentity());
 
     const replacementOptions = { ...options, nCtx: 512, ropeFrequencyScale: 0.1 };
     await second.loadModelFromUrl('/tiny.gguf', replacementOptions);
+    capture('secondLoad', [first, second, observer]);
     const replacementFromFirst = await first.getStateIdentity();
     const replacementFromSecond = await second.getStateIdentity();
+
+    capture('afterIdentity', [first, second, observer]);
 
     // Fetch starts after the shared core drops its old context, while the replacement is pending.
     let duringReplacementError = null;
     globalThis.fetch = async (input, init) => {
       if (String(input).endsWith('/missing.gguf')) {
+        capture('duringReplacement', [first, second, observer]);
         duringReplacementError = await rejectionMessage(first.getStateIdentity());
       }
       return fetchModel(input, init);
     };
     const replacementError = await rejectionMessage(second.loadModelFromUrl('/missing.gguf', replacementOptions));
     globalThis.fetch = fetchModel;
+    capture('failedReplacement', [first, second, observer]);
     const afterFailureErrors = [
       await rejectionMessage(first.getStateIdentity()),
       await rejectionMessage(second.getStateIdentity()),
     ];
 
     await second.loadModelFromUrl('/tiny.gguf', replacementOptions);
+    capture('recovered', [first, second, observer]);
     const recovered = await first.getStateIdentity();
     await second.dispose();
+    capture('disposed', [first, second, observer]);
     const afterDisposeError = await rejectionMessage(first.getStateIdentity());
     return {
       original, neverLoadedError, replacementFromFirst, replacementFromSecond, buildIdentity,
-      duringReplacementError, replacementError, afterFailureErrors, recovered, afterDisposeError,
+      duringReplacementError, replacementError, afterFailureErrors, recovered, afterDisposeError, snapshots,
     };
   } finally {
     globalThis.fetch = fetchModel;
@@ -339,6 +364,28 @@ test('shared-core staging survives leftover and application-owned mount paths', 
               for (const error of result.afterFailureErrors) assert.match(error ?? '', /No model loaded/);
               assert.deepEqual(result.recovered, result.replacementFromSecond);
               assert.match(result.afterDisposeError ?? '', /No model loaded/);
+              const { snapshots } = result;
+              const model = snapshots.firstLoad[0].model;
+              const bytes = snapshots.firstLoad[0].bytes;
+              assert.ok(model);
+              assert.ok(Number(bytes) > 0);
+              const unloaded = {
+                contextSize: 0, bytes: '0', model: undefined, gpu: false,
+                backend: 'WASM (Prototype bridge)', vision: false, audio: false,
+              };
+              const firstLoad = { ...unloaded, contextSize: 256, model, bytes };
+              const secondLoad = { ...firstLoad, contextSize: 512 };
+              assert.deepEqual(snapshots, {
+                initial: [unloaded, unloaded, unloaded],
+                firstLoad: [firstLoad],
+                observerPreflight: [firstLoad],
+                secondLoad: [secondLoad, secondLoad, secondLoad],
+                afterIdentity: [secondLoad, secondLoad, secondLoad],
+                duringReplacement: [unloaded, unloaded, unloaded],
+                failedReplacement: [unloaded, unloaded, unloaded],
+                recovered: [secondLoad, secondLoad, secondLoad],
+                disposed: [unloaded, { ...unloaded, bytes: undefined }, unloaded],
+              });
             });
             for (const worker of [false, true]) {
               const execution = worker ? 'worker' : 'main-thread';

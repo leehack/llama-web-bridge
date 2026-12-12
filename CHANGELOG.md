@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Report unloaded values from the synchronous getters before load, after a failed replacement that unloads the previous model, and after core retirement. Keep all six getters in sync across direct bridges sharing a `coreModuleFactory` core (#421).
+
 ## v0.1.103 - 2026-12-10
 
 - Report image core capability-probe failures during startup and advertise full-VAE decode in the core only when its WebGPU copy fix is present (#403). The TypeScript `fullVaeDecode` field is now optional. Use `fullVaeDecode === true` to get a boolean.

@@ -199,7 +199,7 @@ These methods are deliberately **not** queued:
 | `cancel()` | Out-of-band control signal that reaches the running operation immediately, scoped to the active operation, including any worker generation or runtime it acquires during recovery. |
 | `setLogLevel(level)` | Synchronous, best-effort control signal. Finite numeric values are truncated and clamped to `0..4`. Delivery failures are absorbed without switching execution modes. After disposal, it throws `Bridge has been disposed.` |
 | `prefetchModelToCache()`, `evictModelFromCache()`, `isModelCached()` | Cache and network operations that do not enter the model runtime. |
-| `getModelMetadata()`, `getContextSize()`, `isGpuActive()`, `getBackendName()`, `supportsVision()`, `supportsAudio()` | Synchronous accessors served from the current bridge snapshot. |
+| `getModelMetadata()`, `getContextSize()`, `isGpuActive()`, `getBackendName()`, `supportsVision()`, `supportsAudio()` | Synchronous accessors that read the current published state without entering Wasm. Direct bridges that have initialized the same `coreModuleFactory` core share its published model and projector state. |
 
 ### Cancellation while queued
 
@@ -1827,9 +1827,10 @@ include:
 getContextSize(): number
 ```
 
-Returns the active llama.cpp context size after model load. Before load, direct
-runtime mode can return its cached/default context size, while worker-backed
-instances return `0` until worker state has been populated.
+Returns the active llama.cpp context size. Direct and worker-backed bridges
+return `0` when unloaded, including before the first load, after a failed
+replacement that unloaded the previous model, and after disposal completes. A
+retired direct core also reports `0` until a model loads again.
 
 ### `isGpuActive()`
 
@@ -1837,7 +1838,8 @@ instances return `0` until worker state has been populated.
 isGpuActive(): boolean
 ```
 
-Returns whether the loaded model is actively using the WebGPU backend.
+Returns whether the loaded model is actively using the WebGPU backend. Returns
+`false` when no model is loaded.
 
 ### `getBackendName()`
 
@@ -1846,7 +1848,8 @@ getBackendName(): string
 ```
 
 Returns a user-facing backend label such as `WebGPU (Prototype bridge)`,
-`WASM (Prototype bridge)`, or detected backend labels joined by comma.
+`WASM (Prototype bridge)`, or detected backend labels joined by comma. An
+unloaded bridge returns `WASM (Prototype bridge)`.
 
 ### `setLogLevel(level)`
 
@@ -1972,7 +1975,10 @@ model on the same core, it releases the previous model's heap block before
 staging the replacement. On a shared core, `getStateIdentity()` describes the
 model the core holds now, including one another bridge loaded. It rejects with
 `No model loaded` if another bridge released or disposed the model.
-`getContextSize()` and `getModelMetadata()` keep this bridge's last snapshot.
+Once a direct bridge initializes a shared core, its six synchronous model
+and runtime getters reflect the latest published model and projector on that
+core. If another bridge releases or disposes the model, the getters report an
+unloaded context, no active WebGPU or projector capability, and no GGUF metadata.
 Read the identity and save the state without another bridge's load in between.
 
 A staging failure may be a `ModelStagingError` even when the option is unset

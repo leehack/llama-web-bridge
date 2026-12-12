@@ -61,6 +61,10 @@ import {
   safariDefaultMaxGpuLayers,
 } from './internal/environment.ts';
 import { guardCore, isCoreRetired, ModelUnloadedError, releaseCore, retireCore, unguardedCore } from './internal/core_guard.ts';
+import {
+  projectorMetadata, publishSharedCoreProjectorState, publishSharedCoreState, publishSharedCoreUnloaded,
+  readSharedCoreState,
+} from './internal/shared_core_state.ts';
 import { CrossOriginIsolationError, SingleThreadCoreError } from './internal/isolation.ts';
 import { BlobWorkerBlockedError, PTHREAD_WORKER_HOOK, createPthreadWorkerStart } from './internal/worker_start.ts';
 import type { PthreadWorkerStart, WorkerStartMode } from './internal/worker_start.ts';
@@ -263,7 +267,10 @@ const WASMFS_EEXIST = 20;
 const WASMFS_ENOENT = 44;
 const CORE_INIT_ABANDONED_MESSAGE = 'Bridge core initialization was abandoned';
 
+let nextRuntimeId = 1;
+
 export class LlamaWebGpuBridgeRuntime {
+  declare readonly _runtimeId: number;
   declare _config: BridgeConfig;
   declare _core: LlamaCoreModule | null;
   declare _ownsCore: boolean;
@@ -359,6 +366,7 @@ export class LlamaWebGpuBridgeRuntime {
   declare _logLevel: number;
 
   constructor(config: WorkerBridgeConfig = {}) {
+    this._runtimeId = nextRuntimeId++;
     this._config = config;
     this._core = null;
     this._corePreflight = null;
@@ -1455,6 +1463,7 @@ export class LlamaWebGpuBridgeRuntime {
       operationSignal?.removeEventListener('abort', requestCancel);
     }
 
+    this._publishFailedNativeLoad(core, rc);
     if (rc === REMOTE_FETCH_CANCELLED_RC) {
       this._runtimeNotes.push('model_fetch_backend_cancelled');
       throw createAbortError(REMOTE_FETCH_ABORT_MESSAGE);
@@ -2087,7 +2096,9 @@ export class LlamaWebGpuBridgeRuntime {
     this._mmSupportsVision = false;
     this._mmSupportsAudio = false;
     this._draftModel = null;
+    this._gpuActive = false;
     this._runtimeNotes.push('previous_model_released');
+    publishSharedCoreUnloaded(core, this.getModelMetadata());
     return true;
   }
 
@@ -2584,6 +2595,7 @@ export class LlamaWebGpuBridgeRuntime {
       }
       this._runtimeNotes.push(`core_retired_staged_bytes:${stats.stagedBytes}`);
     }
+    if (this._core) this._publishCoreUnloaded(this._core);
     this._onCoreRetired?.(this, cause);
   }
 
@@ -2992,6 +3004,46 @@ export class LlamaWebGpuBridgeRuntime {
     options: RuntimeLoadModelOptions = {},
     resolvedLoadState: ResolvedLoadState | null = null,
   ) {
+    const previousGpuActive = this._gpuActive;
+    const previousBackendLabels = this._backendLabels;
+    try {
+      const contextSize = await this._loadModelFromUrl(url, options, resolvedLoadState);
+      const core = this._core!;
+      const metadata = this.getModelMetadata();
+      this._assertCoreLive(core);
+      publishSharedCoreState(core, {
+        ownerId: this._runtimeId,
+        loaded: true,
+        metadata,
+        contextSize,
+        gpuActive: this.isGpuActive(),
+        backendName: this.getBackendName(),
+        supportsVision: false,
+        supportsAudio: false,
+      });
+      return 1;
+    } catch (error) {
+      const core = this._core;
+      if (!this._coreRetired) {
+        const unloaded = core && readSharedCoreState(core)?.loaded === false;
+        if (unloaded) {
+          this._modelBytes = 0;
+          this._mmProjPath = null;
+          this._mmSupportsVision = false;
+          this._mmSupportsAudio = false;
+        }
+        this._gpuActive = this._modelBytes > 0 && previousGpuActive;
+        if (this._modelBytes > 0) this._backendLabels = previousBackendLabels;
+      }
+      throw error;
+    }
+  }
+
+  async _loadModelFromUrl(
+    url: ModelSource,
+    options: RuntimeLoadModelOptions,
+    resolvedLoadState: ResolvedLoadState | null,
+  ) {
     const operationSignal = options?.signal || null;
     const abortMessage = 'Model load was cancelled.';
     throwIfAborted(operationSignal, abortMessage);
@@ -3008,6 +3060,7 @@ export class LlamaWebGpuBridgeRuntime {
     const diagnosticUrls = new Set<string>();
     const redact = createCoreAssetUrlRedactor();
     await this._probeBackends(diagnosticUrls, redact);
+    const gpuAvailable = this._gpuActive;
     throwIfAborted(operationSignal, abortMessage);
 
     const core = await this._ensureCore(diagnosticUrls, redact);
@@ -3023,6 +3076,7 @@ export class LlamaWebGpuBridgeRuntime {
     // Release before any per-load option below changes, so a refused release
     // leaves the current model and its configuration intact.
     await this._releaseLoadedModel(core);
+    this._gpuActive = gpuAvailable;
     this._mmProjSourceUrl = null;
     this._mmProjSourceOptions = undefined;
 
@@ -3179,6 +3233,7 @@ export class LlamaWebGpuBridgeRuntime {
       this._runtimeNotes.push('model_fetch_backend_skipped_split');
     }
 
+    let effectiveNctx: number | null;
     let stagingMountPath: string | null = null;
     let useJsBackedStaging = false;
     let assertMountOwned: (() => void) | undefined;
@@ -3264,7 +3319,7 @@ export class LlamaWebGpuBridgeRuntime {
       const loadStagedModel = async (gpuLayers: number) => {
         this._externalModelLoad = externalReaders.length > 0;
         try {
-          return Number(
+          const rc = Number(
             await core.ccall(
               'llamadart_webgpu_load_model',
               'number',
@@ -3291,6 +3346,8 @@ export class LlamaWebGpuBridgeRuntime {
               { async: true },
             ),
           );
+          this._publishFailedNativeLoad(core, rc);
+          return rc;
         } finally {
           this._externalModelLoad = false;
         }
@@ -3301,7 +3358,7 @@ export class LlamaWebGpuBridgeRuntime {
         if (readFailure) {
           if (rc === 0) {
             // Discard the model if the native load returned success after a failed read.
-            await core.ccall('llamadart_webgpu_free_model', 'number', [], [], { async: true });
+            await this._discardNativeModel(core);
           }
           this._pushRuntimeNote('model_read_failed');
           if (loadAttempt === 0 && [...cachedReaders].some((reader) => reader.failure)) {
@@ -3317,7 +3374,7 @@ export class LlamaWebGpuBridgeRuntime {
           try {
             await verifyCallerSource();
           } catch (error) {
-            await core.ccall('llamadart_webgpu_free_model', 'number', [], [], { async: true });
+            await this._discardNativeModel(core);
             this._pushRuntimeNote('model_source_changed_during_load');
             throw error;
           }
@@ -3754,7 +3811,7 @@ export class LlamaWebGpuBridgeRuntime {
           rc = await loadStagedModel(this._effectiveGpuLayers);
           if (operationSignal?.aborted) {
             try {
-              await core.ccall('llamadart_webgpu_shutdown', null, [], [], { async: true });
+              await this._shutdownNativeCore(core);
               nativeAbortCleanupDone = true;
             } catch (_) {
               // best-effort cleanup after an unpreemptible native load
@@ -3764,7 +3821,7 @@ export class LlamaWebGpuBridgeRuntime {
         } catch (error) {
           if (operationSignal?.aborted && nativeLoadStarted && !nativeAbortCleanupDone) {
             try {
-              await core.ccall('llamadart_webgpu_shutdown', null, [], [], { async: true });
+              await this._shutdownNativeCore(core);
               nativeAbortCleanupDone = true;
             } catch (_) {
               // best-effort cleanup after an unpreemptible native load
@@ -3860,14 +3917,8 @@ export class LlamaWebGpuBridgeRuntime {
       }
     }
 
-    try {
-      const effectiveNctx = Number(core.ccall('llamadart_webgpu_get_context_size', 'number', [], []));
-      if (effectiveNctx > 0) {
-        this._nCtx = effectiveNctx;
-      }
-    } catch (_) {
-      // Keep requested nCtx if runtime query is unavailable.
-    }
+    effectiveNctx = this._readNativeContextSize(core);
+    if (effectiveNctx !== null && effectiveNctx > 0) this._nCtx = effectiveNctx;
 
     this._mmProjPath = null;
     this._ownedMmProjPath = null;
@@ -3902,7 +3953,7 @@ export class LlamaWebGpuBridgeRuntime {
 
     this._emitSuppressedWarmupWarningSummaryIfNeeded();
 
-    return 1;
+    return effectiveNctx ?? this._nCtx;
   }
 
   async _runSafariGpuProbe(
@@ -3991,7 +4042,7 @@ export class LlamaWebGpuBridgeRuntime {
       let stabilized = false;
       for (const candidateLayers of retryCandidates) {
         try {
-          await core.ccall('llamadart_webgpu_shutdown', null, [], [], { async: true });
+          await this._shutdownNativeCore(core);
         } catch (_) {
           // ignore shutdown retries
         }
@@ -4135,6 +4186,8 @@ export class LlamaWebGpuBridgeRuntime {
             { async: true },
           ),
         );
+        // Native validation can reject before freeing the old projector.
+        nativeLoadAttempted = rc === 0 || rc === -3;
         // mtmd does not check every read, so a failed read can leave a
         // projector that loaded from damaged bytes.
         if (externalReader?.failure) {
@@ -4180,12 +4233,14 @@ export class LlamaWebGpuBridgeRuntime {
           : undefined;
         this._ownedMmProjPath = null;
         this._ownedMmProjMount = null;
+        publishSharedCoreProjectorState(core, { loaded: true, supportsVision, supportsAudio });
         return 1;
       } catch (error) {
         lastError = error;
         // Fetching and staging are local to this attempt. Native loading may
         // already have freed the previous projector even when it rejects.
         if (nativeLoadAttempted) {
+          publishSharedCoreProjectorState(core, { loaded: false, supportsVision: false, supportsAudio: false });
           this._mmProjPath = null;
           this._ownedMmProjPath = null;
           this._ownedMmProjMount = null;
@@ -4268,6 +4323,7 @@ export class LlamaWebGpuBridgeRuntime {
     if (rc !== 0) {
       throw new Error(this._coreErrorMessage('Failed to unload multimodal projector', rc));
     }
+    publishSharedCoreProjectorState(this._core, { loaded: false, supportsVision: false, supportsAudio: false });
     if (
       !this._mmProjUsesJsStaging
       || (
@@ -6249,7 +6305,9 @@ export class LlamaWebGpuBridgeRuntime {
     let modelMetadata = {};
 
     try {
-      const raw = this._core?.ccall('llamadart_webgpu_model_meta_json', 'string', [], []);
+      const raw = this._modelBytes > 0
+        ? this._core?.ccall('llamadart_webgpu_model_meta_json', 'string', [], [])
+        : null;
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === 'object') {
@@ -6293,31 +6351,56 @@ export class LlamaWebGpuBridgeRuntime {
       'llamadart.webgpu.model_cache_state': this._modelCacheState,
       'llamadart.webgpu.model_cache_name': this._modelCacheName,
       'llamadart.webgpu.runtime_notes': this._runtimeNotes.join(';'),
-      'llamadart.webgpu.mmproj_loaded': this._mmProjPath ? '1' : '0',
-      'llamadart.webgpu.supports_vision': this._mmSupportsVision ? '1' : '0',
-      'llamadart.webgpu.supports_audio': this._mmSupportsAudio ? '1' : '0',
+      ...projectorMetadata(!!this._mmProjPath, this._mmSupportsVision, this._mmSupportsAudio),
     };
   }
 
-  getContextSize() {
+  _readNativeContextSize(core: LlamaCoreModule) {
     try {
-      const nctx = Number(this._core?.ccall('llamadart_webgpu_get_context_size', 'number', [], []));
-      if (nctx > 0) {
-        return nctx;
-      }
+      const nctx = Number(core.ccall('llamadart_webgpu_get_context_size', 'number', [], []));
+      if (Number.isFinite(nctx) && nctx >= 0) return nctx;
     } catch (_) {
-      // fall through to cached value
+      // A custom core may lack this export.
     }
+    return null;
+  }
 
-    return this._nCtx;
+  _publishCoreUnloaded(core: LlamaCoreModule) {
+    publishSharedCoreUnloaded(core, {
+      'llamadart.webgpu.prototype': '1',
+      'llamadart.webgpu.core_variant': this._coreVariant,
+      'llamadart.webgpu.runtime_notes': this._runtimeNotes.join(';'),
+    });
+  }
+
+  _publishFailedNativeLoad(core: LlamaCoreModule, rc: number) {
+    // -2 can mean either a refusal before free_runtime or a failed GGUF load.
+    if (rc !== 0 && readSharedCoreState(core)?.loaded && this._readNativeContextSize(core) === 0) {
+      this._publishCoreUnloaded(core);
+    }
+  }
+
+  async _discardNativeModel(core: LlamaCoreModule) {
+    const rc = Number(await core.ccall('llamadart_webgpu_free_model', 'number', [], [], { async: true }));
+    if (rc === 0) this._publishCoreUnloaded(core);
+  }
+
+  async _shutdownNativeCore(core: LlamaCoreModule) {
+    await core.ccall('llamadart_webgpu_shutdown', null, [], [], { async: true });
+    this._publishCoreUnloaded(core);
+  }
+
+  getContextSize() {
+    if (!this._core) return 0;
+    return this._readNativeContextSize(this._core) ?? (this._modelBytes > 0 ? this._nCtx : 0);
   }
 
   isGpuActive() {
-    return this._gpuActive;
+    return this._modelBytes > 0 && this._gpuActive;
   }
 
   getBackendName() {
-    if (this._effectiveGpuLayers === 0) {
+    if (this._modelBytes <= 0 || this._effectiveGpuLayers === 0) {
       return 'WASM (Prototype bridge)';
     }
 
@@ -6408,7 +6491,7 @@ export class LlamaWebGpuBridgeRuntime {
             this._coreErrorMessage('Failed to unload multimodal projector during dispose', mmprojFreeRc),
           );
         }
-        await core.ccall('llamadart_webgpu_shutdown', null, [], [], { async: true });
+        await this._shutdownNativeCore(core);
         if (!this._mmProjUsesJsStaging) {
           this._deleteFsFile(mmprojPath);
         }
@@ -6430,6 +6513,7 @@ export class LlamaWebGpuBridgeRuntime {
     this._modelPath = null;
     this._modelPaths = [];
     this._modelBytes = 0;
+    this._gpuActive = false;
     this._modelSource = 'network';
     this._modelCacheState = 'disabled';
     this._loadedModelUrl = null;
