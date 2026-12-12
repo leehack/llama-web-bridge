@@ -1354,6 +1354,7 @@ const CASES = [
     assert.equal(bridge._loadedModelUrl, null, 'the unrecovered model is forgotten');
     assert.equal(bridge._loadedModelOptions, null);
     assert.equal(bridge._loadedMmProjUrl, null);
+    assert.equal(bridge.getBackendName(), 'WASM (Prototype bridge)');
 
     await assert.rejects(
       bridge.tokenize('alpha'),

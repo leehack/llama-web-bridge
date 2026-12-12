@@ -165,7 +165,7 @@ async function withWorker(core, run) {
         config: { ...worker.posted[0].config, coreModuleFactory: async () => core },
       } });
       worker.postMessage = (data) => host.onmessage({ data: structuredClone(data) });
-      await run(bridge);
+      await run(bridge, worker);
     } finally {
       try {
         await bridge.dispose();
@@ -248,6 +248,57 @@ test('worker getters stay unloaded through preflight', async () => {
     assertGetters(bridge);
     assert.equal(bridge.getModelMetadata()[key('core_variant')], 'wasm32');
     assert.equal(bridge.getModelMetadata()[key('execution')], 'worker');
+  });
+});
+
+test('backend name stays unloaded when disposal races failed worker recovery', async (t) => {
+  const { core: workerCore } = modelCore();
+  const { core: fallbackCore } = modelCore();
+  const shutdownStarted = Promise.withResolvers();
+  const finishShutdown = Promise.withResolvers();
+  const ccall = fallbackCore.ccall;
+  fallbackCore.ccall = (name, result, types, args) => {
+    if (name === 'llamadart_webgpu_load_model') return -3;
+    if (name === 'llamadart_webgpu_shutdown') {
+      shutdownStarted.resolve();
+      return finishShutdown.promise;
+    }
+    return ccall(name, result, types, args);
+  };
+  mockDownloads(t);
+  await withWorker(workerCore, async (bridge, worker) => {
+    // Installing the direct factory earlier would prevent worker startup.
+    bridge._config.coreModuleFactory = async () => fallbackCore;
+    await load(bridge, 'model-a', 128, 99);
+    assert.equal(bridge.getBackendName(), 'WebGPU, CPU');
+    const postMessage = worker.postMessage;
+    worker.postMessage = (message) => {
+      if (message.method === 'tokenize') {
+        worker.onerror({ message: 'Bridge worker crashed' });
+        return;
+      }
+      return postMessage(message);
+    };
+    const active = bridge.tokenize('alpha').catch((error) => ({
+      error,
+      backendName: bridge.getBackendName(),
+    }));
+    const queued = assert.rejects(bridge.tokenize('beta'), /disposed/i);
+    let disposal;
+    try {
+      const earlyResult = await Promise.race([shutdownStarted.promise, active]);
+      assert.equal(earlyResult, undefined, 'fallback must enter native shutdown before rejecting');
+      disposal = bridge.dispose();
+    } finally {
+      finishShutdown.resolve();
+      await Promise.allSettled([active, queued, disposal]);
+    }
+    const { error, backendName } = await active;
+    assert.match(error.message, /Failed to load GGUF model/);
+    assert.equal(backendName, 'WASM (Prototype bridge)');
+    await queued;
+    await disposal;
+    assert.equal(bridge.getBackendName(), 'WASM (Prototype bridge)');
   });
 });
 

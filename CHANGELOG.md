@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Report `WASM (Prototype bridge)` from `getBackendName()` when disposal races cleanup after a failed worker fallback (#429).
 - Report unloaded values from the synchronous getters before load, after a failed replacement that unloads the previous model, and after core retirement. Keep all six getters in sync across direct bridges sharing a `coreModuleFactory` core (#421).
 
 ## v0.1.103 - 2026-12-10

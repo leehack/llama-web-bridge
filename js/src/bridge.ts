@@ -1618,7 +1618,7 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
       this._contextSize = 0;
       this._sharedCoreGeneration = 0;
       this._gpuActive = false;
-      this._backendName = '';
+      this._backendName = 'WASM (Prototype bridge)';
       this._supportsVision = false;
       this._supportsAudio = false;
       // The worker is already retired, so the facade is now direct-only with
