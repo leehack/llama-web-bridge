@@ -13,10 +13,11 @@ import { COMPLETION, PROMPT, withSafariBridge } from './safari_gpu_policy_worker
 
 const MAC = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)';
 const safari = (version) => `${MAC} Version/${version} Safari/605.1.15`;
-const IPHONE_27 = 'Mozilla/5.0 (iPhone; CPU iPhone OS 27_0 like Mac OS X) AppleWebKit/605.1.15 '
+const IPHONE_27 = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 '
   + '(KHTML, like Gecko) Version/27.0 Mobile/15E148 Safari/604.1';
 const IPAD_27 = IPHONE_27.replace('iPhone; CPU iPhone OS', 'iPad; CPU OS');
-const IPHONE_26 = IPHONE_27.replace('27_0', '18_7').replace('Version/27.0', 'Version/26.5');
+const IPHONE_26 = IPHONE_27.replace('Version/27.0', 'Version/26.5');
+const IPAD_26 = IPHONE_26.replace('iPhone; CPU iPhone OS', 'iPad; CPU OS');
 const CHROME = `${MAC.replace('605.1.15', '537.36')} Chrome/157.0.0.0 Safari/537.36`;
 const FIREFOX = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:157.0) Gecko/20100101 Firefox/157.0';
 const PADS = '<pad>'.repeat(48);
@@ -116,22 +117,32 @@ test('Apple Safari before 27 uses the one-layer cap for omitted and explicit off
   }
 });
 
-test('fresh iPhone Safari 26 loads retain the device-qualified 1/1/1/0 native counts', async (t) => {
-  for (const [name, disableWorker, options, layers, capped] of [
-    ['omitted direct', true, {}, 1, true],
-    ['omitted worker', false, {}, 1, true],
-    ['negative direct', true, { nGpuLayers: -1 }, 1, true],
-    ['zero direct', true, { nGpuLayers: 0 }, 0, false],
-  ]) {
-    await t.test(name, () => withSafariBridge({ userAgent: IPHONE_26, disableWorker }, async ({ bridge, trace, calls }) => {
-      await loadModel(bridge, options);
-      assert.deepEqual(trace, [layers]);
-      assert.equal(metadata(bridge, 'n_gpu_layers'), String(layers));
-      assert.equal(metadata(bridge, 'execution'), disableWorker ? 'main-thread' : 'worker');
-      assert.equal(bridge.isGpuActive(), layers > 0);
-      assert.deepEqual(safariNotes(bridge), capped ? ['safari_gpu_layers_capped:1', 'safari_gpu_probe_passed'] : []);
-      if (disableWorker) assert.equal(calls.completion, layers > 0 ? 2 : 0);
-    }));
+test('fresh mobile Safari loads below 27 default to CPU and keep explicit GPU requests', async (t) => {
+  for (const disableWorker of [true, false]) {
+    const execution = disableWorker ? 'main-thread' : 'worker';
+    for (const [name, userAgent, nGpuLayers, options, layers, capped] of [
+      ['iPhone default', IPHONE_26, undefined, {}, 0, false],
+      ['Safari 18 on iPhone', IPHONE_26.replace('Version/26.5', 'Version/18.3'), undefined, {}, 0, false],
+      ['iPad default', IPAD_26, undefined, {}, 0, false],
+      ['cap without layer request', IPHONE_26, undefined, { safariMaxGpuLayers: Infinity }, 0, false],
+      ['configured negative', IPHONE_26, -1, {}, 1, true],
+      ['explicit negative', IPHONE_26, undefined, { nGpuLayers: -1 }, 1, true],
+      ['explicit one layer', IPHONE_26, undefined, { nGpuLayers: 1 }, 1, false],
+      ['explicit zero overrides config', IPHONE_26, 1, { nGpuLayers: 0 }, 0, false],
+      ['unknown version', IPHONE_26.replace('Version/26.5 ', ''), undefined, {}, 1, true],
+    ]) {
+      await t.test(`${name}, ${execution}`, () => withSafariBridge({ userAgent, nGpuLayers, disableWorker }, async ({ bridge, trace, calls }) => {
+        await loadModel(bridge, options);
+        assert.deepEqual(trace, [layers]);
+        assert.equal(metadata(bridge, 'n_gpu_layers'), String(layers));
+        assert.equal(metadata(bridge, 'execution'), execution);
+        assert.equal(bridge.isGpuActive(), layers > 0);
+        assert.deepEqual(safariNotes(bridge), layers > 0 ? [
+          ...(capped ? ['safari_gpu_layers_capped:1'] : []), 'safari_gpu_probe_passed',
+        ] : []);
+        if (disableWorker) assert.equal(calls.completion, layers > 0 ? 2 : 0);
+      }));
+    }
   }
 });
 
@@ -140,7 +151,7 @@ test('the Apple Safari cap fits the signed Wasm load parameter', async (t) => {
   for (const disableWorker of [true, false]) {
     const execution = disableWorker ? 'main-thread' : 'worker';
     await t.test(execution, () => withSafariBridge({ userAgent: IPHONE_26, disableWorker }, async ({ bridge, trace }) => {
-      for (const [nGpuLayers, requested] of [[undefined, -1], [-5, -5]]) {
+      for (const [nGpuLayers, requested] of [[-1, -1], [-5, -5]]) {
         for (const safariMaxGpuLayers of [2 ** 32, Number.MAX_SAFE_INTEGER, maxInt32 + 1]) {
           await loadModel(bridge, { ...withoutProbe, nGpuLayers, safariMaxGpuLayers });
           assert.equal(trace.at(-1), requested, `native layers for cap ${safariMaxGpuLayers}`);
@@ -167,6 +178,7 @@ test('uncapped default and explicit GPU requests report offload and run the Safa
     ['Safari 27', safari('27.0'), {}, true],
     ['iPhone Safari 27', IPHONE_27, {}, true],
     ['iPad Safari 27', IPAD_27, {}, true],
+    ['Chrome on iPhone', IPHONE_26.replace('Version/26.5', 'CriOS/157.0'), {}, false],
     ['Chrome', CHROME, {}, false],
     ['Firefox', FIREFOX, {}, false],
   ]) {
@@ -303,14 +315,15 @@ async function restartWorker(bridge, [worker]) {
 }
 
 test('worker replay uses the bridge configuration and the remembered options', async (t) => {
-  for (const [name, nGpuLayers, options, expected] of [
+  for (const [name, nGpuLayers, options, expected, userAgent = safari('26.2')] of [
     ['default', undefined, [{}], [1, 1]],
+    ['mobile default', undefined, [{}], [0, 0], IPHONE_26],
     ['opt-out', undefined, [{ safariMaxGpuLayers: Infinity }], [-1, -1]],
     ['explicit layers and cap', undefined, [{ nGpuLayers: -5, safariMaxGpuLayers: 4 }], [4, 4]],
     ['CPU only', undefined, [{ nGpuLayers: 0 }], [0, 0]],
     ['omitted count on the second load', 42, [{ nGpuLayers: 7 }, { safariMaxGpuLayers: Infinity }], [1, 7, 42]],
   ]) {
-    await t.test(name, () => withSafariBridge({ userAgent: safari('26.2'), nGpuLayers }, async ({ bridge, trace, workers }) => {
+    await t.test(name, () => withSafariBridge({ userAgent, nGpuLayers }, async ({ bridge, trace, workers }) => {
       for (const [index, option] of options.entries()) await loadModel(bridge, { ...withoutProbe, ...option }, `model-${index}`);
       await restartWorker(bridge, workers);
       assert.deepEqual(trace, expected);

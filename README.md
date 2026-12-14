@@ -164,8 +164,9 @@ cores cap requested thread counts to their compiled pthread pool. See the
 
 - **Single-thread cores and JS-backed staging.** Use single-thread cores on
   non-isolated pages. WebKit defaults to JS-backed staging on a supported
-  core. On Apple Safari before version 27, the default cap is one GPU layer,
-  including on full-offload requests.
+  core. Safari before version 27 defaults to CPU on iOS and iPadOS when its
+  user agent identifies the mobile platform. Explicit offload requests on
+  Apple Safari before version 27 are capped at one GPU layer by default.
   [Staging API](docs/api.md#js-backed-model-staging) ·
   [Browser measurements](docs/single_thread.md)
 - **Multimodal embeddings.** Pool ordered text, image, and audio parts with

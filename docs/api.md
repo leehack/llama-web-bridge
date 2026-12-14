@@ -275,8 +275,8 @@ it.
 | `threadPoolSize` | `number` | Hint for the compiled pthread pool size, used before the core can report it. |
 | `nBatch` | `number` | llama.cpp batch size override. |
 | `nUbatch` | `number` | llama.cpp micro-batch size override. |
-| `nGpuLayers` | `number` | Default GPU layer request as a signed 32-bit integer. An invalid value throws `RangeError`. `0` forces CPU/WASM execution. Omitting the count or passing a negative value requests full offload, subject to the Safari cap. An effective count of `0` or `1` enables heap staging for eligible JS-backed loads, including the WebKit default. |
-| `userAgent` | `string` | User-agent override for automatic WebKit staging and the Safari GPU layer cap. The Safari version check requires an Apple platform and Safari's product tokens. |
+| `nGpuLayers` | `number` | Default GPU layer request as a signed 32-bit integer. An invalid value throws `RangeError`. `0` selects CPU/WASM execution. If omitted, Safari below 27 with an iOS/iPadOS user agent defaults to `0`; other browsers default to full offload, subject to the Safari cap. A negative count requests full offload, also subject to the cap. An effective count of `0` or `1` enables heap staging for eligible JS-backed loads, including the WebKit default. |
+| `userAgent` | `string` | User-agent override for automatic WebKit staging, the Safari GPU layer default and its cap. The Safari version check requires an Apple platform and Safari's product tokens. |
 | `remoteFetchThresholdBytes` | `number` | Size threshold for trying the native remote-fetch backend for large single-file models. |
 | `remoteFetchChunkBytes` | `number` | Chunk size used by remote-fetch streaming paths. |
 | `mediaMaxImagePixels` | `number` | Maximum image pixel count before multimodal image downscaling. |
@@ -512,7 +512,7 @@ Common `options` keys:
 | `onRemoteFetchCancelHandle(handle)` | Called, and awaited, before each fetch-backed native load in the realm that hosts the core. See [cancelling a fetch-backed load](#cancelling-a-fetch-backed-load). The bridge-owned worker sets it itself. |
 | `nCtx` | Context size. Defaults to the bridge runtime default, initially 4096. |
 | `nThreads`, `nThreadsBatch` | Per-load thread overrides, capped to the active runtime. |
-| `nGpuLayers` | GPU layer request as a signed 32-bit integer. An invalid value rejects the load with `RangeError`. Use `0` for CPU/WASM mode or a negative value to request full offload. With no configured or previously set count in the runtime, an omitted value requests full offload. Apple Safari applies the per-load cap to the request without changing the stored count. An effective count of `0` or `1` selects heap staging for eligible JS-backed model loads. Uncapped full offload uses JS chunks when JS-backed staging is enabled. |
+| `nGpuLayers` | GPU layer request as a signed 32-bit integer. An invalid value rejects the load with `RangeError`. Use `0` for CPU/WASM mode or a negative value to request full offload. If omitted, the runtime uses its current request, starting with the configured count or the browser default above. Apple Safari applies the per-load cap to the request without changing the stored count. An effective count of `0` or `1` selects heap staging for eligible JS-backed model loads. Uncapped full offload uses JS chunks when JS-backed staging is enabled. |
 | `useMmap` | Pass `false` to keep eligible JS-backed model loads on JS chunks. |
 | `safariMaxGpuLayers` | Per-load Safari GPU layer cap. Apple Safari before 27 or with an unknown version defaults to one layer, including for full-offload requests. Safari 27 and newer default to no cap. On Apple Safari, finite values up to `2147483647` set a maximum (rounded down to an integer of at least `1`). Larger values, including `Infinity`, opt out. |
 | `safariGpuProbe` | Set to `false` to skip the Safari load-time GPU probe. |

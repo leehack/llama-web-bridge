@@ -46,6 +46,12 @@ export function safariMajorVersion(userAgent: unknown): number | null {
   return Number.isSafeInteger(major) ? major : null;
 }
 
+export function defaultGpuLayers(userAgent: string): number {
+  const major = safariMajorVersion(userAgent);
+  return major !== null && major < SAFARI_UNCAPPED_GPU_MIN_MAJOR
+    && /^Mozilla\/5\.0 \((?:iPhone|iPad|iPod touch);/.test(userAgent) ? 0 : -1;
+}
+
 // An unknown version keeps the cap of the Safari releases it was added for.
 export function safariDefaultMaxGpuLayers(userAgent: unknown): number {
   const major = safariMajorVersion(userAgent);
