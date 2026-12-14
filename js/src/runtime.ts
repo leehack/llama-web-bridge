@@ -53,6 +53,7 @@ import {
 import {
   canPostSharedMemory,
   capSafariGpuLayers,
+  defaultGpuLayers,
   describeWebGpuUnavailable,
   isAppleSafariUserAgent,
   isWebKitUserAgent,
@@ -426,9 +427,10 @@ export class LlamaWebGpuBridgeRuntime {
     this._nUbatch = Number(config.nUbatch) > 0
       ? Math.max(32, Math.trunc(Number(config.nUbatch)))
       : 0;
+    const userAgent = this._config.userAgent ?? globalThis.navigator?.userAgent ?? '';
     this._nGpuLayers = Number.isFinite(config.nGpuLayers)
       ? Number(config.nGpuLayers)
-      : -1;
+      : defaultGpuLayers(userAgent);
     this._effectiveGpuLayers = this._nGpuLayers;
     this._nSeqMax = 0;
     this._useMmap = false;
@@ -446,7 +448,6 @@ export class LlamaWebGpuBridgeRuntime {
     this._mainGpu = -1;
     this._loadMtp = false;
     this._speculativeRollbackTokenMax = 0;
-    const userAgent = this._config.userAgent ?? globalThis.navigator?.userAgent ?? '';
     this._isSafari = isSafariUserAgent(userAgent);
     this._isAppleSafari = isAppleSafariUserAgent(userAgent);
     this._isWebKit = isWebKitUserAgent(userAgent);

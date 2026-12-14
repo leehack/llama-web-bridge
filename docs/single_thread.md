@@ -74,12 +74,14 @@ embedding table uses about 1.5 GiB of CPU memory with all GPU layers offloaded.
 
 ## iOS Safari
 
-WebKit defaults to JS-backed staging with a supported core. On Apple Safari
-before 27, the bridge caps full-offload requests, including the default and
-negative `nGpuLayers`, to one GPU layer. This keeps GPU acceleration and
-allows eligible models to use heap staging. Set `nGpuLayers` to `0` for the
-highest model-size ceiling. Use `safariMaxGpuLayers: Infinity` to opt out for
-a load. Uncapped full offload uses JS chunks.
+WebKit defaults to JS-backed staging with a supported core. Safari before 27
+defaults to CPU when its user agent identifies iOS or iPadOS. This avoids the
+GPU allocation and the load-time GPU probe. Request `nGpuLayers: 1` to use one
+GPU layer. On Apple Safari before 27, full-offload requests such as
+`nGpuLayers: -1` are capped at one GPU layer by default. Combine a negative
+count with `safariMaxGpuLayers: Infinity` to request uncapped full offload,
+which uses JS chunks. An iPad presenting a macOS user agent uses the macOS
+Safari default. Set `nGpuLayers: 0` to select CPU regardless of user agent.
 
 WebKit can hold several copies of a Cache Storage entry in WebContent.
 On macOS Safari, a whole-model entry peaked at about three times the body
@@ -111,8 +113,8 @@ allocations. Prefetch wrote 48 parts and a manifest, and the next load hit the
 cache. [Device Run results](https://console.cloud.google.com/storage/browser/llamadart-cuda-qa-20260916-devicerun/automation/sessions/session-8319c979-b975-4560-ba07-35ea7bdb6954/).
 
 On the same device model and OS version, the wasm32 single-thread core
-loaded Qwen3-0.6B-Q8_0 with default caching and heap-resident staging. The
-omitted-count direct and worker cases and the direct `nGpuLayers: -1` case
+loaded Qwen3-0.6B-Q8_0 with default caching and heap-resident staging. In that
+build, the omitted-count direct and worker cases and the direct `nGpuLayers: -1` case
 loaded one GPU layer and passed the Safari GPU probe. The direct
 `nGpuLayers: 0` control loaded zero GPU layers. All four cases generated
 “Paris” with `nCtx: 512`. Device Run session

@@ -37,7 +37,7 @@ export interface LlamaWebGpuBridgeConfig {
   threadPoolSize?: number;
   nBatch?: number;
   nUbatch?: number;
-  /** Signed 32-bit default GPU layer count. Zero selects CPU. A negative value requests full offload. */
+  /** Signed 32-bit default GPU layer count. Unset selects CPU on Safari below 27 with an iOS/iPadOS user agent, and requests full offload elsewhere, subject to the Safari cap. Zero selects CPU. A negative value requests full offload. */
   nGpuLayers?: number;
   userAgent?: string;
   remoteFetchThresholdBytes?: number;
@@ -79,7 +79,7 @@ export interface LoadModelOptions {
    * supports it the callback is not called.
    */
   onRemoteFetchCancelHandle?: (handle: RemoteFetchCancelHandle) => void | Promise<void>;
-  /** Signed 32-bit GPU layer count for this load. Zero selects CPU. A negative value requests full offload. */
+  /** Signed 32-bit GPU layer count for this load. Omit to keep the runtime's current request. Zero selects CPU. A negative value requests full offload, subject to the Safari cap. */
   nGpuLayers?: number;
   remoteFetchThresholdBytes?: number;
   remoteFetchChunkBytes?: number;
