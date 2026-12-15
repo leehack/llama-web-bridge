@@ -19,4 +19,4 @@ assert.equal(
   'the main model loader sets lazy mode once for both main and draft loads',
 );
 assert.ok(loader.indexOf('g_model_params = mparams;') > loadCall);
-assert.match(source, /llamadart_webgpu_draft_model_load_file\(path, g_model_params, &load_error\)/);
+assert.match(source, /auto params = g_model_params;[\s\S]*?llamadart_webgpu_draft_model_load_file\(path, params, &load_error\)/);

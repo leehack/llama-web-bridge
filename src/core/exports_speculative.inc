@@ -64,7 +64,7 @@ EMSCRIPTEN_KEEPALIVE int32_t llamadart_webgpu_set_next_speculative(
 
 // Loads a draft model with the target model's load parameters, replacing any
 // loaded draft model. Returns 0, or a negative code after set_error().
-EMSCRIPTEN_KEEPALIVE int32_t llamadart_webgpu_draft_model_load(const char * path) {
+static int32_t load_draft_model(const char * path, bool external_reader) {
   clear_error();
 
   if (!ensure_loaded()) {
@@ -81,9 +81,12 @@ EMSCRIPTEN_KEEPALIVE int32_t llamadart_webgpu_draft_model_load(const char * path
 
   free_draft_model();
 
+  auto params = g_model_params;
+  // WasmFS mmap would copy the entire external source into the Wasm heap.
+  if (external_reader) params.load_mode = LLAMA_LOAD_MODE_NONE;
   std::string load_error;
   llama_model * model =
-      llamadart_webgpu_draft_model_load_file(path, g_model_params, &load_error);
+      llamadart_webgpu_draft_model_load_file(path, params, &load_error);
   if (model == nullptr) {
     set_error("Failed to load the draft model: " + load_error);
     return -3;
@@ -145,6 +148,14 @@ EMSCRIPTEN_KEEPALIVE int32_t llamadart_webgpu_draft_model_load(const char * path
   }
   g_draft_model_json += "}";
   return 0;
+}
+
+EMSCRIPTEN_KEEPALIVE int32_t llamadart_webgpu_draft_model_load(const char * path) {
+  return load_draft_model(path, false);
+}
+
+EMSCRIPTEN_KEEPALIVE int32_t llamadart_webgpu_draft_model_load_external(const char * path) {
+  return load_draft_model(path, true);
 }
 
 EMSCRIPTEN_KEEPALIVE int32_t llamadart_webgpu_draft_model_free() {

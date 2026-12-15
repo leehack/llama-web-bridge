@@ -101,6 +101,9 @@ export interface LoadModelOptions {
 /** Options for `loadModelFromSource`. Cache and download options (`useCache`, `cacheName`, `force`, the fetch and remote-fetch options) have no effect, and `useMmap: true` is ignored. */
 export type LoadModelFromSourceOptions = Omit<LoadModelOptions, 'callerModelSource'>;
 
+/** A GGUF file the caller already holds. File extends Blob. */
+export type ModelFileSource = Blob | FileSystemFileHandle;
+
 export interface ModelCacheQueryOptions {
   /** Cache Storage cache to inspect. Defaults to the bridge's `cacheName`. */
   cacheName?: string;
@@ -708,7 +711,7 @@ export class LlamaWebGpuBridge {
   /** Can reject with `ModelTransferLengthError` if transfer length validation fails. */
   loadModelFromUrl(url: string | string[], options?: LoadModelOptions): Promise<unknown>;
   /**
-   * Loads one GGUF the caller holds: a `Blob`, a `File`, or a `FileSystemFileHandle` (OPFS or file picker).
+   * Loads one GGUF or the full ordered list of its shards as Blobs, Files or file handles.
    * The core reads it on demand and never copies it, so the caller must keep the source valid, and a
    * handle unchanged, while a model loaded from it can be reloaded. The bridge never writes to or closes
    * the caller's handle.
@@ -723,7 +726,7 @@ export class LlamaWebGpuBridge {
    * Rejects with `ModelStagingError` (`MODEL_SOURCE_INVALID`, `MODEL_SOURCE_UNSUPPORTED`,
    * `MODEL_SOURCE_SPLIT_UNSUPPORTED`, `MODEL_SOURCE_CHANGED`, `MODEL_SOURCE_BUSY` or `MODEL_READ_FAILED`).
    */
-  loadModelFromSource(source: Blob | FileSystemFileHandle, options?: LoadModelFromSourceOptions): Promise<unknown>;
+  loadModelFromSource(source: ModelFileSource | readonly ModelFileSource[], options?: LoadModelFromSourceOptions): Promise<unknown>;
   prefetchModelToCache(url: string | string[], options?: LoadModelOptions): Promise<unknown>;
   evictModelFromCache(url: string | string[], options?: Record<string, unknown>): Promise<unknown>;
   /**
@@ -736,8 +739,8 @@ export class LlamaWebGpuBridge {
 
   createCompletion(prompt: string, options?: CompletionOptions): Promise<string>;
   getCompletionCapabilities(): Promise<CompletionCapabilities>;
-  /** Loads a draft GGUF for `draft-simple`, `draft-eagle3`, `draft-dflash` or `draft-dspark`, replacing any draft. A model load unloads it. */
-  loadDraftModel(url: string, options?: DraftModelLoadOptions): Promise<DraftModelInfo>;
+  /** Loads a draft GGUF by URL or caller source, replacing any draft. A model load unloads it. */
+  loadDraftModel(source: string | ModelFileSource, options?: DraftModelLoadOptions): Promise<DraftModelInfo>;
   unloadDraftModel(): Promise<void>;
   tokenize(text: string, addSpecial?: boolean): Promise<number[]>;
   detokenize(tokens: number[] | ArrayLike<number>, special?: boolean): Promise<string>;
@@ -759,8 +762,8 @@ export class LlamaWebGpuBridge {
   embedBatch(inputs: EmbedInput[], options?: EmbedOptions): Promise<number[][]>;
   scoreNextToken(prompt: string, options?: NextTokenScoreOptions): Promise<NextTokenScores>;
 
-  /** Can reject with `ModelTransferLengthError` if transfer length validation fails. */
-  loadMultimodalProjector(url: string, options?: MultimodalProjectorLoadOptions): Promise<unknown>;
+  /** Loads a projector by URL or caller source. Can reject with `ModelTransferLengthError` if a URL transfer fails length validation. */
+  loadMultimodalProjector(source: string | ModelFileSource, options?: MultimodalProjectorLoadOptions): Promise<unknown>;
   unloadMultimodalProjector(): Promise<unknown>;
   supportsVision(): boolean;
   supportsAudio(): boolean;

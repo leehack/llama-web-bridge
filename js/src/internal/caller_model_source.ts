@@ -5,9 +5,15 @@ import {
 import type { ExternalModelReader, SyncModelFile } from './external_model_reader.ts';
 import { ModelStagingError } from './model_staging.ts';
 
-// The placeholder model URL a caller-supplied source travels under. It has no
-// shard pattern, so the loader never expands it.
+// Caller names need not follow llama.cpp's split filename convention.
 export const CALLER_MODEL_SOURCE_URL = 'caller-source://model/model.gguf';
+
+export function callerModelShardUrls(count: number): string[] {
+  if (count === 1) return [CALLER_MODEL_SOURCE_URL];
+  const total = String(count).padStart(5, '0');
+  return Array.from({ length: count }, (_, index) =>
+    `caller-source://model/model-${String(index + 1).padStart(5, '0')}-of-${total}.gguf`);
+}
 
 interface OpfsFileHandle {
   readonly kind: 'file';
@@ -29,6 +35,17 @@ export interface CallerModelSource {
   fingerprint: string | null;
 }
 
+export type CallerModelSources = CallerModelSource | CallerModelSource[];
+
+export interface CallerSourceOptions {
+  callerModelSource?: CallerModelSource;
+}
+
+export interface CallerSplitShard {
+  index: number;
+  count: number;
+}
+
 export interface OpenedCallerModelSource {
   reader: ExternalModelReader;
   kind: CallerReaderKind;
@@ -41,6 +58,8 @@ export type CallerReaderKind = 'caller_blob' | 'caller_file' | 'caller_opfs_sync
 
 const GGUF_MAGIC = [0x47, 0x47, 0x55, 0x46];
 const SPLIT_COUNT_KEY = 'split.count';
+const SPLIT_INDEX_KEY = 'split.no';
+const MAX_SPLIT_COUNT = 0xffff;
 const METADATA_SCAN_LIMIT_BYTES = 512 * 1024 * 1024;
 const SCAN_WINDOW_BYTES = 4 * 1024 * 1024;
 const FINGERPRINT_STRIPE_BYTES = 64 * 1024;
@@ -70,6 +89,11 @@ export function isCallerModelSource(value: unknown): value is CallerModelSource 
     && Number.isSafeInteger(candidate.size)
     && (candidate.lastModified === null || Number.isFinite(candidate.lastModified))
     && (candidate.fingerprint === null || typeof candidate.fingerprint === 'string');
+}
+
+export function isCallerModelSourceList(value: unknown): value is CallerModelSource[] {
+  return Array.isArray(value) && value.length > 0 && value.length <= MAX_SPLIT_COUNT
+    && Array.from(value).every(isCallerModelSource);
 }
 
 function invalid(message: string): ModelStagingError {
@@ -190,6 +214,16 @@ export async function describeCallerModelSource(source: unknown): Promise<Caller
     };
   }
   throw invalid('A model source must be a Blob, a File or a FileSystemFileHandle.');
+}
+
+export async function describeCallerModelSources(source: unknown): Promise<CallerModelSources> {
+  if (!Array.isArray(source)) return describeCallerModelSource(source);
+  if (source.length === 0 || source.length > MAX_SPLIT_COUNT) {
+    throw invalid(`A model source list must contain between 1 and ${MAX_SPLIT_COUNT} sources.`);
+  }
+  const descriptions: CallerModelSource[] = [];
+  for (const entry of Array.from(source)) descriptions.push(await describeCallerModelSource(entry));
+  return descriptions;
 }
 
 async function fingerprintFile(file: Blob): Promise<string> {
@@ -386,7 +420,7 @@ async function skipValue(cursor: WindowReader, type: number): Promise<void> {
   }
 }
 
-async function readSplitCount(cursor: WindowReader, type: number): Promise<number> {
+async function readSplitInteger(cursor: WindowReader, type: number): Promise<number> {
   const view = await cursor.bytes(FIXED_VALUE_BYTES[type] ?? 0);
   const data = new DataView(view.buffer, view.byteOffset, view.byteLength);
   switch (type) {
@@ -399,10 +433,7 @@ async function readSplitCount(cursor: WindowReader, type: number): Promise<numbe
   }
 }
 
-// Checks the GGUF magic and the `split.count` metadata of a model the core is
-// about to load. A split model needs its sibling files, which a single source
-// cannot supply.
-export async function inspectCallerModel(reader: ExternalModelReader): Promise<void> {
+export async function inspectCallerModel(reader: ExternalModelReader, shard?: CallerSplitShard): Promise<void> {
   const cursor = new WindowReader(reader, reader.size);
   try {
     const magic = await cursor.bytes(4);
@@ -412,20 +443,36 @@ export async function inspectCallerModel(reader: ExternalModelReader): Promise<v
     await cursor.u32();
     await cursor.u64();
     const keyCount = await cursor.u64();
+    let count: number | undefined;
+    let splitIndex: number | undefined;
     for (let index = 0; index < keyCount; index += 1) {
-      if (cursor.position > METADATA_SCAN_LIMIT_BYTES) return;
+      if (cursor.position > METADATA_SCAN_LIMIT_BYTES) break;
       const key = await cursor.string();
       const type = await cursor.u32();
-      if (key === SPLIT_COUNT_KEY) {
-        if (await readSplitCount(cursor, type) > 1) {
+      if (!shard && key === SPLIT_COUNT_KEY) {
+        if (await readSplitInteger(cursor, type) > 1) {
           throw new ModelStagingError(
             'MODEL_SOURCE_SPLIT_UNSUPPORTED',
-            'A caller model source cannot be a split GGUF. Load the shards by URL or merge them into one file.',
+            'This caller source is a shard of a split GGUF. Pass the full ordered list of shards to loadModelFromSource().',
           );
         }
         return;
       }
-      await skipValue(cursor, type);
+      if (shard && (key === SPLIT_COUNT_KEY || key === SPLIT_INDEX_KEY)) {
+        if (type !== 2) throw invalid(`The GGUF ${key} metadata must be an unsigned 16-bit integer.`);
+        const value = await readSplitInteger(cursor, type);
+        if (key === SPLIT_COUNT_KEY) count = value;
+        else splitIndex = value;
+        if (count !== undefined && splitIndex !== undefined) break;
+      } else {
+        await skipValue(cursor, type);
+      }
+    }
+    if (shard && (count !== shard.count || splitIndex !== shard.index)) {
+      throw invalid(
+        `Caller source ${shard.index + 1} of ${shard.count} needs split.count=${shard.count} and split.no=${shard.index} `
+        + `(found ${count ?? 'no count'} and ${splitIndex ?? 'no index'}).`,
+      );
     }
   } catch (error) {
     if (error instanceof ModelStagingError || (error as { name?: string } | null)?.name === 'AbortError') throw error;
