@@ -11,6 +11,8 @@ function fixture() {
   const loads = [];
   const ccall = core.ccall.bind(core);
   core.ccall = (name, type, types, args = []) => {
+    if (name === 'llamadart_webgpu_probe') return 1;
+    if (name === 'llamadart_webgpu_backends_json') return '["WebGPU","CPU"]';
     if (name === 'llamadart_webgpu_load_model') {
       loads.push([...args]);
       core.activePrompt = null;
@@ -23,7 +25,6 @@ function fixture() {
   };
   runtime._modelBytes = 0;
   runtime._coreVariant = 'wasm64';
-  runtime._probeBackends = async () => {};
   runtime._ensureCore = async () => core;
   runtime._coreSupportsPthreads = () => true;
   runtime._syncThreadPoolSizeHintFromCore = () => {};
@@ -110,7 +111,7 @@ function fixture() {
   // helper or load parser replaced on this route either.
   const worker = fixture();
   const prototype = LlamaWebGpuBridgeRuntime.prototype;
-  const methods = ['_probeBackends', '_ensureCore', '_coreSupportsPthreads', '_syncThreadPoolSizeHintFromCore', '_getCachedModelResponse', '_emitLogger'];
+  const methods = ['_ensureCore', '_coreSupportsPthreads', '_syncThreadPoolSizeHintFromCore', '_getCachedModelResponse', '_emitLogger'];
   const originals = new Map(methods.map((method) => [method, prototype[method]]));
   const originalProjectorLoad = prototype.loadMultimodalProjector;
   const projectorCalls = [];
