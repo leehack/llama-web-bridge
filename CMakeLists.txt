@@ -66,6 +66,7 @@ add_subdirectory("${LLAMA_CPP_DIR}" "${CMAKE_BINARY_DIR}/llama_cpp")
 
 include(cmake/embedding_mode_reserve.cmake)
 include(cmake/llama_cpp_patches.cmake)
+include(cmake/asyncify_remove.cmake)
 llamadart_apply_llama_cpp_patches("${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/patches/llama.cpp")
 
 include(CheckCXXSourceCompiles)
@@ -337,6 +338,7 @@ add_custom_target(llamadart_gguf_unwind_symbols ALL
 
 set_target_properties(llama_webgpu_core PROPERTIES
     LINK_DEPENDS "${LLAMADART_WEBGPU_CORE_POST_JS};${CMAKE_CURRENT_SOURCE_DIR}/src/llama_webgpu_js_model_fs.js")
+set_property(TARGET llama_webgpu_core APPEND PROPERTY LINK_DEPENDS "${LLAMADART_ASYNCIFY_REMOVE_FILE}")
 
 set(build_identity_header "${CMAKE_BINARY_DIR}/generated/llama_webgpu_build_identity.h")
 add_custom_target(llamadart_webgpu_build_identity_header ALL
@@ -393,6 +395,7 @@ endforeach()
 set(LLAMADART_WEBGPU_LINK_OPTIONS
     "-sWASMFS=1"
     "-sASYNCIFY=1"
+    "${LLAMADART_ASYNCIFY_REMOVE_LINK_OPTION}"
     "-sFORCE_FILESYSTEM=1"
     "-sASSERTIONS=0"
     "-sSTACK_SIZE=${LLAMADART_WEBGPU_STACK_SIZE}"

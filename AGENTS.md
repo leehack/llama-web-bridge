@@ -72,7 +72,8 @@ The scripts below live in `scripts/smoke/` unless a different path is shown.
 | JS-backed staging mounts and shared cores | `tests/bridge/js_model_staging_shared_core_browser_test.mjs` |
 | Single-thread behavior | Non-isolated `state_persistence.mjs` and local `single_thread.mjs` WebGPU acceptance |
 | Asset resolution or npm packaging | `bundler_packaging.mjs` |
-| llama.cpp pin or multimodal completion | `multimodal.mjs` through direct and worker runtimes |
+| llama.cpp pin or multimodal completion | `multimodal.mjs` through direct and worker runtimes, and `scripts/build/verify_asyncify_denylist.sh` on all four cores |
+| Asyncify denylist (`cmake/asyncify_remove.cmake`) | `scripts/build/verify_asyncify_denylist.sh` per core (CI runs it) and `tests/build/asyncify_remove_contract_test.mjs` |
 | Multimodal embeddings | `multimodal_embeddings.mjs` with the pinned BF16 fixtures |
 | Samplers or grammars | `grammar.mjs` with both the state-persistence and multimodal models |
 | Next-token scoring or prompt evaluation | `next_token_scores.mjs` with the state-persistence model |
@@ -93,7 +94,9 @@ The scripts below live in `scripts/smoke/` unless a different path is shown.
   artifacts outside the checkout. Redact userinfo, query values, and fragments
   from model URLs in errors and artifacts.
 - Every llama.cpp pin change needs checksum-pinned real multimodal inference
-  in both runtimes.
+  in both runtimes and a passing `scripts/build/verify_asyncify_denylist.sh`
+  on every core: new upstream functions can match a denylist wildcard and
+  lose their Asyncify instrumentation (CONTRIBUTING.md, "Asyncify denylist").
 - Speech-capable releases require the hosted memory/runtime qualification
   matrix. Keep the heavy gates outside ordinary CI. The combined
   `qualification.mjs qualify` command requires a GitHub-hosted Actions runner.

@@ -1,0 +1,298 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+
+import { FORBIDDEN_REMOVALS, RETAINED } from '../../scripts/build/asyncify_audit_config.mjs';
+import {
+  analyze, parseLinkLog, parseRemovePatterns, parseWat, wildcardMatch,
+} from '../../scripts/build/verify_asyncify_remove.mjs';
+
+const root = new URL('../../', import.meta.url);
+const read = (file) => readFileSync(new URL(file, root), 'utf8');
+const cmake = read('CMakeLists.txt');
+const denylistSource = read('cmake/asyncify_remove.cmake');
+const entries = parseRemovePatterns(denylistSource);
+
+test('every Wasm core links the reviewed ASYNCIFY_REMOVE file', () => {
+  assert.match(cmake, /^include\(cmake\/asyncify_remove\.cmake\)$/m);
+  const options = /set\(LLAMADART_WEBGPU_LINK_OPTIONS\n([\s\S]*?)\n\)/.exec(cmake)?.[1] ?? '';
+  assert.ok(options.includes('"${LLAMADART_ASYNCIFY_REMOVE_LINK_OPTION}"'), 'link options must carry the denylist');
+  assert.match(cmake, /LINK_DEPENDS "\$\{LLAMADART_ASYNCIFY_REMOVE_FILE\}"/);
+  assert.doesNotMatch(cmake, /-sASYNCIFY_REMOVE=(?!@)/, 'inline ASYNCIFY_REMOVE lists bypass the reviewed file');
+});
+
+test('denylist entries are unique, safe on the emcc command line and explained', () => {
+  assert.ok(entries.length > 0);
+  assert.equal(new Set(entries.map(({ pattern }) => pattern)).size, entries.length);
+  for (const { pattern, rationale } of entries) {
+    assert.ok(pattern.trim() === pattern && pattern.length > 0, `${pattern}: blank or padded`);
+    // emcc rewrites `.`, `#`, `?` and `,` in -s values; Binaryen reads `[` as a group.
+    assert.doesNotMatch(pattern, /[.#?,]/, `${pattern}: character emcc rewrites`);
+    assert.ok(!pattern.startsWith('['), `${pattern}: leading [`);
+    assert.ok(rationale.length >= 40, `${pattern}: needs a written call-graph reason`);
+  }
+  const registrations = denylistSource.match(/^llamadart_asyncify_remove\(/gm) ?? [];
+  assert.equal(registrations.length, entries.length, 'every registration must use the quoted one-argument form');
+});
+
+// Two wildcard patterns overlap when either matches a sample built from the other.
+const FILLS = ['', 'x', '_x::y(int) const'];
+const overlaps = (left, right) => FILLS.some((fill) => (
+  wildcardMatch(left, right.replaceAll('*', fill)) || wildcardMatch(right, left.replaceAll('*', fill))));
+const forbiddenOverlap = (pattern) => FORBIDDEN_REMOVALS.find((forbidden) => overlaps(pattern, forbidden));
+
+test('no pattern overlaps a dispatcher, a retained family or a forbidden prefix', () => {
+  for (const family of RETAINED) assert.ok(FORBIDDEN_REMOVALS.includes(family), `${family} is not forbidden`);
+  for (const { pattern } of entries) {
+    assert.equal(forbiddenOverlap(pattern), undefined, `${pattern} overlaps ${forbiddenOverlap(pattern)}`);
+  }
+});
+
+test('the forbidden list rejects exact names and prefixes of async-reaching code', () => {
+  for (const pattern of [
+    'llama_sampler_sample', 'llama_sampler_*', 'llama_decode', 'llama_encode', 'llama_process', 'gguf_init_from_file',
+    'ggml_backend_tensor_get', 'ggml_backend_sched_*', 'llama_kv_cache*', 'llama_kv_cache_context::apply',
+    'llama_memory_hybrid::init_batch', 'common_speculative_init', 'mtmd_graph_qwen2vl::build()', 'llama_model_qwen3::load_arch_tensors*',
+    'llama_context::decode*', 'emscripten_futex_wait', 'ggml_webgpu_*', 'stbi_load*', 'fread', 'read',
+  ]) {
+    assert.ok(forbiddenOverlap(pattern), `${pattern} must be rejected`);
+  }
+  for (const { pattern } of entries) assert.equal(forbiddenOverlap(pattern), undefined, `${pattern}`);
+});
+
+test('every pattern carries its own comment block', () => {
+  const lines = denylistSource.split('\n');
+  lines.forEach((line, index) => {
+    if (line.startsWith('llamadart_asyncify_remove(')) {
+      assert.ok(lines[index - 1]?.startsWith('#'), `${line}: the line above must be its reason`);
+    }
+  });
+});
+
+test('CI verifies the denylist on every built core and candidate build', () => {
+  for (const workflow of ['.github/workflows/ci.yml', '.github/workflows/bridge_candidate.yml']) {
+    assert.match(read(workflow), /scripts\/build\/verify_asyncify_denylist\.sh/, workflow);
+  }
+  assert.match(read('.github/workflows/ci.yml'), /name: Verify Asyncify denylist\n\s+if: steps\.core-cache\.outputs\.cache-hit != 'true'/);
+  assert.match(read('AGENTS.md'), /verify_asyncify_denylist\.sh[\s\S]*every core/);
+  assert.match(read('CONTRIBUTING.md'), /re-audit the Asyncify\s+denylist on all four cores/);
+});
+
+test('the generated file holds one pattern per line without blank lines', (t) => {
+  const probe = spawnSync('cmake', ['--version'], { encoding: 'utf8' });
+  if (probe.error || probe.status !== 0) {
+    t.skip('cmake is not installed');
+    return;
+  }
+  const binaryDir = mkdtempSync(path.join(tmpdir(), 'asyncify-remove-'));
+  try {
+    const run = spawnSync('cmake', ['-P', path.join(root.pathname, 'cmake/asyncify_remove.cmake')], {
+      cwd: binaryDir, encoding: 'utf8',
+    });
+    assert.equal(run.status, 0, run.stderr);
+    const text = readFileSync(path.join(binaryDir, 'generated/asyncify_remove.txt'), 'utf8');
+    assert.ok(text.endsWith('\n') && !text.endsWith('\n\n'));
+    assert.deepEqual(text.slice(0, -1).split('\n'), entries.map(({ pattern }) => pattern));
+  } finally {
+    rmSync(binaryDir, { recursive: true, force: true });
+  }
+});
+
+const SYNTHETIC_CONFIG = {
+  asyncImports: ['env.slow'],
+  boundaries: [],
+  audits: [],
+  edges: [],
+  closedWorld: [],
+  neverCalled: [],
+  retained: [],
+  knownAsyncImportPatterns: [],
+  linkLog: { imports: ['env.invoke_*', '*.slow'], removelist: null },
+};
+
+const wat = (functions, table = [], imports = []) => [
+  '(module',
+  ' (type $0 (func))',
+  ' (type $1 (func (param i32)))',
+  ' (import "env" "slow" (func $slow (type $0)))',
+  ...imports,
+  ...(table.length ? [` (elem $0 (i32.const 1) ${table.join(' ')})`] : []),
+  ...functions.flatMap(([name, ...body]) => {
+    const [bare, param] = name.split('@');
+    const header = param ? '(type $1) (param $0 i32)' : '(type $0)';
+    return [` (func $${bare} ${header}`, ...body.map((line) => `  ${line}`), ' )'];
+  }),
+  ')',
+].join('\n').split('\n');
+
+const verify = async (functions, patterns, config = {}, table = [], imports = []) => analyze(
+  await parseWat(wat(functions, table, imports)),
+  patterns.map((pattern) => ({ pattern, rationale: 'test' })),
+  { ...SYNTHETIC_CONFIG, ...config },
+).errors;
+
+test('verifier accepts a pattern whose functions cannot reach an async import', async () => {
+  assert.deepEqual(await verify([['leaf', '(nop)'], ['keep', '(call $slow)']], ['leaf']), []);
+});
+
+test('verifier reports the path from a removed function to an async import', async () => {
+  const errors = await verify([
+    ['middle', '(call $slow)'], ['entry', '(call $middle)'], ['other', '(nop)'],
+  ], ['entry', 'other']);
+  assert.match(errors[0], /pattern entry removes entry, which reaches an async root: entry -> middle -> slow/);
+});
+
+test('verifier rejects a pattern that matches nothing', async () => {
+  assert.deepEqual(await verify([['leaf', '(nop)']], ['leaf', 'gone*']), ['pattern gone* matches no function']);
+});
+
+test('verifier treats a configured boundary as an async root', async () => {
+  const errors = await verify(
+    [['boundary', '(nop)'], ['entry', '(call $boundary)']], ['entry'], { boundaries: ['boundary'] },
+  );
+  assert.match(errors.join('\n'), /pattern entry removes entry, which reaches an async root: entry -> boundary/);
+});
+
+test('verifier follows a constant table index through call_indirect', async () => {
+  const errors = await verify([
+    ['target@1', '(call $slow)'],
+    ['entry', '(call_indirect $0 (type $1)', ' (i32.const 0)', ' (i32.const 1)', ')'],
+  ], ['entry'], {}, ['$target']);
+  assert.match(errors.join('\n'), /entry removes entry, which reaches an async root: entry -> target -> slow/);
+});
+
+test('verifier demands a reviewed audit for a computed indirect call', async () => {
+  const body = ['(call_indirect $0 (type $1)', ' (i32.const 0)', ' (i32.load', '  (i32.const 8)', ' )', ')'];
+  const functions = [['target@1', '(nop)'], ['entry', ...body]];
+  const unreviewed = await verify(functions, ['entry'], {}, ['$target']);
+  assert.match(unreviewed.join('\n'), /unreviewed call_indirect \(\(param i32\)\) index load@0\(#8\) in entry/);
+
+  const audit = {
+    id: 'entry-target', kind: 'call_indirect', sig: '(param i32)', index: 'load@0(#8)', in: ['entry'], targets: ['target'],
+  };
+  assert.deepEqual(await verify(functions, ['entry'], { audits: [audit] }, ['$target']), []);
+});
+
+test('verifier follows an audited indirect call into an async import', async () => {
+  const body = ['(call_indirect $0 (type $1)', ' (i32.const 0)', ' (i32.load', '  (i32.const 8)', ' )', ')'];
+  const audit = {
+    id: 'entry-target', kind: 'call_indirect', sig: '(param i32)', index: 'load@0(#8)', in: ['entry'], targets: ['target'],
+  };
+  const errors = await verify([['target@1', '(call $slow)'], ['entry', ...body]], ['entry'], { audits: [audit] }, ['$target']);
+  assert.match(errors.join('\n'), /entry calls target, which reaches an async root: target -> slow/);
+});
+
+test('verifier flags an audit that matches no call and a target that matches nothing', async () => {
+  const unused = { id: 'stale', kind: 'call_indirect', sig: '(param i32)', index: 'L', in: ['entry'], targets: ['target'] };
+  assert.match((await verify([['entry', '(nop)']], ['entry'], { audits: [unused] })).join('\n'), /audit stale matches no indirect call/);
+
+  const body = ['(call_indirect $0 (type $1)', ' (i32.const 0)', ' (i32.load', '  (i32.const 8)', ' )', ')'];
+  const empty = { id: 'empty', kind: 'call_indirect', sig: '(param i32)', index: 'load@0(#8)', in: ['entry'], targets: ['missing'] };
+  const errors = await verify([['target@1', '(nop)'], ['entry', ...body]], ['entry'], { audits: [empty] }, ['$target']);
+  assert.match(errors.join('\n'), /audit empty target missing matches no table function/);
+});
+
+test('verifier rejects a pattern that removes a retained family', async () => {
+  const errors = await verify([['keep_me', '(nop)']], ['keep_*'], { retained: ['keep_*'] });
+  assert.match(errors.join('\n'), /keep_me belongs to retained family keep_\* but a denylist pattern removes it/);
+});
+
+test('verifier rejects an audit that relies on a callback installer that is called', async () => {
+  const guard = { id: 'no-install', callees: ['install'], allowedCallers: [] };
+  const errors = await verify([['install', '(nop)'], ['entry', '(call $install)']], ['entry'], { neverCalled: [guard] });
+  assert.match(errors.join('\n'), /no-install: entry calls install; review the audit that relies on it/);
+});
+
+const callIndirectBody = (index) => ['(call_indirect $0 (type $1)', ' (i32.const 0)', ` ${index}`, ')'];
+const loadAt = (offset) => `(i32.load offset=${offset} (i32.load (local.get $0)))`;
+
+test('verifier gives a site the union of every audit that matches it', async () => {
+  const functions = [['one@1', '(nop)'], ['two@1', '(call $slow)'], ['entry@1', ...callIndirectBody(loadAt(8))]];
+  const claim = (id, target) => ({
+    id, kind: 'call_indirect', sig: '(param i32)', index: 'load@8(load@0(L))', in: ['entry'], targets: [target],
+  });
+  const errors = await verify(functions, ['entry'], { audits: [claim('first', 'one'), claim('second', 'two')] }, ['$one', '$two']);
+  assert.match(errors.join('\n'), /entry calls two, which reaches an async root: two -> slow/);
+});
+
+test('verifier leaves a differently shaped call in the same function unreviewed', async () => {
+  const functions = [
+    ['target@1', '(nop)'],
+    ['entry@1', ...callIndirectBody(loadAt(8)), ...callIndirectBody(loadAt(16))],
+  ];
+  const audit = {
+    id: 'slot-8', kind: 'call_indirect', sig: '(param i32)', index: 'load@8(load@0(L))', in: ['entry'], targets: ['target'],
+  };
+  const errors = await verify(functions, ['entry'], { audits: [audit] }, ['$target']);
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /unreviewed call_indirect \(\(param i32\)\) index load@16\(load@0\(L\)\) in entry/);
+});
+
+test('verifier rejects an indirect-call audit that leaves the table index open', async () => {
+  const open = { id: 'open', kind: 'call_indirect', sig: '(param i32)', in: ['entry'], targets: [] };
+  const errors = await verify([['entry@1', '(nop)']], ['entry'], { audits: [open] });
+  assert.match(errors.join('\n'), /audit open must constrain the table index or declare anyIndex: true/);
+});
+
+const LINK_LINE = (imports, removelist = 'a*,operator new(unsigned long)') => (
+  `utils:DEBUG: successfully executed wasm-opt --asyncify '--pass-arg=asyncify-imports@${imports}' `
+  + `'--pass-arg=asyncify-removelist@${removelist}' --zero-filled-memory`);
+
+test('link log parser reads the shell-quoted import and removal lists', () => {
+  const parsed = parseLinkLog(`noise\n${LINK_LINE('env.invoke_*,*.emwgpuWaitAny')}\n`);
+  assert.deepEqual(parsed.imports, ['env.invoke_*', '*.emwgpuWaitAny']);
+  assert.deepEqual(parsed.removelist, ['a*', 'operator new(unsigned long)']);
+  assert.throws(() => parseLinkLog('no asyncify here'), /0 distinct asyncify-imports lists/);
+  assert.throws(() => parseLinkLog(`${LINK_LINE('*.a')}\n${LINK_LINE('*.b')}`), /2 distinct asyncify-imports lists/);
+});
+
+test('verifier fails on an import emcc marks async that ASYNC_IMPORTS lacks', async () => {
+  const extra = ' (import "env" "free_file" (func $free_file (type $0)))';
+  const config = { linkLog: { imports: ['env.invoke_*', '*.slow', '*.free_file'], removelist: null } };
+  const errors = await verify([['leaf', '(nop)']], ['leaf'], config, [], [extra]);
+  assert.match(errors.join('\n'), /import env\.free_file is on emcc's asyncify-imports list but not in ASYNC_IMPORTS/);
+  assert.deepEqual(await verify([['leaf', '(nop)']], ['leaf'], { linkLog: { imports: ['env.invoke_*', '*.slow'], removelist: null } }, [], [extra]), []);
+});
+
+test('verifier fails on an ASYNC_IMPORTS entry emcc does not pass to asyncify', async () => {
+  const errors = await verify([['leaf', '(nop)']], ['leaf'], { linkLog: { imports: ['env.invoke_*'], removelist: null } });
+  assert.match(errors.join('\n'), /ASYNC_IMPORTS lists env\.slow, which emcc does not pass to --asyncify/);
+});
+
+test('verifier refuses to run without the link log', async () => {
+  const errors = await verify([['leaf', '(nop)']], ['leaf'], { linkLog: null });
+  assert.match(errors.join('\n'), /no link log: pass --link-log/);
+});
+
+test('verifier fails when the removelist emcc passed differs from the cmake file', async () => {
+  const errors = await verify([['leaf', '(nop)']], ['leaf'], { linkLog: { imports: ['env.invoke_*', '*.slow'], removelist: ['leaf', 'extra*'] } });
+  assert.match(errors.join('\n'), /asyncify-removelist emcc passed differs from cmake\/asyncify_remove\.cmake/);
+});
+
+test('the denylist script hands the link log to the verifier', () => {
+  const script = read('scripts/build/verify_asyncify_denylist.sh');
+  assert.match(script, /verify "\$SCRATCH\/pre-asyncify\.wasm" --link-log "\$SCRATCH\/link\.log"/);
+  assert.match(script, />\s*"\$SCRATCH\/link\.log" 2>&1/);
+});
+
+const INVOKE_IMPORT = ' (import "env" "invoke_v" (func $invoke_v (type $1)))';
+
+test('verifier follows a constant-index invoke_* into an async import', async () => {
+  const errors = await verify([
+    ['target', '(call $slow)'], ['entry', '(call $invoke_v', ' (i32.const 1)', ')'],
+  ], ['entry'], {}, ['$target'], [INVOKE_IMPORT]);
+  assert.match(errors.join('\n'), /pattern entry removes entry, which reaches an async root: entry -> target -> slow/);
+});
+
+test('verifier demands an audit for a computed invoke_* and follows its targets', async () => {
+  const functions = [['target', '(call $slow)'], ['entry@1', '(call $invoke_v', ' (local.get $0)', ')']];
+  const unreviewed = await verify(functions, ['entry'], {}, ['$target'], [INVOKE_IMPORT]);
+  assert.match(unreviewed.join('\n'), /unreviewed invoke \(\) index  in entry/);
+
+  const audit = { id: 'invoke-target', kind: 'invoke', sig: '', in: ['entry'], targets: ['target'] };
+  const errors = await verify(functions, ['entry'], { audits: [audit] }, ['$target'], [INVOKE_IMPORT]);
+  assert.match(errors.join('\n'), /entry calls target, which reaches an async root: target -> slow/);
+});

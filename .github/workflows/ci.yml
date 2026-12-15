@@ -218,6 +218,21 @@ jobs:
       - name: Verify carried patches in built core
         run: node scripts/build/llama_cpp_patches.mjs verify third_party/llama_cpp "$RUNNER_TEMP"/webgpu_bridge_dist/llama_webgpu_core*.wasm
 
+      # A cached core was verified when it was built; the cache key covers the
+      # denylist, its audits and the llama.cpp commit.
+      - name: Verify Asyncify denylist
+        if: steps.core-cache.outputs.cache-hit != 'true'
+        env:
+          BUILD_DIR: ${{ runner.temp }}/webgpu-build
+          MEM64_BUILD_DIR: ${{ runner.temp }}/webgpu-build-mem64
+          SINGLE_THREAD_BUILD_DIR: ${{ runner.temp }}/webgpu-build-st
+          SINGLE_THREAD_MEM64_BUILD_DIR: ${{ runner.temp }}/webgpu-build-mem64-st
+          CCACHE_DIR: ${{ runner.temp }}/webgpu-ccache
+          CCACHE_COMPILERCHECK: content
+          EM_CACHE: ${{ runner.temp }}/emcache
+          EM_COMPILER_WRAPPER: ccache
+        run: ./scripts/build/verify_asyncify_denylist.sh "${{ matrix.variant }}"
+
       - name: Save built core
         if: steps.core-cache.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@v4

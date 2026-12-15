@@ -210,6 +210,65 @@ The build writes these files to `OUT_DIR`.
 `llama_webgpu_image_bridge.d.ts`) beside the chat wrappers. A release carries
 all sixteen files.
 
+### Asyncify denylist
+
+`cmake/asyncify_remove.cmake` is the only source of `-sASYNCIFY_REMOVE`; every
+pattern carries the call-graph reason it cannot reach an async import
+(`env.emwgpuWaitAny`, `env._llamadart_js_model_fs_read_async`). Asyncify
+instruments every function that can reach one, so an entry that is wrong fails
+at runtime, not at build time, on the first WebGPU wait or external read that
+unwinds through it: an assertions build traps, and a release build
+(`ASSERTIONS=0`) silently corrupts the Asyncify stack.
+`scripts/build/asyncify_audit_config.mjs` records the reviewed facts behind the
+patterns: the async imports, the dispatchers treated
+as async, the families that must stay instrumented, and one reviewed target set
+per indirect call the removed code can make.
+
+Re-audit after editing the list, bumping llama.cpp or Emscripten, adding an
+async import, or adding code to a removed family. CI runs the same check on
+every built core and every candidate build, so a pin bump that makes a
+wildcard match a new upstream function fails there. Run it locally after
+`build_bridge.sh` with the same `*_BUILD_DIR` variables, once per variant:
+
+```bash
+scripts/build/verify_asyncify_denylist.sh wasm32   # wasm64, wasm32_st, wasm64_st
+```
+
+The script relinks that core with `EMCC_DEBUG=1 EMCC_DEBUG_SAVE=1` (only the
+final link, so the compile stays quiet), restores the built artifacts, and
+runs the two steps below, which you can also run by hand (`$TMPDIR` is the
+scratch directory the relink used):
+
+```bash
+node scripts/build/verify_asyncify_remove.mjs capture "$TMPDIR/emscripten_temp" "$TMPDIR/pre.wasm"
+node scripts/build/verify_asyncify_remove.mjs verify "$TMPDIR/pre.wasm" --link-log "$TMPDIR/link.log" [--shapes]
+```
+
+`capture` replays the optimizer passes that precede `--asyncify` on the saved
+`emcc-*-wasm-emscripten-finalize.wasm`. It hard-codes those passes and
+features, so after an Emscripten bump compare them with the
+`wasm-opt ... --asyncify` line in the `EMCC_DEBUG` log and update `capture`
+when they differ. `verify` fails on a pattern that matches no function (Binaryen only
+warns), a removed function that reaches an async import, a boundary or a
+retained family, and any indirect call in the removed closure that has no
+audit. It also reads the `asyncify-imports` and `asyncify-removelist` lists
+from the `EMCC_DEBUG` link log (`--link-log`, required) and fails when the
+module imports a function emcc marked async (`__async: true` in a JS library)
+that `ASYNC_IMPORTS` lacks, when `ASYNC_IMPORTS` names one emcc does not pass,
+or when the removal list emcc used differs from `cmake/asyncify_remove.cmake`.
+A new audit needs the call's possible targets and the reason the list is
+complete, and every `call_indirect` audit constrains the table-index shape,
+so on wasm32 it cannot claim a different call in the same function (`--shapes`
+lists what each audit claims; sites several audits claim get the union of their
+targets). On the memory64 cores the verifier ignores the index shape and
+compares signatures by parameter and result count, because vtable and struct
+offsets differ; they rest on the wasm32 check of the same source.
+Declare a target pattern that matches nothing only through a `NEVER_CALLED`
+guard. Do not widen a pattern to silence an error. The contract test also
+rejects any pattern that overlaps `FORBIDDEN_REMOVALS` (backend dispatchers,
+samplers, speculative drivers, the loader, the KV cache), whether or not it
+matches a function today.
+
 ### Lightweight contracts
 
 Before opening or updating a PR, run the lightweight contracts:
@@ -659,7 +718,11 @@ query strings, and fragments before printing the location.
   multimodal models) and the unversioned ASR audio URL. Keep model pins out of
   `README.md` and `AGENTS.md`.
 - Run checksum-pinned multimodal inference through direct and worker runtimes
-  in normal CI for every llama.cpp pin update.
+  in normal CI for every llama.cpp pin update, and re-audit the Asyncify
+  denylist on all four cores with `scripts/build/verify_asyncify_denylist.sh`
+  (CI runs it for every built core and every candidate build, including an
+  out-of-pin upstream tag). After an Emscripten bump, also compare
+  `capture`'s hard-coded pre-Asyncify passes with the logged `wasm-opt` line.
 - Hosted speech qualification rejects memory-mode and worker fallback. The
   candidate manifest must match the compiled core memories and mark speech
   and TTS `required-automated-qualification`. Keep real-device playback,

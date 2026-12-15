@@ -497,6 +497,13 @@ jobs:
           node scripts/build/verify_emscripten_version.mjs --emit-github-env "$GITHUB_ENV"
           ./scripts/build/build_bridge.sh
 
+      # The denylist was audited against one llama.cpp commit; an out-of-pin
+      # upstream tag must pass the same call-graph check before it ships.
+      - name: Verify Asyncify denylist
+        env:
+          WEBGPU_BRIDGE_VARIANT: ${{ matrix.variant }}
+        run: ./scripts/build/verify_asyncify_denylist.sh "${WEBGPU_BRIDGE_VARIANT}"
+
       - name: Stage the exact core pair for upload
         id: stage_core
         env:
