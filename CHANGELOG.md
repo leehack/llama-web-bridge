@@ -7,6 +7,7 @@
 - Default to CPU for Safari below 27 with an iOS or iPadOS user agent. Explicit GPU layer requests still use the Safari cap and probe (#265).
 - Report `WASM (Prototype bridge)` from `getBackendName()` when disposal races cleanup after a failed worker fallback (#429).
 - Report unloaded values from the synchronous getters before load, after a failed replacement that unloads the previous model, and after core retirement. Keep all six getters in sync across direct bridges sharing a `coreModuleFactory` core (#421).
+- Accept ordered GGUF shard lists in `loadModelFromSource()` and caller files in `loadMultimodalProjector()` and `loadDraftModel()`. Each file keeps on-demand reads, snapshot checks, and replay on worker restart or CPU fallback. Caller drafts use the new `llamadart_webgpu_draft_model_load_external` core export to skip mmap. Workers advertise the new inputs through `supportsCallerModelSourceListsAndCompanions`. The minified text bundle size guard rises to 270 KiB (#357).
 
 ## v0.1.103 - 2026-12-10
 

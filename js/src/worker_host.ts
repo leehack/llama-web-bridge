@@ -50,10 +50,11 @@ export function installBridgeWorkerHost() {
   scope[workerHostInstalled] = true;
   let bridge: LlamaWebGpuBridge | null = null;
 
-  const postError = (id: unknown, error: unknown) => {
+  const postError = (id: unknown, error: unknown, method: unknown) => {
     let state;
     try {
       state = bridge ? snapshotBridgeState(bridge) : undefined;
+      if (state && method === 'loadDraftModel') state.hasDraftModel = bridge?._loadedDraftModel != null;
     } catch (_) {
       state = undefined;
     }
@@ -124,6 +125,7 @@ export function installBridgeWorkerHost() {
           supportsJsBackedModelStaging: true,
           supportsCorePreflight: true,
           supportsCallerModelSource: true,
+          supportsCallerModelSourceListsAndCompanions: true,
           supportsRemoteFetchAbort: true,
         });
         return;
@@ -526,7 +528,7 @@ export function installBridgeWorkerHost() {
       );
       self.postMessage({ type: 'result', id, value });
     } catch (error) {
-      postError(id, error);
+      postError(id, error, message.method);
     }
   };
 

@@ -27,6 +27,7 @@ export interface BridgeStateSnapshot {
   supportsVision: boolean;
   supportsAudio: boolean;
   hasMultimodalProjector: boolean;
+  hasDraftModel?: boolean;
 }
 
 // A message from the worker host: a result, an error, or a progress, token or usage event.
@@ -36,6 +37,7 @@ export interface WorkerResponse {
   supportsJsBackedModelStaging?: boolean;
   supportsCorePreflight?: boolean;
   supportsCallerModelSource?: boolean;
+  supportsCallerModelSourceListsAndCompanions?: boolean;
   supportsRemoteFetchAbort?: boolean;
   // `core-capabilities`: whether the core the worker loaded can cancel a fetch-backed load.
   remoteFetchAbort?: boolean;

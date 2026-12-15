@@ -105,12 +105,15 @@ import {
   supportsJsBackedStaging,
 } from './internal/model_staging.ts';
 import {
-  CALLER_MODEL_SOURCE_URL,
+  callerModelShardUrls,
   inspectCallerModel,
   isCallerModelSource,
+  isCallerModelSourceList,
   openCallerModelSource,
 } from './internal/caller_model_source.ts';
-import type { CallerModelSource } from './internal/caller_model_source.ts';
+import type {
+  CallerModelSource, CallerModelSources, CallerSourceOptions, CallerSplitShard, OpenedCallerModelSource,
+} from './internal/caller_model_source.ts';
 import { ExternalReadRetry, externalReadFailure, openCachedExternalModel } from './internal/external_model_source.ts';
 import type { ExternalModelReader } from './internal/external_model_reader.ts';
 import { createOpfsModelDownload, evictOpfsModel, hasOpfsModel, OpfsWriteError } from './internal/opfs_model_store.ts';
@@ -192,6 +195,18 @@ class EmbeddingInputTooLongError extends Error {}
 export type RuntimeLoadModelOptions = {
   [K in keyof LoadModelOptions as K extends 'signal' ? never : K]: LoadModelOptions[K];
 } & { signal?: AbortSignal | null };
+
+type RuntimeProjectorLoadOptions = MultimodalProjectorLoadOptions & CallerSourceOptions;
+type RuntimeDraftLoadOptions = DraftModelLoadOptions & CallerSourceOptions;
+type StagedCallerSource = OpenedCallerModelSource & { hold: ExternalModelReader | null };
+
+function closeCallerSourceHold(hold: ExternalModelReader | null) {
+  try {
+    hold?.close();
+  } catch (_) {
+    // The handle is already unusable.
+  }
+}
 
 // Primitive native inputs already resolved for the loaded model. Keep native
 // sentinels (notably kvUnified=-1 and GPU batch sizes of zero) out of the
@@ -347,11 +362,13 @@ export class LlamaWebGpuBridgeRuntime {
   declare _modelCacheState: string;
   declare _modelCacheName: string;
   declare _loadedModelUrl: ModelSource | null;
-  declare _loadedCallerSource: CallerModelSource | null;
-  declare _callerSourceHold: ExternalModelReader | null;
+  declare _loadedCallerSource: CallerModelSources | null;
+  declare _callerSourceHolds: ExternalModelReader[];
   declare _mmProjSourceUrl: string | null;
-  declare _mmProjSourceOptions: MultimodalProjectorLoadOptions | undefined;
-  declare _draftModel: { url: string; options: DraftModelLoadOptions; info: DraftModelInfo } | null;
+  declare _mmProjSourceOptions: RuntimeProjectorLoadOptions | undefined;
+  declare _mmProjCallerSourceHold: ExternalModelReader | null;
+  declare _draftModel: { url: string; options: RuntimeDraftLoadOptions; info: DraftModelInfo } | null;
+  declare _draftCallerSourceHold: ExternalModelReader | null;
   declare _speculativeFileCounter: number;
   declare _suppressedWarmupWarningCount: number;
   declare _didReportWarmupWarningSuppression: boolean;
@@ -463,9 +480,11 @@ export class LlamaWebGpuBridgeRuntime {
     this._modelCacheName = defaultModelCacheName;
     this._loadedModelUrl = null;
     this._loadedCallerSource = null;
-    this._callerSourceHold = null;
+    this._callerSourceHolds = [];
     this._mmProjSourceUrl = null;
     this._mmProjSourceOptions = undefined;
+    this._mmProjCallerSourceHold = null;
+    this._draftCallerSourceHold = null;
     this._draftModel = null;
     this._speculativeFileCounter = 0;
     this._suppressedWarmupWarningCount = 0;
@@ -2027,14 +2046,33 @@ export class LlamaWebGpuBridgeRuntime {
   // A worker keeps the sync access handle of a caller's OPFS file open for as long
   // as a model loaded from it exists, so nothing else can write the file and the
   // bridge's own reload reads the bytes it loaded.
-  _releaseCallerSourceHold() {
-    const hold = this._callerSourceHold;
-    this._callerSourceHold = null;
-    try {
-      hold?.close();
-    } catch (_) {
-      // The handle is already unusable.
-    }
+  _releaseModelCallerSourceHolds() {
+    const holds = this._callerSourceHolds;
+    this._callerSourceHolds = [];
+    for (const hold of holds) closeCallerSourceHold(hold);
+  }
+
+  _releaseProjectorCallerSourceHold() {
+    const hold = this._mmProjCallerSourceHold;
+    this._mmProjCallerSourceHold = null;
+    closeCallerSourceHold(hold);
+  }
+
+  _releaseDraftCallerSourceHold() {
+    const hold = this._draftCallerSourceHold;
+    this._draftCallerSourceHold = null;
+    closeCallerSourceHold(hold);
+  }
+
+  _forgetCallerSources() {
+    this._releaseModelCallerSourceHolds();
+    this._releaseProjectorCallerSourceHold();
+    this._releaseDraftCallerSourceHold();
+    if (this._loadedCallerSource) this._loadedModelUrl = null;
+    this._loadedCallerSource = null;
+    if (this._mmProjSourceOptions?.callerModelSource) this._mmProjSourceUrl = null;
+    this._mmProjSourceOptions = undefined;
+    this._draftModel = null;
   }
 
   _coreHeapResidentBytes(core: LlamaCoreModule): number {
@@ -2068,7 +2106,7 @@ export class LlamaWebGpuBridgeRuntime {
       throw new Error(this._coreErrorMessage('Failed to release the loaded model', rc));
     }
 
-    this._releaseCallerSourceHold();
+    this._forgetCallerSources();
     this._loraAdaptersLoaded = false;
     this._clearStagedMediaFiles();
     if (
@@ -2586,7 +2624,7 @@ export class LlamaWebGpuBridgeRuntime {
     }
     this._coreRetired = true;
     this._corePreflight = null;
-    this._releaseCallerSourceHold();
+    this._forgetCallerSources();
     this._runtimeNotes.push('core_retired');
     if (!stats) {
       this._runtimeNotes.push('core_retired_threads_unavailable');
@@ -2954,13 +2992,46 @@ export class LlamaWebGpuBridgeRuntime {
         'A model source must be a Blob, a File or a FileSystemFileHandle.',
       );
     }
+    this._requireExternalModelReader(core);
+    return value;
+  }
+
+  _requireExternalModelReader(core: LlamaCoreModule) {
     if (!this._coreReadsExternalModels(core)) {
       throw new ModelStagingError(
         'MODEL_SOURCE_UNSUPPORTED',
         'This core cannot read a model from a caller source. It needs JS model filesystem API version 5 or later.',
       );
     }
-    return value;
+  }
+
+  async _stageCallerModelSource(
+    core: LlamaCoreModule,
+    modelPath: string,
+    mountId: number,
+    assertMountOwned: () => void,
+    source: CallerModelSource,
+    signal: AbortSignal | null,
+    split?: CallerSplitShard,
+  ): Promise<StagedCallerSource> {
+    const opened = await openCallerModelSource(source, { worker: this._isWorkerRuntime(), signal });
+    try {
+      await inspectCallerModel(opened.reader, split);
+      // Unlinking the staging file ends its reads. The worker's OPFS lock stays
+      // open until the object loaded from it is freed.
+      const hold = opened.kind === 'caller_opfs_sync' ? opened.reader : null;
+      const reader = hold ? { ...opened.reader, close() {} } : opened.reader;
+      if (!this._bindExternalModelFile(core, modelPath, mountId, reader, assertMountOwned)) {
+        throw new ModelStagingError(
+          'MODEL_STAGING_MOUNT_FAILED',
+          'The model source could not be attached to the staging mount.',
+        );
+      }
+      return { ...opened, reader, hold };
+    } catch (error) {
+      closeCallerSourceHold(opened.reader);
+      throw error;
+    }
   }
 
   async _probeBackends(diagnosticUrls: Set<string>, redact: ReturnType<typeof createCoreAssetUrlRedactor>) {
@@ -3067,10 +3138,15 @@ export class LlamaWebGpuBridgeRuntime {
     const core = await this._ensureCore(diagnosticUrls, redact);
     throwIfAborted(operationSignal, abortMessage);
 
-    const callerSource = options.callerModelSource === undefined
+    const suppliedSource = options.callerModelSource;
+    const callerSource = suppliedSource === undefined
       ? null
-      : this._requireCallerModelSource(core, options.callerModelSource);
-    const modelUrls = callerSource ? [CALLER_MODEL_SOURCE_URL] : expandModelShardUrls(url);
+      : isCallerModelSourceList(suppliedSource)
+        ? suppliedSource
+        : this._requireCallerModelSource(core, suppliedSource);
+    const callerShards = callerSource ? [callerSource].flat() : null;
+    if (Array.isArray(callerSource)) this._requireExternalModelReader(core);
+    const modelUrls = callerShards ? callerModelShardUrls(callerShards.length) : expandModelShardUrls(url);
     if (modelUrls.length === 0) {
       throw new Error('Model URL is empty.');
     }
@@ -3276,7 +3352,7 @@ export class LlamaWebGpuBridgeRuntime {
         ? options.progressCallback
         : null;
       const shardLoaded = new Array(modelUrls.length).fill(0);
-      const shardTotals = new Array(modelUrls.length).fill(0);
+      const shardTotals = callerShards?.map(({ size }) => size) ?? new Array(modelUrls.length).fill(0);
       const emitAggregateProgress = () => {
         if (!progressCallback) {
           return;
@@ -3306,7 +3382,7 @@ export class LlamaWebGpuBridgeRuntime {
       const cacheName = this._resolveCacheName(options);
       const externalCapable = useJsBackedStaging && this._supportsExternalReaders(core);
       const externalReaders: ExternalModelReader[] = [];
-      let verifyCallerSource: (() => Promise<void>) | null = null;
+      const verifyCallerSources: Array<() => Promise<void>> = [];
       const cachedReaders = new Set<ExternalModelReader>();
       let useCachedReaders = externalCapable;
       let bypassCacheOnRetry = false;
@@ -3372,9 +3448,9 @@ export class LlamaWebGpuBridgeRuntime {
           const reason = readFailure.error instanceof Error ? readFailure.error.message : String(readFailure.error);
           throw new ModelStagingError('MODEL_READ_FAILED', `${errorMessage} (model read failed: ${reason})`);
         }
-        if (rc === 0 && verifyCallerSource) {
+        if (rc === 0 && verifyCallerSources.length > 0) {
           try {
-            await verifyCallerSource();
+            for (const verify of verifyCallerSources) await verify();
           } catch (error) {
             await this._discardNativeModel(core);
             this._pushRuntimeNote('model_source_changed_during_load');
@@ -3438,40 +3514,16 @@ export class LlamaWebGpuBridgeRuntime {
 
           let activeOpfsDownload: OpfsModelDownload | null = null;
           try {
-            if (callerSource) {
-              const opened = await openCallerModelSource(callerSource, {
-                worker: this._isWorkerRuntime(),
-                signal: operationSignal,
-              });
-              try {
-                await inspectCallerModel(opened.reader);
-              } catch (error) {
-                opened.reader.close();
-                throw error;
-              }
+            const source = callerShards?.[shardIndex];
+            if (source) {
               if (!ownedPaths.includes(modelPath)) ownedPaths.push(modelPath);
-              // The staging file closes its reader when the load is done. A locked read
-              // outlives it: the runtime closes the real reader when the model unloads.
-              const bindReader = opened.kind === 'caller_opfs_sync'
-                ? { ...opened.reader, close() {} }
-                : opened.reader;
-              let bound: boolean;
-              try {
-                bound = this._bindExternalModelFile(core, modelPath, stagingMountId, bindReader, assertMountOwned!);
-              } catch (error) {
-                opened.reader.close();
-                throw error;
-              }
-              if (!bound) {
-                opened.reader.close();
-                throw new ModelStagingError(
-                  'MODEL_STAGING_MOUNT_FAILED',
-                  'The model source could not be attached to the staging mount.',
-                );
-              }
-              externalReaders.push(bindReader);
-              this._callerSourceHold = bindReader === opened.reader ? null : opened.reader;
-              verifyCallerSource = opened.verify;
+              const split = modelUrls.length > 1 ? { index: shardIndex, count: modelUrls.length } : undefined;
+              const opened = await this._stageCallerModelSource(
+                core, modelPath, stagingMountId, assertMountOwned!, source, operationSignal, split,
+              );
+              externalReaders.push(opened.reader);
+              if (opened.hold) this._callerSourceHolds.push(opened.hold);
+              verifyCallerSources.push(opened.verify);
               shardBytes = opened.reader.size;
               externalStaged = true;
               this._modelCacheState = 'disabled';
@@ -3791,7 +3843,7 @@ export class LlamaWebGpuBridgeRuntime {
             shardTotals[shardIndex] = shardBytes;
           }
           totalModelBytes += shardBytes;
-          emitAggregateProgress();
+          if (!callerShards || shardIndex === modelUrls.length - 1) emitAggregateProgress();
         }
 
         this._modelPaths = modelPaths;
@@ -3936,7 +3988,11 @@ export class LlamaWebGpuBridgeRuntime {
         this._runtimeNotes.push('model_file_released');
       }
     } catch (error) {
-      this._releaseCallerSourceHold();
+      this._releaseModelCallerSourceHolds();
+      if (callerSource) {
+        this._loadedModelUrl = null;
+        this._loadedCallerSource = null;
+      }
       if (assertMountOwned && this._modelBytes > 0 && error instanceof ModelStagingError
           && error.code === 'MODEL_STAGING_MOUNT_FAILED') {
         try {
@@ -4078,7 +4134,7 @@ export class LlamaWebGpuBridgeRuntime {
     }
   }
 
-  async loadMultimodalProjector(url: string, options: MultimodalProjectorLoadOptions = {}) {
+  async loadMultimodalProjector(url: string, options: RuntimeProjectorLoadOptions = {}) {
     if (!this._core || this._modelBytes <= 0) {
       throw new Error('No model loaded. Call loadModelFromUrl first.');
     }
@@ -4088,7 +4144,10 @@ export class LlamaWebGpuBridgeRuntime {
     }
 
     const core = await this._ensureCore();
-    const useJsBackedStaging = this._usesJsBackedStaging(core);
+    const callerSource = options.callerModelSource === undefined
+      ? null
+      : this._requireCallerModelSource(core, options.callerModelSource);
+    const useJsBackedStaging = callerSource !== null || this._usesJsBackedStaging(core);
     const fileName = basenameFromUrl(url);
     const fetchTimeoutMs = this._resolveFetchTimeoutMs({}, 180000);
     const chunkTimeoutMs = this._resolveStreamChunkTimeoutMs({}, 90000);
@@ -4099,7 +4158,7 @@ export class LlamaWebGpuBridgeRuntime {
     let bypassCache = false;
 
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      const useCache = options.useCache === true && !bypassCache;
+      const useCache = !callerSource && options.useCache === true && !bypassCache;
       let stagingMountPath: string | null = null;
       let stagingMountId = 0;
       let mmprojPath = `/mmproj/${fileName}`;
@@ -4109,6 +4168,10 @@ export class LlamaWebGpuBridgeRuntime {
       let projectorLoaded = false;
       let response: Response | null = null;
       let externalReader: ExternalModelReader | null = null;
+      let opened: StagedCallerSource | null = null;
+      const controller = callerSource ? this._beginTransferAbortController() : null;
+      const signal = controller?.signal ?? null;
+      const abortMessage = 'Projector operation was cancelled.';
       try {
         if (useJsBackedStaging) {
           const mountPath = this._mountJsBackedStaging(core, 'mmproj_staging_js_backed');
@@ -4116,6 +4179,15 @@ export class LlamaWebGpuBridgeRuntime {
           stagingMountId = this._activeJsStagingMounts.get(mountPath) || 0;
           assertMountOwned = () => this._assertJsStagingMountOwned(core, mountPath, stagingMountId);
           mmprojPath = `${mountPath}/${fileName}`;
+        }
+
+        if (callerSource) {
+          createdMmprojPath = mmprojPath;
+          opened = await this._stageCallerModelSource(
+            core, mmprojPath, stagingMountId, assertMountOwned!, callerSource, signal,
+          );
+          externalReader = opened.reader;
+          this._pushRuntimeNote('mmproj_reader:' + opened.kind);
         }
 
         if (useCache && assertMountOwned && this._supportsExternalReaders(core) && isModelCacheUrl(normalizeAbsoluteUrl(url))) {
@@ -4178,6 +4250,7 @@ export class LlamaWebGpuBridgeRuntime {
         }
 
         assertMountOwned?.();
+        throwIfAborted(signal, abortMessage);
         nativeLoadAttempted = true;
         const rc = Number(
           await core.ccall(
@@ -4190,17 +4263,20 @@ export class LlamaWebGpuBridgeRuntime {
         );
         // Native validation can reject before freeing the old projector.
         nativeLoadAttempted = rc === 0 || rc === -3;
+        projectorLoaded = rc === 0;
+        throwIfAborted(signal, abortMessage);
         // mtmd does not check every read, so a failed read can leave a
         // projector that loaded from damaged bytes.
         if (externalReader?.failure) {
           if (rc === 0) {
             core.ccall('llamadart_webgpu_mmproj_free', 'number', [], []);
+            projectorLoaded = false;
           }
           this._pushRuntimeNote('mmproj_read_failed');
           const reason = externalReader.failure.error instanceof Error
             ? externalReader.failure.error.message
             : String(externalReader.failure.error);
-          if (attempt === 0) {
+          if (!callerSource && attempt === 0) {
             this._deleteFsFile(mmprojPath);
             const evicted = await this.evictModelFromCache([url], { cacheName: options.cacheName });
             throw new ModelCacheEntryError('Cached multimodal projector could not be read: ' + reason, !evicted);
@@ -4210,7 +4286,8 @@ export class LlamaWebGpuBridgeRuntime {
         if (rc !== 0) {
           throw new Error(this._coreErrorMessage(PROJECTOR_LOAD_FAILED_TEXT, rc));
         }
-        projectorLoaded = true;
+        if (opened) await opened.verify();
+        throwIfAborted(signal, abortMessage);
 
         const supportsVision = Number(
           core.ccall('llamadart_webgpu_mmproj_supports_vision', 'number', [], []),
@@ -4230,9 +4307,14 @@ export class LlamaWebGpuBridgeRuntime {
         this._mmSupportsVision = supportsVision;
         this._mmSupportsAudio = supportsAudio;
         this._mmProjSourceUrl = url;
-        this._mmProjSourceOptions = options.useCache === true
+        this._mmProjSourceOptions = callerSource
+          ? { callerModelSource: callerSource }
+          : options.useCache === true
           ? { useCache: true, cacheName: options.cacheName }
           : undefined;
+        this._releaseProjectorCallerSourceHold();
+        this._mmProjCallerSourceHold = opened?.hold ?? null;
+        opened = null;
         this._ownedMmProjPath = null;
         this._ownedMmProjMount = null;
         publishSharedCoreProjectorState(core, { loaded: true, supportsVision, supportsAudio });
@@ -4242,6 +4324,7 @@ export class LlamaWebGpuBridgeRuntime {
         // Fetching and staging are local to this attempt. Native loading may
         // already have freed the previous projector even when it rejects.
         if (nativeLoadAttempted) {
+          this._releaseProjectorCallerSourceHold();
           publishSharedCoreProjectorState(core, { loaded: false, supportsVision: false, supportsAudio: false });
           this._mmProjPath = null;
           this._ownedMmProjPath = null;
@@ -4294,6 +4377,8 @@ export class LlamaWebGpuBridgeRuntime {
         if (options.useCache === true && response?.body && !response.body.locked) {
           void response.body.cancel().catch(() => {});
         }
+        closeCallerSourceHold(opened?.hold ?? null);
+        if (controller) this._clearTransferAbortController(controller);
         this._releaseJsModelStaging(core, stagingMountPath);
       }
     }
@@ -4307,6 +4392,7 @@ export class LlamaWebGpuBridgeRuntime {
 
   async unloadMultimodalProjector() {
     if (!this._core) {
+      this._releaseProjectorCallerSourceHold();
       this._mmProjPath = null;
       this._ownedMmProjPath = null;
       this._ownedMmProjMount = null;
@@ -4325,6 +4411,7 @@ export class LlamaWebGpuBridgeRuntime {
     if (rc !== 0) {
       throw new Error(this._coreErrorMessage('Failed to unload multimodal projector', rc));
     }
+    this._releaseProjectorCallerSourceHold();
     publishSharedCoreProjectorState(this._core, { loaded: false, supportsVision: false, supportsAudio: false });
     if (
       !this._mmProjUsesJsStaging
@@ -4379,7 +4466,7 @@ export class LlamaWebGpuBridgeRuntime {
     );
   }
 
-  async loadDraftModel(url: string, options: DraftModelLoadOptions = {}): Promise<DraftModelInfo> {
+  async loadDraftModel(url: string, options: RuntimeDraftLoadOptions = {}): Promise<DraftModelInfo> {
     if (!this._core || this._modelBytes <= 0) {
       throw new Error('No model loaded. Call loadModelFromUrl first.');
     }
@@ -4389,6 +4476,15 @@ export class LlamaWebGpuBridgeRuntime {
     const core = this._core;
     const abortMessage = 'Draft model load was cancelled.';
     throwIfAborted(options.signal || null, abortMessage);
+    const callerSource = options.callerModelSource === undefined
+      ? null
+      : this._requireCallerModelSource(core, options.callerModelSource);
+    if (callerSource && typeof core._llamadart_webgpu_draft_model_load_external !== 'function') {
+      throw new ModelStagingError(
+        'MODEL_SOURCE_UNSUPPORTED',
+        'This core cannot read a draft model from a caller source. Use a core with the external draft loader.',
+      );
+    }
 
     // Async: freeing a draft context waits for the WebGPU device, which
     // suspends the core under ASYNCIFY.
@@ -4397,9 +4493,14 @@ export class LlamaWebGpuBridgeRuntime {
       throw new Error(this._coreErrorMessage('Failed to release the draft model', rc));
     }
     this._draftModel = null;
+    this._releaseDraftCallerSourceHold();
 
-    ensureFsDirectory(core.FS, '/draft');
-    const draftPath = `/draft/${basenameFromUrl(url)}`;
+    const fileName = basenameFromUrl(url);
+    let draftPath = `/draft/${fileName}`;
+    let stagingMountPath: string | null = null;
+    let stagingMountId = 0;
+    let opened: StagedCallerSource | null = null;
+    let draftLoaded = false;
     // cancel() aborts the transfer controller, the caller's signal aborts it too.
     const controller = this._beginTransferAbortController();
     const onCallerAbort = () => controller?.abort();
@@ -4409,55 +4510,79 @@ export class LlamaWebGpuBridgeRuntime {
     const targetCacheFields = [this._modelSource, this._modelCacheState, this._modelCacheName] as const;
     let response: Response | null = null;
     try {
-      try {
-        response = await this._getCachedModelResponse(url, {
-          useCache: options.useCache,
-          force: options.force,
-          signal,
-          requireReadableStream: true,
-        });
-      } finally {
-        [this._modelSource, this._modelCacheState, this._modelCacheName] = targetCacheFields;
-      }
-      if (!response.ok) {
-        throw new Error(`Failed to fetch draft model: ${response.status} ${response.statusText}`);
-      }
-      const totalBytes = inferResponseTotalBytes(response, 0);
-      if (totalBytes > 0) {
-        this._requireHeapHeadroom(
-          core,
-          this._effectiveGpuLayers === 0 ? totalBytes * 2 : totalBytes,
-          'The draft model',
+      const progressCallback = typeof options.progressCallback === 'function' ? options.progressCallback : null;
+      if (callerSource) {
+        const mountPath = this._mountJsBackedStaging(core, 'draft_staging_js_backed');
+        stagingMountPath = mountPath;
+        stagingMountId = this._activeJsStagingMounts.get(mountPath) || 0;
+        const assertMountOwned = () => this._assertJsStagingMountOwned(core, mountPath, stagingMountId);
+        draftPath = `${mountPath}/${fileName}`;
+        opened = await this._stageCallerModelSource(
+          core, draftPath, stagingMountId, assertMountOwned, callerSource, signal,
         );
+        progressCallback?.({ loaded: callerSource.size, total: callerSource.size });
+        assertMountOwned();
+      } else {
+        ensureFsDirectory(core.FS, '/draft');
+        try {
+          response = await this._getCachedModelResponse(url, {
+            useCache: options.useCache,
+            force: options.force,
+            signal,
+            requireReadableStream: true,
+          });
+        } finally {
+          [this._modelSource, this._modelCacheState, this._modelCacheName] = targetCacheFields;
+        }
+        if (!response.ok) {
+          throw new Error(`Failed to fetch draft model: ${response.status} ${response.statusText}`);
+        }
+        const totalBytes = inferResponseTotalBytes(response, 0);
+        if (totalBytes > 0) {
+          this._requireHeapHeadroom(
+            core,
+            this._effectiveGpuLayers === 0 ? totalBytes * 2 : totalBytes,
+            'The draft model',
+          );
+        }
+        await writeResponseToFsFileWithProgress(
+          response,
+          core.FS,
+          draftPath,
+          progressCallback as ProgressCallback | null,
+          {
+            useBigIntPosition: this._coreVariant === 'wasm64',
+            totalBytes,
+            chunkTimeoutMs: this._resolveStreamChunkTimeoutMs({}, 90000),
+            signal,
+            abortMessage,
+          },
+        );
+        await this._settleModelCacheStore(response, false);
       }
-      const progressCallback = typeof options.progressCallback === 'function'
-        ? options.progressCallback
-        : null;
-      await writeResponseToFsFileWithProgress(
-        response,
-        core.FS,
-        draftPath,
-        progressCallback as ProgressCallback | null,
-        {
-          useBigIntPosition: this._coreVariant === 'wasm64',
-          totalBytes,
-          chunkTimeoutMs: this._resolveStreamChunkTimeoutMs({}, 90000),
-          signal,
-          abortMessage,
-        },
-      );
-      await this._settleModelCacheStore(response, false);
       throwIfAborted(signal, abortMessage);
 
       const loadRc = Number(
         await core.ccall(
-          'llamadart_webgpu_draft_model_load',
+          callerSource ? 'llamadart_webgpu_draft_model_load_external' : 'llamadart_webgpu_draft_model_load',
           'number',
           ['string'],
           [draftPath],
           { async: true },
         ),
       );
+      draftLoaded = loadRc === 0;
+      if (callerSource) {
+        throwIfAborted(signal, abortMessage);
+        const failure = opened?.reader.failure;
+        if (failure) {
+          const reason = failure.error instanceof Error ? failure.error.message : String(failure.error);
+          throw new ModelStagingError('MODEL_READ_FAILED', 'Failed to read the draft model: ' + reason);
+        }
+        if (draftLoaded) await opened?.verify();
+        throwIfAborted(signal, abortMessage);
+        this._assertJsStagingMountOwned(core, stagingMountPath!, stagingMountId);
+      }
       if (loadRc !== 0) {
         let message = this._coreErrorMessage('Failed to load draft model', loadRc);
         if (this._coreVariant === 'wasm32' && /memory|alloc/i.test(message)) {
@@ -4470,10 +4595,21 @@ export class LlamaWebGpuBridgeRuntime {
       ) as DraftModelInfo;
       this._draftModel = {
         url,
-        options: { useCache: options.useCache, force: false },
+        options: callerSource ? { callerModelSource: callerSource } : { useCache: options.useCache, force: false },
         info,
       };
+      this._draftCallerSourceHold = opened?.hold ?? null;
+      opened = null;
       return { ...info };
+    } catch (error) {
+      if (callerSource && draftLoaded && !isCoreRetired(core)) {
+        try {
+          await core.ccall('llamadart_webgpu_draft_model_free', 'number', [], [], { async: true });
+        } catch (_) {
+          // Preserve the load error if native cleanup also fails.
+        }
+      }
+      throw error;
     } finally {
       // An unread body would hold the download, and its cache store, open.
       if (response?.body && !response.body.locked) {
@@ -4481,13 +4617,18 @@ export class LlamaWebGpuBridgeRuntime {
       }
       options.signal?.removeEventListener('abort', onCallerAbort);
       this._clearTransferAbortController(controller);
-      this._deleteFsFile(draftPath);
+      closeCallerSourceHold(opened?.hold ?? null);
+      if (!callerSource || this._isJsStagingMountOwned(core, stagingMountPath, stagingMountId)) {
+        this._deleteFsFile(draftPath);
+      }
+      if (stagingMountPath) this._releaseJsModelStaging(core, stagingMountPath);
     }
   }
 
   async unloadDraftModel(): Promise<void> {
     if (!this._core) {
       this._draftModel = null;
+      this._releaseDraftCallerSourceHold();
       return;
     }
     const rc = Number(
@@ -4497,6 +4638,7 @@ export class LlamaWebGpuBridgeRuntime {
       throw new Error(this._coreErrorMessage('Failed to unload the draft model', rc));
     }
     this._draftModel = null;
+    this._releaseDraftCallerSourceHold();
   }
 
   // Writes one n-gram cache source to the core filesystem and returns its
@@ -6468,7 +6610,7 @@ export class LlamaWebGpuBridgeRuntime {
 
   async dispose() {
     this._abortRemoteFetchProbes();
-    this._releaseCallerSourceHold();
+    this._forgetCallerSources();
     this._corePreflight = null;
     this._pthreadStartGeneration += 1;
     for (const start of this._pendingPthreadStarts) start.settle(false);

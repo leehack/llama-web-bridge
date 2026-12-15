@@ -37,6 +37,7 @@ import type { WorkerEventHandler, WorkerResponse } from './worker_protocol.ts';
 // A request waiting for the worker's result.
 interface PendingRequest {
   operationId?: unknown;
+  hasCallerSource: boolean;
   resolve: (message: WorkerResponse) => void;
   reject: (error: unknown) => void;
   onEvent: WorkerEventHandler;
@@ -106,6 +107,7 @@ export class BridgeWorkerProxy {
   declare _supportsJsBackedModelStaging: boolean;
   declare _supportsCorePreflight: boolean;
   declare _supportsCallerModelSource: boolean;
+  declare _supportsCallerModelSourceListsAndCompanions: boolean;
   declare _supportsRemoteFetchAbort: boolean;
   declare _coreRemoteFetchAbort: boolean | null;
   // Cancel handles of the fetch-backed loads in flight, by call id, and the
@@ -127,6 +129,7 @@ export class BridgeWorkerProxy {
     this._supportsJsBackedModelStaging = false;
     this._supportsCorePreflight = false;
     this._supportsCallerModelSource = false;
+    this._supportsCallerModelSourceListsAndCompanions = false;
     this._supportsRemoteFetchAbort = false;
     this._coreRemoteFetchAbort = null;
     this._remoteFetchHandles = new Map();
@@ -206,6 +209,7 @@ export class BridgeWorkerProxy {
         this._supportsJsBackedModelStaging = message.supportsJsBackedModelStaging === true;
         this._supportsCorePreflight = message.supportsCorePreflight === true;
         this._supportsCallerModelSource = message.supportsCallerModelSource === true;
+        this._supportsCallerModelSourceListsAndCompanions = message.supportsCallerModelSourceListsAndCompanions === true;
         this._supportsRemoteFetchAbort = message.supportsRemoteFetchAbort === true;
         this._clearReadyTimeout();
         this._endCspWatch();
@@ -239,11 +243,12 @@ export class BridgeWorkerProxy {
       this._pending.delete(id);
       if (type === 'error') {
         const errorMessage = String(message.message || 'Worker request failed');
-        const workerError: Error & { state?: unknown } = isCoreAssetErrorPayload(message.coreAssetError)
+        const callerStagingError = pending.hasCallerSource && isModelStagingErrorCode(message.modelStagingErrorCode);
+        const workerError: Error & { state?: unknown; llamadartCallerSource?: boolean } = isCoreAssetErrorPayload(message.coreAssetError)
           ? new CoreAssetError(message.coreAssetError.code, errorMessage, message.coreAssetError)
           : message.embeddingErrorCode
           ? new EmbeddingError(message.embeddingErrorCode, errorMessage)
-          : (jsBackedStagingMode(this._config) !== 'off'
+          : ((pending.hasCallerSource || jsBackedStagingMode(this._config) !== 'off')
             && isModelStagingErrorCode(message.modelStagingErrorCode))
             ? new ModelStagingError(message.modelStagingErrorCode, errorMessage)
             : message.errorCode === CROSS_ORIGIN_ISOLATION_REQUIRED
@@ -263,6 +268,7 @@ export class BridgeWorkerProxy {
         if (message.state && typeof message.state === 'object') {
           workerError.state = message.state;
         }
+        if (callerStagingError) workerError.llamadartCallerSource = true;
         pending.reject(workerError);
         return;
       }
@@ -375,22 +381,28 @@ export class BridgeWorkerProxy {
     ) {
       throw new TextToSpeechStreamingUnsupportedError();
     }
+    const callerSource = method === 'loadModelFromUrl' || method === 'loadMultimodalProjector' || method === 'loadDraftModel'
+      ? (args[1] as { callerModelSource?: unknown } | undefined)?.callerModelSource
+      : undefined;
+    const hasCallerSource = callerSource !== undefined;
+    const supportsCallerSource = method === 'loadModelFromUrl' && !Array.isArray(callerSource)
+      ? this._supportsCallerModelSource
+      : this._supportsCallerModelSourceListsAndCompanions;
+    if (hasCallerSource && !supportsCallerSource) {
+      throw new ModelStagingError(
+        'MODEL_SOURCE_UNSUPPORTED',
+        'The worker does not support this caller source. The bridge and worker scripts must come from the same release.',
+      );
+    }
     if (
-      (method === 'loadModelFromUrl' || method === 'loadMultimodalProjector')
+      !hasCallerSource
+      && (method === 'loadModelFromUrl' || method === 'loadMultimodalProjector')
       && this._config.jsBackedModelStaging === true
       && !this._supportsJsBackedModelStaging
     ) {
       throw new ModelStagingError(
         'MODEL_STAGING_UNSUPPORTED',
         'The worker did not declare supportsJsBackedModelStaging. The bridge and worker scripts must come from the same release.',
-      );
-    }
-    const hasCallerSource = method === 'loadModelFromUrl'
-      && (args[1] as { callerModelSource?: unknown } | undefined)?.callerModelSource !== undefined;
-    if (hasCallerSource && !this._supportsCallerModelSource) {
-      throw new ModelStagingError(
-        'MODEL_SOURCE_UNSUPPORTED',
-        'The worker did not declare supportsCallerModelSource. The bridge and worker scripts must come from the same release.',
       );
     }
     const id = this._nextId++;
@@ -427,6 +439,7 @@ export class BridgeWorkerProxy {
       armTimer();
       this._pending.set(id, {
         operationId: operationMeta?.operationId,
+        hasCallerSource,
         resolve: (value: WorkerResponse) => {
           clearTimer();
           this._settleRemoteFetch(id, operationMeta?.operationId);

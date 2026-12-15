@@ -3401,6 +3401,177 @@ async function callerLoadOptions(source, extra = {}) {
   return { nCtx: 128, nGpuLayers: 0, callerModelSource, ...extra };
 }
 
+function callerShard(index, count = 2) {
+  return callerGguf([
+    ['split.count', 2, Buffer.from([count, 0])],
+    ['split.no', 2, Buffer.from([index, 0])],
+  ]);
+}
+
+test('caller split GGUFs mount in order and replay the original sources on CPU fallback', async () => {
+  const { runtime, externalBinds, ccalls } = createStagingHarness({ apiVersion: 5, onLoadModel: () => 0 });
+  runtime._getCachedModelResponse = async () => assert.fail('caller shards must not fetch');
+  const shards = [new Blob([callerShard(0)]), new File([callerShard(1)], 'irrelevant.gguf')];
+  const descriptions = await Promise.all(shards.map(describeCallerModelSource));
+
+  await runtime.loadModelFromUrl(CALLER_MODEL_SOURCE_URL, { callerModelSource: descriptions, useMmap: true });
+  assert.equal(runtime._modelBytes, shards[0].size + shards[1].size);
+  assert.match(ccalls.find(([name]) => name === 'llamadart_webgpu_load_model')[1], /\/model-00001-of-00002\.gguf$/);
+  assert.deepEqual(ccalls.filter(([name]) => name === 'llamadart_webgpu_js_model_fs_open_external')
+    .map(([, file]) => file.split('/').at(-1)), ['model-00001-of-00002.gguf', 'model-00002-of-00002.gguf']);
+  assert.equal(runtime._loadedCallerSource, descriptions);
+  assert.equal(await runtime._recoverGenerationWithCpuFallback({}), true);
+  assert.equal(runtime._loadedCallerSource, descriptions);
+  assert.equal(externalBinds.length, 4);
+});
+
+test('invalid caller split metadata rejects and releases previously opened shard locks', async () => {
+  for (const second of [callerShard(0), callerShard(1, 3), callerGguf()]) {
+    const { runtime, ccalls } = createStagingHarness({ apiVersion: 5, onLoadModel: () => assert.fail('invalid split reached native load') });
+    runtime._isWorkerRuntime = () => true;
+    const fixtures = [callerHandle(callerShard(0)), callerHandle(second)];
+    const descriptions = await Promise.all(fixtures.map(({ handle }) => describeCallerModelSource(handle)));
+    await assert.rejects(
+      runtime.loadModelFromUrl(CALLER_MODEL_SOURCE_URL, { callerModelSource: descriptions }),
+      (error) => error.code === 'MODEL_SOURCE_INVALID',
+    );
+    assert.ok(ccalls.some(([name]) => name === 'llamadart_webgpu_js_model_fs_open_external'));
+    assert.deepEqual(fixtures.map(({ state }) => [state.open, state.syncClosed]), [[0, 1], [0, 1]]);
+  }
+});
+
+test('caller companions mount as readers, restore on CPU fallback and release their locks on unload', async () => {
+  const { runtime, core, externalBinds } = createStagingHarness({ apiVersion: 5, onLoadModel: () => 0 });
+  runtime._isWorkerRuntime = () => true;
+  runtime._getCachedModelResponse = async () => assert.fail('caller companions must not fetch');
+  runtime._fetchWithTimeout = async () => assert.fail('caller projector must not fetch');
+  const originalCcall = core.ccall;
+  core._llamadart_webgpu_draft_model_load_external = () => {};
+  const paths = [];
+  core.ccall = (name, type, types, args, options) => {
+    if (name === 'llamadart_webgpu_draft_model_info_json') return '{"architecture":"llama"}';
+    if (name === 'llamadart_webgpu_draft_model_free') return Promise.resolve(0);
+    if (name === 'llamadart_webgpu_mmproj_load' || name === 'llamadart_webgpu_draft_model_load_external') {
+      paths.push(args[0]);
+      return Promise.resolve(0);
+    }
+    return originalCcall(name, type, types, args, options);
+  };
+  const projector = callerHandle(callerGguf());
+  const draft = callerHandle(callerGguf());
+  const bridge = new LlamaWebGpuBridge({ disableWorker: true });
+  bridge._runtime = runtime;
+
+  await bridge.loadModelFromSource(new Blob([callerGguf()]), { useMmap: true });
+  await bridge.loadMultimodalProjector(projector.handle, { useCache: true });
+  assert.deepEqual(await bridge.loadDraftModel(draft.handle, { useCache: true }), { architecture: 'llama' });
+  assert.deepEqual([projector.state.open, draft.state.open], [1, 1]);
+  assert.equal(await runtime._recoverGenerationWithCpuFallback({}), true);
+  assert.deepEqual([projector.state.open, draft.state.open], [1, 1]);
+  assert.equal(externalBinds.length, 6);
+  for (const [index, stagedPath] of paths.entries()) {
+    assert.match(stagedPath, /^\/jsmodels-\d+\//, `companion load ${index + 1}`);
+  }
+  await bridge.unloadMultimodalProjector();
+  await bridge.unloadDraftModel();
+  assert.deepEqual([projector.state.open, draft.state.open], [0, 0]);
+});
+
+const callerCompanionFailures = [
+  {
+    reason: 'a caller read failure after native success without retry or cache access',
+    inject({ reader }) {
+      reader.failure = { code: 5, error: new Error('cannot read source') };
+    },
+    error: { code: 'MODEL_READ_FAILED', message: /cannot read source/ },
+  },
+  {
+    reason: 'a caller file changed during a successful native load',
+    inject({ fixture }) {
+      fixture.editInPlace(0);
+    },
+    error: { code: 'MODEL_SOURCE_CHANGED' },
+  },
+  {
+    reason: 'a caller load cancelled before processing its native result',
+    inject({ runtime, reader }) {
+      reader.failure = { code: 5, error: new Error('source was interrupted') };
+      runtime.cancel();
+    },
+    error: { name: 'AbortError' },
+  },
+  {
+    reason: 'a caller load cancelled during the post-load snapshot check',
+    direct: true,
+    inject({ runtime, fixture }) {
+      const getFile = fixture.handle.getFile;
+      fixture.handle.getFile = async () => {
+        runtime.cancel();
+        return getFile();
+      };
+    },
+    error: { name: 'AbortError' },
+  },
+];
+
+for (const [method, loadExport, freeExport] of [
+  ['loadMultimodalProjector', 'llamadart_webgpu_mmproj_load', 'llamadart_webgpu_mmproj_free'],
+  ['loadDraftModel', 'llamadart_webgpu_draft_model_load_external', 'llamadart_webgpu_draft_model_free'],
+]) {
+  for (const { reason, direct, inject, error } of callerCompanionFailures) {
+    test(`${method} rejects ${reason}`, async () => {
+      const { runtime, core, externalBinds } = createStagingHarness({ apiVersion: 5 });
+      runtime._modelBytes = 1;
+      runtime._isWorkerRuntime = () => !direct;
+      runtime._getCachedModelResponse = async () => assert.fail('caller file must not be downloaded');
+      runtime.evictModelFromCache = async () => assert.fail('caller file must not access the cache');
+      core._llamadart_webgpu_draft_model_load_external = () => {};
+      const fixture = callerHandle(callerGguf());
+      const originalCcall = core.ccall;
+      let loads = 0;
+      let cleanup = 0;
+      core.ccall = (name, ...args) => {
+        if (name === loadExport) {
+          loads += 1;
+          inject({ runtime, fixture, reader: externalBinds.at(-1).reader });
+          return Promise.resolve(0);
+        }
+        if (name === freeExport) {
+          if (loads > 0) cleanup += 1;
+          return 0;
+        }
+        return originalCcall(name, ...args);
+      };
+      const callerModelSource = await describeCallerModelSource(fixture.handle);
+      await assert.rejects(
+        runtime[method](CALLER_MODEL_SOURCE_URL, { callerModelSource, useCache: true }),
+        error,
+      );
+      assert.deepEqual([loads, cleanup, fixture.state.open, fixture.state.syncClosed], [1, 1, 0, direct ? 0 : 1]);
+      assert.equal(runtime._mmProjPath, null);
+      assert.equal(runtime._draftModel, null);
+    });
+  }
+}
+
+test('an older core refuses a caller draft before releasing the loaded draft', async () => {
+  const { runtime, ccalls } = createStagingHarness({ apiVersion: 5 });
+  runtime._modelBytes = 1;
+  const bridge = new LlamaWebGpuBridge({ disableWorker: true });
+  bridge._runtime = runtime;
+  const oldDraft = { url: 'https://models.test/draft.gguf', options: {}, info: { architecture: 'llama' } };
+  runtime._draftModel = oldDraft;
+  bridge._loadedDraftModel = { url: oldDraft.url, options: {} };
+  const remembered = bridge._loadedDraftModel;
+  await assert.rejects(
+    bridge.loadDraftModel(new Blob([callerGguf()])),
+    (error) => error.code === 'MODEL_SOURCE_UNSUPPORTED',
+  );
+  assert.equal(runtime._draftModel, oldDraft);
+  assert.equal(bridge._loadedDraftModel, remembered);
+  assert.ok(!ccalls.some(([name]) => name === 'llamadart_webgpu_draft_model_free'));
+});
+
 test('a caller Blob is attached as a reader without a download, a cache entry or a mapping', async () => {
   const harness = createStagingHarness({ apiVersion: 5, onLoadModel: () => 0 });
   const { runtime, externalBinds, ccalls } = harness;

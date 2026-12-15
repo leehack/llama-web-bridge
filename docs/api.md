@@ -600,25 +600,32 @@ after switching models.
 
 ```ts
 loadModelFromSource(
-  source: Blob | FileSystemFileHandle,
+  source: ModelFileSource | readonly ModelFileSource[],
   options?: LoadModelFromSourceOptions,
 ): Promise<unknown>
 ```
 
-Loads one GGUF file that the page already holds, without downloading or caching
-it. `source` is a `Blob`, a `File`, or a `FileSystemFileHandle` from the origin
-private file system or a file picker. The core reads it on demand in bounded
-16 MiB steps, so the model is never copied into JavaScript or the Wasm heap
-first. Other options are those of `loadModelFromUrl()`, except that the cache
+Loads a GGUF that the page already holds. Each `ModelFileSource` is a `Blob`,
+a `File`, or a `FileSystemFileHandle` from the origin private file system
+or a file picker. For a split GGUF, pass every shard in order, starting with
+`split.no = 0`. Each shard's `split.count` must equal the list length and
+its `split.no` must match its zero-based position. Caller filenames may be
+arbitrary. A list containing one source loads like a single source.
+
+The core reads each file on demand in bounded 16 MiB steps. The bridge neither
+downloads nor caches it and avoids staging a full copy in JavaScript or the
+Wasm heap. Other options are those of `loadModelFromUrl()`, except that the cache
 and download options (`useCache`, `cacheName`, `force`, and the fetch, resume
 and remote-fetch options) and `jsBackedModelStaging` have no effect and
 `useMmap: true` is ignored (`model_mmap_disabled:external_reader`): a mapping
 would copy the whole file into the heap. `signal` and `progressCallback`
-(one final event with the file size) work as for a URL load.
+(one event with the total byte size of all sources) work as for a URL load.
 
 Support needs `LlamaWebGpuBridge.supportsCallerModelSource` and a core that
 reports `externalModelReader` from `preflightCore()`. A core without it rejects
 with `MODEL_SOURCE_UNSUPPORTED` before the loaded model is released.
+Use bridge and worker scripts from the same release for shard lists and caller
+projectors or drafts.
 
 **Lifetime.** Keep the source valid and unchanged while the model is loaded. The
 bridge keeps a reference to your source, not a copy, and reads it again for any
@@ -669,14 +676,12 @@ model loaded.
 
 | Code | Meaning |
 | --- | --- |
-| `MODEL_SOURCE_INVALID` | `source` is not a Blob, File or file handle (or is a handle the worker cannot receive), is empty, is not a GGUF file, is truncated inside its metadata, or the handle cannot be read. |
+| `MODEL_SOURCE_INVALID` | The source or list is empty, the source is unreadable, its type cannot be used or sent to the worker, its GGUF metadata is invalid or truncated, or the shard metadata disagrees with the number or order of sources. |
 | `MODEL_SOURCE_UNSUPPORTED` | The core or the worker script cannot read a caller source. |
-| `MODEL_SOURCE_SPLIT_UNSUPPORTED` | The file is one shard of a split GGUF (`split.count` above 1). Merge the shards or load them by URL. Split caller sources are tracked in [#357](https://github.com/leehack/llama-web-bridge/issues/357). |
+| `MODEL_SOURCE_SPLIT_UNSUPPORTED` | A single-source load received one shard of a split GGUF (`split.count` above 1). For a target model, pass the full ordered list. Projector and draft loads accept one GGUF file. |
 | `MODEL_SOURCE_CHANGED` | A handle's file no longer has the size, modification time or sampled content it had when you handed it over, at an open or when the native load returned. The loaded model is freed. |
 | `MODEL_SOURCE_BUSY` | In a worker, the bridge could not open a sync access handle on an OPFS file, normally because another context holds one (the message names the browser's error). Close that handle and load again. A worker that replaces another worker can see this briefly in Firefox. |
 | `MODEL_READ_FAILED` | A read of the source failed during the native load. A caller source has no cache entry to replace, so there is no retry. |
-
-Projectors and draft models still load by URL.
 
 ### `prefetchModelToCache(url, options?)`
 
@@ -970,13 +975,15 @@ use the memory64 core on wasm32.
 
 ## Draft models
 
-### `loadDraftModel(url, options?)`
+<a id="loaddraftmodelurl-options"></a>
+
+### `loadDraftModel(source, options?)`
 
 ```ts
-loadDraftModel(url: string, options?: DraftModelLoadOptions): Promise<DraftModelInfo>
+loadDraftModel(source: string | ModelFileSource, options?: DraftModelLoadOptions): Promise<DraftModelInfo>
 ```
 
-Downloads a draft GGUF and loads it with the target model's load settings,
+Loads a draft GGUF with the target model's load settings,
 replacing any draft. `options` takes `progressCallback`, `signal`, `useCache`
 and `force`, as `loadModelFromUrl()` does. Resolves to `{ architecture,
 strategy? }`: the GGUF's `general.architecture` and the recognized block draft
@@ -1003,10 +1010,16 @@ return text if the retried worker call completes normally.
 The runtime also tries to reload its draft during wasm64 generation CPU
 recovery and records `generation_recovery_draft_reload_failed` if it fails.
 
-The draft is staged in the WASM heap before it loads. When the server reports
+The URL path stages the draft in the WASM heap before it loads. When the server reports
 the draft's size and it would not fit in the memory left, the call rejects
 before reading the body; on the wasm32 core, whose heap is limited to 4 GiB, the
 message says a memory64 core is required.
+
+A caller source uses the same reads, snapshots and lifetime as
+[`loadModelFromSource()`](#loadmodelfromsourcesource-options). It takes one GGUF
+file, skips download and cache options, and reads it without mmap. Progress
+reports the file size once and `signal` can cancel the load. This needs a core
+that exports the external draft loader in addition to the external file reader.
 
 When a cached WebKit part is missing or damaged, the draft load rejects. In
 direct mode the error's `name` is `ModelCacheEntryError`. In worker mode the
@@ -1379,15 +1392,19 @@ affect later calls.
 
 ## Multimodal projector APIs
 
-### `loadMultimodalProjector(url, options?)`
+<a id="loadmultimodalprojectorurl-options"></a>
+
+### `loadMultimodalProjector(source, options?)`
 
 ```ts
-loadMultimodalProjector(url: string, options?: MultimodalProjectorLoadOptions): Promise<unknown>
+loadMultimodalProjector(source: string | ModelFileSource, options?: MultimodalProjectorLoadOptions): Promise<unknown>
 ```
 
 Loads a multimodal projector (`mmproj`) file and updates the vision/audio
 capability helpers. A relative URL resolves against the page's base URL, as
-for `loadModelFromUrl()`. Once loaded, the downloaded file is freed from the
+for `loadModelFromUrl()`. A caller source uses the same reads, snapshots and
+lifetime as [`loadModelFromSource()`](#loadmodelfromsourcesource-options). It
+takes one GGUF file and skips the cache options. Once loaded, the staged file is freed from the
 core filesystem, so it does not occupy the WASM heap. Multimodal generation uses `createCompletion(prompt,
 { parts })` after this succeeds. The bridge may restart or switch worker/direct
 execution modes to satisfy projector constraints. If a replacement fails during

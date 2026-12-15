@@ -3,7 +3,9 @@ import test from 'node:test';
 
 import { CALLER_MODEL_SOURCE_URL } from '../../js/src/internal/caller_model_source.ts';
 import { normalizeAbsoluteUrl, resolveModelSource } from '../../js/src/internal/model_source.ts';
-import { createWorkerBridge } from './bridge_operation_queue_fixtures.mjs';
+import {
+  createRealWorkerBridge, createWorkerBridge, withStubWorkerEnvironment, workerDriver,
+} from './bridge_operation_queue_fixtures.mjs';
 
 // A page at a nested route whose <base href> points elsewhere, as a Flutter
 // app with path URL strategy has.
@@ -142,6 +144,30 @@ test('a caller source reaches the worker by reference and a worker restart reloa
   assert.equal(replayOptions.nCtx, 256);
 });
 
+test('worker restart replays caller shard and companion descriptions in order', async () => {
+  const { bridge, calls } = recordingWorkerBridge();
+  const sources = [4, 8, 12, 16].map((size) => new Blob([new Uint8Array(size)]));
+  const shards = sources.slice(0, 2);
+  await bridge.loadModelFromSource(shards);
+  shards.reverse();
+  await bridge.loadMultimodalProjector(sources[2], { useCache: true });
+  await bridge.loadDraftModel(sources[3], { useCache: true });
+
+  const requests = () => calls.map(({ method, args: [, options] }) => {
+    const descriptions = [options.callerModelSource].flat();
+    return [method, descriptions.map(({ size }) => size)];
+  });
+  const expected = [
+    ['loadModelFromUrl', [4, 8]],
+    ['loadMultimodalProjector', [12]],
+    ['loadDraftModel', [16]],
+  ];
+  assert.deepEqual(requests(), expected);
+  calls.length = 0;
+  await bridge._loadRememberedModelIntoWorker(bridge._sanitizeModelLoadOptions(bridge._loadedModelOptions));
+  assert.deepEqual(requests(), expected);
+});
+
 test('the facade rejects an invalid source before it reaches a worker and forgets the source with the model', async () => {
   const { bridge, calls } = recordingWorkerBridge();
   await assert.rejects(bridge.loadModelFromSource('https://x/model.gguf'), (error) => error.code === 'MODEL_SOURCE_INVALID');
@@ -171,6 +197,81 @@ test('a worker script without caller-source support is refused before dispatch',
     proxy.call('loadModelFromUrl', [CALLER_MODEL_SOURCE_URL, { callerModelSource: { size: 1 } }]),
     (error) => error.name === 'ModelStagingError' && error.code === 'MODEL_SOURCE_UNSUPPORTED',
   );
+});
+
+test('a worker with single-source support refuses caller lists and companions before dispatch', async () => {
+  const { BridgeWorkerProxy } = await import('../../js/src/worker_proxy.ts');
+  const proxy = Object.create(BridgeWorkerProxy.prototype);
+  proxy._supportsCallerModelSource = true;
+  proxy._config = {};
+  proxy._worker = { postMessage() { assert.fail('the old worker cannot handle this request'); } };
+
+  const source = { size: 1 };
+  for (const [method, callerModelSource] of [
+    ['loadModelFromUrl', [source, source]],
+    ['loadMultimodalProjector', source],
+    ['loadDraftModel', source],
+  ]) {
+    await assert.rejects(
+      proxy.call(method, [CALLER_MODEL_SOURCE_URL, { callerModelSource }]),
+      (error) => error.name === 'ModelStagingError' && error.code === 'MODEL_SOURCE_UNSUPPORTED',
+    );
+  }
+});
+
+test('worker caller read errors keep their code when URL staging is disabled', async () => {
+  await withStubWorkerEnvironment(async ({ workers }) => {
+    const bridge = createRealWorkerBridge({ jsBackedModelStaging: false });
+    const proxy = bridge._workerProxy;
+    const worker = workers[0];
+    const driver = workerDriver(proxy, worker);
+    driver.ready({ supportsCallerModelSourceListsAndCompanions: true });
+    const result = bridge.loadModelFromSource([new Blob(['first']), new Blob(['second'])]);
+    const rejected = assert.rejects(result, (error) =>
+      error.name === 'ModelStagingError' && error.code === 'MODEL_READ_FAILED' && error.llamadartCallerSource === true);
+    await driver.settle();
+    const [request] = driver.calls('loadModelFromUrl');
+    worker.onmessage({ data: {
+      type: 'error', id: request.id, message: 'EIO: could not read shard',
+      modelStagingErrorCode: 'MODEL_READ_FAILED',
+    } });
+    await rejected;
+    assert.equal(workers.length, 1);
+    await proxy.dispose();
+  });
+});
+
+test('a worker that refuses a caller draft keeps the previous draft for replay', async () => {
+  await withStubWorkerEnvironment(async ({ workers }) => {
+    const bridge = createRealWorkerBridge();
+    const proxy = bridge._workerProxy;
+    const worker = workers[0];
+    const driver = workerDriver(proxy, worker);
+    driver.ready({ supportsCallerModelSourceListsAndCompanions: true });
+    try {
+      const loaded = bridge.loadDraftModel('https://models.test/draft.gguf', { useCache: false });
+      await driver.settle();
+      driver.reply(driver.calls('loadDraftModel').at(-1).id, { architecture: 'llama' });
+      await loaded;
+      const remembered = bridge._loadedDraftModel;
+      assert.equal(remembered.url, 'https://models.test/draft.gguf');
+
+      const result = bridge.loadDraftModel(new Blob(['replacement']));
+      const rejected = assert.rejects(result, { name: 'ModelStagingError', code: 'MODEL_SOURCE_UNSUPPORTED' });
+      await driver.settle();
+      const request = driver.calls('loadDraftModel').at(-1);
+      worker.onmessage({ data: {
+        type: 'error', id: request.id, message: 'This core lacks the external draft loader',
+        modelStagingErrorCode: 'MODEL_SOURCE_UNSUPPORTED',
+        state: { hasDraftModel: true },
+      } });
+      await rejected;
+      assert.equal(bridge._loadedDraftModel, remembered);
+      assert.equal(workers.length, 1);
+    } finally {
+      await proxy.dispose();
+    }
+  });
 });
 
 test('a source the browser cannot clone to the worker is a typed error and leaves no pending request', async () => {

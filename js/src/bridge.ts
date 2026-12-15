@@ -36,7 +36,10 @@ import {
 import { cloneModelSource, hasModelSource, normalizeAbsoluteUrl, resolveModelSource, resolvePartUrls } from './internal/model_source.ts';
 import { isBridgeResolvedAsset, resolveAssetBaseUrl, resolveCoreAssets, resolveWorkerAsset } from './default_assets.ts';
 import type { BridgeConfig } from './default_assets.ts';
-import { CALLER_MODEL_SOURCE_URL, describeCallerModelSource } from './internal/caller_model_source.ts';
+import {
+  CALLER_MODEL_SOURCE_URL, describeCallerModelSource, describeCallerModelSources,
+} from './internal/caller_model_source.ts';
+import type { CallerModelSourceInput, CallerSourceOptions } from './internal/caller_model_source.ts';
 import { ModelStagingError, jsBackedStagingMode } from './internal/model_staging.ts';
 import { TEXT_TO_SPEECH_CANCELLED } from './internal/text_to_speech.ts';
 import { withoutNul } from './internal/text.ts';
@@ -192,9 +195,12 @@ type LoraOwnerMethod = 'setLoraAdapter' | 'removeLoraAdapter' | 'clearLoraAdapte
 
 // The draft model to reload after the facade reloads its target model: its
 // absolute URL and the cache options it was loaded with.
+type ProjectorSourceOptions = MultimodalProjectorLoadOptions & CallerSourceOptions;
+type DraftSourceOptions = DraftModelLoadOptions & CallerSourceOptions;
+
 interface RememberedDraftModel {
   url: string;
-  options: { useCache?: boolean };
+  options: Pick<DraftSourceOptions, 'useCache' | 'callerModelSource'>;
 }
 
 // A decision head download's progress, as `DecisionHeadOptions.onProgress` takes it.
@@ -250,7 +256,7 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
   declare _loadedModelUrl: ModelSource | null;
   declare _loadedModelOptions: LoadModelOptions | null;
   declare _loadedMmProjUrl: string | null;
-  declare _loadedMmProjOptions: MultimodalProjectorLoadOptions | undefined;
+  declare _loadedMmProjOptions: ProjectorSourceOptions | undefined;
   declare _loadedDraftModel: RememberedDraftModel | null;
   declare _multimodalWorkerCpuMode: boolean;
   declare _workerModelMissing: boolean;
@@ -1104,7 +1110,7 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
     }
   }
 
-  _rememberLoadedMmProj(url: string, options?: MultimodalProjectorLoadOptions) {
+  _rememberLoadedMmProj(url: string, options?: ProjectorSourceOptions) {
     const normalizedUrl = String(url || '').trim();
     if (normalizedUrl.length === 0) {
       return;
@@ -1168,10 +1174,11 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
   }
 
   _isNonRecoverableStagingError(error: unknown) {
-    if (jsBackedStagingMode(this._config) === 'off' || !error || typeof error !== 'object') {
-      return false;
-    }
-    return error instanceof ModelStagingError || (error as { name?: unknown }).name === 'ModelStagingError';
+    const stagingError = error as (Partial<ModelStagingError> & { llamadartCallerSource?: boolean }) | null;
+    if (stagingError?.name !== 'ModelStagingError') return false;
+    return stagingError.llamadartCallerSource === true
+      || (typeof stagingError.code === 'string' && stagingError.code.startsWith('MODEL_SOURCE_'))
+      || jsBackedStagingMode(this._config) !== 'off';
   }
 
   _isNonRetryableLoadError(error: unknown) {
@@ -2161,14 +2168,12 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
   }
 
   /**
-   * Loads one GGUF the caller already holds: a Blob, a File or an OPFS or picker
-   * `FileSystemFileHandle`. The bridge reads it on demand and never copies it,
-   * writes to it or closes the caller's handle. It keeps the reference to
-   * reload the model after a worker restart or a CPU fallback.
+   * Loads a GGUF or an ordered list of its shards, keeping each caller source
+   * available for on-demand reads and recovery.
    */
   async loadModelFromSource(source: unknown, options: LoadModelOptions = {}) {
     throwIfAborted(options?.signal ?? null, 'Model load was cancelled.');
-    const description = await describeCallerModelSource(source);
+    const description = await describeCallerModelSources(source);
     return this._runExclusive(
       () => this._loadModelFromUrlUnlocked(CALLER_MODEL_SOURCE_URL, { ...options, callerModelSource: description }),
       {
@@ -2670,20 +2675,25 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
     };
   }
 
-  async loadMultimodalProjector(url: string, options?: MultimodalProjectorLoadOptions) {
+  async loadMultimodalProjector(source: string | CallerModelSourceInput, options?: ProjectorSourceOptions) {
     return this._runExclusive(
-      () => this._loadMultimodalProjectorUnlocked(url, options),
+      () => this._loadMultimodalProjectorUnlocked(source, options),
       { kind: 'projector-load' },
     );
   }
 
-  async _loadMultimodalProjectorUnlocked(source: string, options?: MultimodalProjectorLoadOptions) {
+  async _loadMultimodalProjectorUnlocked(source: string | CallerModelSourceInput, options?: ProjectorSourceOptions) {
     // The worker resolves relative URLs against its own script URL.
-    const url = typeof source === 'string' && source.length > 0 ? normalizeAbsoluteUrl(source) : source;
-    const cacheOptions = options?.useCache === true
+    const callerSource = typeof source === 'string' ? options?.callerModelSource : await describeCallerModelSource(source);
+    const url = typeof source === 'string'
+      ? (source.length > 0 ? normalizeAbsoluteUrl(source) : source)
+      : CALLER_MODEL_SOURCE_URL;
+    const loadOptions = callerSource
+      ? { callerModelSource: callerSource }
+      : options?.useCache === true
       ? { useCache: true, ...(typeof options.cacheName === 'string' ? { cacheName: options.cacheName } : {}) }
       : undefined;
-    const workerArgs = cacheOptions ? [url, cacheOptions] : [url];
+    const workerArgs = loadOptions ? [url, loadOptions] : [url];
     const startedWithWorker = this._workerProxy != null;
     let rejectedReplacement = false;
     const invokeRuntimeLoad = async () => {
@@ -2693,8 +2703,8 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
 
       await this._ensureRuntimeReadyAfterWorkerFallback({}, null);
       try {
-        const result = await this._runtime.loadMultimodalProjector(url, cacheOptions);
-        this._rememberLoadedMmProj(url, cacheOptions);
+        const result = await this._runtime.loadMultimodalProjector(url, loadOptions);
+        this._rememberLoadedMmProj(url, loadOptions);
         return result;
       } catch (error) {
         if (!this._runtime._mmProjPath) {
@@ -2708,7 +2718,7 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
       const proxy = this._workerProxy;
       try {
         const result = await this._callWorker('loadMultimodalProjector', workerArgs);
-        this._rememberLoadedMmProj(url, cacheOptions);
+        this._rememberLoadedMmProj(url, loadOptions);
         return result;
       } catch (error) {
         if (this._isCpuModelMode() && serializeWorkerError(error).includes('Maximum call stack size exceeded')) {
@@ -2827,7 +2837,10 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
   async _ensureRuntimeDraftModel() {
     const draft = this._loadedDraftModel;
     const runtime = this._runtime;
-    if (!draft || !runtime || runtime._draftModel?.url === draft.url) {
+    if (!draft || !runtime || (
+      runtime._draftModel?.url === draft.url
+      && runtime._draftModel.options?.callerModelSource === draft.options.callerModelSource
+    )) {
       return;
     }
     this._throwIfDisposed();
@@ -2853,9 +2866,9 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
     );
   }
 
-  async loadDraftModel(url: string, options: DraftModelLoadOptions = {}): Promise<DraftModelInfo> {
+  async loadDraftModel(source: string | CallerModelSourceInput, options: DraftSourceOptions = {}): Promise<DraftModelInfo> {
     return this._runExclusive(
-      () => this._loadDraftModelUnlocked(url, options),
+      () => this._loadDraftModelUnlocked(source, options),
       {
         signal: options?.signal,
         abortMessage: 'Draft model load was cancelled.',
@@ -2864,31 +2877,47 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
     );
   }
 
-  async _loadDraftModelUnlocked(url: string, options: DraftModelLoadOptions = {}): Promise<DraftModelInfo> {
+  async _loadDraftModelUnlocked(source: string | CallerModelSourceInput, options: DraftSourceOptions = {}): Promise<DraftModelInfo> {
     // The worker resolves relative URLs against its own script URL.
-    const absoluteUrl = typeof url === 'string' && url.length > 0 ? normalizeAbsoluteUrl(url) : url;
+    const callerSource = typeof source === 'string' ? options?.callerModelSource : await describeCallerModelSource(source);
+    const absoluteUrl = typeof source === 'string'
+      ? (source.length > 0 ? normalizeAbsoluteUrl(source) : source)
+      : CALLER_MODEL_SOURCE_URL;
+    const loadOptions = callerSource ? { ...options, callerModelSource: callerSource } : options;
     const remembered: RememberedDraftModel = {
       url: absoluteUrl,
-      options: typeof options?.useCache === 'boolean' ? { useCache: options.useCache } : {},
+      options: callerSource
+        ? { callerModelSource: callerSource }
+        : typeof options?.useCache === 'boolean' ? { useCache: options.useCache } : {},
     };
     const loadInRuntime = async () => {
-      this._loadedDraftModel = null;
-      const info = await this._runtime!.loadDraftModel(absoluteUrl, {
-        ...options,
-        signal: this._operationSignal() || options.signal || undefined,
-      });
-      this._loadedDraftModel = remembered;
-      return info;
+      const runtime = this._runtime!;
+      const previous = runtime._draftModel;
+      try {
+        const info = await runtime.loadDraftModel(absoluteUrl, {
+          ...loadOptions,
+          signal: this._operationSignal() || options.signal || undefined,
+        });
+        this._loadedDraftModel = remembered;
+        return info;
+      } catch (error) {
+        if (!callerSource || !previous || runtime._draftModel !== previous) this._loadedDraftModel = null;
+        throw error;
+      }
     };
     if (!this._workerProxy) {
       return loadInRuntime();
     }
 
-    const workerOptions: DraftModelLoadOptions = { ...options };
+    const workerOptions = { ...loadOptions };
     delete workerOptions.progressCallback;
     delete workerOptions.signal;
+    let previous: RememberedDraftModel | null = null;
+    let proxy: BridgeWorkerProxy | null = null;
     try {
       await this._restoreWorkerModelIfMissing();
+      previous = this._loadedDraftModel;
+      proxy = this._workerProxy;
       this._loadedDraftModel = null;
       const info = await this._callWorker<DraftModelInfo>(
         'loadDraftModel',
@@ -2904,6 +2933,13 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
       return info;
     } catch (error) {
       this._throwIfOperationCancelled(error, 'Draft model load was cancelled.');
+      if (callerSource && previous && proxy === this._workerProxy) {
+        const requestError = error as (WorkerRequestError & Partial<ModelStagingError>) | null;
+        const keptDraft = requestError?.state?.hasDraftModel;
+        const refusedBeforeDispatch = !requestError?.state && requestError?.name === 'ModelStagingError'
+          && (requestError.code === 'MODEL_SOURCE_UNSUPPORTED' || requestError.code === 'MODEL_SOURCE_INVALID');
+        if (keptDraft || refusedBeforeDispatch) this._loadedDraftModel = previous;
+      }
       if (!this._isWorkerUnusableError(error)) {
         throw error;
       }

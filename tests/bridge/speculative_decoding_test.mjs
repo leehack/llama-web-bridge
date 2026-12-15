@@ -528,7 +528,7 @@ const CASES = [
   }],
 
   ['an EAGLE3 or DFlash draft for another hidden size is rejected at load', async () => {
-    const load = functionBody('EMSCRIPTEN_KEEPALIVE int32_t llamadart_webgpu_draft_model_load(');
+    const load = functionBody('static int32_t load_draft_model(');
     const gate = load.indexOf('if (draft_hidden_size >= 0 && draft_hidden_size != target_hidden_size) {');
     assert.ok(gate > 0 && gate < load.indexOf('g_draft_model = model;'), 'the draft is never kept');
     assert.match(load.slice(gate), /^[^}]*llama_model_free\(model\);[^}]*return -5;/);

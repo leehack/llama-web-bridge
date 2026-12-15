@@ -52,7 +52,10 @@ struct { llama_model * model = &target; int ctx = 0; } g_state;
 static const char * architecture = "dflash";
 static std::string error;
 static int draft_allocations = 0;
-static int g_model_params = 0;
+enum llama_load_mode { LLAMA_LOAD_MODE_NONE, LLAMA_LOAD_MODE_MMAP };
+struct llama_model_params { llama_load_mode load_mode; };
+static llama_model_params g_model_params{LLAMA_LOAD_MODE_MMAP};
+static auto expected_load_mode = LLAMA_LOAD_MODE_MMAP;
 static bool g_generation_active = false, g_tts_active = false;
 static std::vector<int> g_pending_media;
 
@@ -75,7 +78,8 @@ static int llama_model_meta_val_str(const llama_model *, const char *, char * ou
   std::strcpy(out, architecture);
   return std::strlen(out);
 }
-static llama_model * llamadart_webgpu_draft_model_load_file(const char * path, int, std::string *) {
+static llama_model * llamadart_webgpu_draft_model_load_file(const char * path, llama_model_params params, std::string *) {
+  assert(params.load_mode == expected_load_mode);
   ++draft_allocations;
   return new llama_model{static_cast<llama_dflash_variant>(std::atoi(path))};
 }
@@ -99,12 +103,19 @@ static std::string g_completion_capabilities_json;
   body('bool is_draft_model_type('),
   body('bool needs_draft_context('),
   body('bool validate_speculative_request('),
+  body('static int32_t load_draft_model('),
   body('EMSCRIPTEN_KEEPALIVE int32_t llamadart_webgpu_draft_model_load('),
+  body('EMSCRIPTEN_KEEPALIVE int32_t llamadart_webgpu_draft_model_load_external('),
   body('EMSCRIPTEN_KEEPALIVE const char * llamadart_webgpu_completion_capabilities_json('),
   String.raw`
 int main(int argc, const char * argv[]) {
   assert(argc == 3);
   architecture = argv[2];
+  expected_load_mode = LLAMA_LOAD_MODE_NONE;
+  llamadart_webgpu_draft_model_load_external(argv[1]);
+  assert(g_model_params.load_mode == LLAMA_LOAD_MODE_MMAP);
+  free_draft_model();
+  expected_load_mode = LLAMA_LOAD_MODE_MMAP;
   const auto rc = llamadart_webgpu_draft_model_load(argv[1]);
   std::cout << rc << '\n' << error << '\n' << g_draft_model_json << '\n'
             << llamadart_webgpu_completion_capabilities_json() << '\n';
