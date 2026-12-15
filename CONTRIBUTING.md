@@ -528,6 +528,11 @@ LLAMADART_BROWSER_SAMPLER_CONTROLS=1 BRIDGE_DIST_DIR="$OUT_DIR" \
   node --test tests/bridge/sampler_controls_browser_test.mjs
 ```
 
+It also loads SmolLM2-135M-Instruct Q8_0 (a byte-level BPE vocabulary) to check a
+non-ASCII DRY breaker. It downloads the checksum-pinned file into the model
+cache unless `LLAMA_WEBGPU_SMOKE_BPE_MODEL_PATH` names a local copy;
+`LLAMA_WEBGPU_SMOKE_MODEL_PATH` does the same for the tiny SPM model.
+
 The smoke reports `GRAMMAR_STAGE` markers and uses available browser threads
 up to its configured ceiling. Supported models reuse saved prompt prefixes in
 repeated cases. Each mode still exercises prompt evaluation from scratch.

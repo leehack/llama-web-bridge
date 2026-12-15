@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { test } from 'node:test';
 
+import { tokenizerMetadataFixture } from '../../scripts/smoke/state_persistence.mjs';
 import { DEFAULT_MODEL_CACHE, resolvePinnedModel, stageFile, withServer, withTempDir } from '../../scripts/smoke/support.mjs';
 
 async function generate({ core, worker }) {
@@ -66,9 +67,27 @@ async function generate({ core, worker }) {
         grammar: await sample({ ...options, grammar: 'root ::= "yes"' }),
       });
     }
+    await bridge.loadModelFromUrl('/tokenizer_metadata.gguf', {
+      nCtx: 64, nThreads: 1, nGpuLayers: 0, useCache: false, forceRemoteFetchBackend: false,
+    });
+    const tinyOptions = { temp: 0, nPredict: 1, ignoreEos: true, dryMultiplier: 0.8 };
+    const validDry = await bridge.createCompletion('a', { ...tinyOptions, drySequenceBreakers: ['a'] });
+    // The SPM vocabulary has 'a' but no byte fallback for '!', so DRY's
+    // overlap scan throws when it tries to tokenize the tail of this breaker.
+    const badDryInit = await errorOf(bridge.createCompletion('a', { ...tinyOptions, drySequenceBreakers: ['a!'] }));
+    const afterDryInit = await bridge.createCompletion('a', tinyOptions).catch((error) => error.message);
+    await bridge.loadModelFromUrl('/bpe.gguf', {
+      nCtx: 128, nThreads: 1, nGpuLayers: 0, useCache: false, forceRemoteFetchBackend: false,
+    });
+    // DRY tokenizes each tail of a breaker, and a tail can start inside a
+    // multi-byte character, which the byte-level BPE tokenizer rejects.
+    const bpeOptions = { temp: 0, nPredict: 1, ignoreEos: true, dryMultiplier: 0.8 };
+    const bpeDryInit = await errorOf(bridge.createCompletion('hello', { ...bpeOptions, drySequenceBreakers: ['é'] }));
+    const afterBpeDryInit = await bridge.createCompletion('hello', bpeOptions).then(() => 'ok', (error) => error.message);
     return {
       mirostat, dry, logitBias, execution, variant, notes, repeatedText, otherText, before, biased, banned,
       dried, dryOptOut, withBreaker, badBias, badDry, after, plain, mirostatRuns,
+      validDry, badDryInit, afterDryInit, bpeDryInit, afterBpeDryInit,
     };
   } finally {
     await bridge.dispose();
@@ -86,12 +105,20 @@ test('sampler controls run against the pinned GGUF in direct and worker mode', {
     modelSha256: '81f226c62d28ed4a1a9b9fa080fcd9f0cc40e0f9d5680036583ff98fbcd035cb',
     modelCacheDir: DEFAULT_MODEL_CACHE,
   });
+  const bpeModel = await resolvePinnedModel({
+    modelPath: process.env.LLAMA_WEBGPU_SMOKE_BPE_MODEL_PATH || null,
+    modelUrl: 'https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/resolve/09816acd5d99df7be770d85ea30822623dab342c/SmolLM2-135M-Instruct-Q8_0.gguf',
+    modelSha256: '5a1395716f7913741cc51d98581b9b1228d80987a9f7d3664106742eb06bba83',
+    modelCacheDir: DEFAULT_MODEL_CACHE,
+  });
   const { chromium } = await import('playwright');
   await withTempDir('sampler-controls-', async (webRoot) => {
     for (const name of ['llama_webgpu_bridge.js', 'llama_webgpu_bridge_worker.js']) {
       await stageFile(path.join(dist, name), path.join(webRoot, name));
     }
     await stageFile(model, path.join(webRoot, 'tiny.gguf'));
+    await stageFile(bpeModel, path.join(webRoot, 'bpe.gguf'));
+    await fs.writeFile(path.join(webRoot, 'tokenizer_metadata.gguf'), tokenizerMetadataFixture());
     await fs.writeFile(path.join(webRoot, 'index.html'), '<!doctype html>');
     const browser = await chromium.launch();
     try {
@@ -122,6 +149,11 @@ test('sampler controls run against the pinned GGUF in direct and worker mode', {
                 assert.match(result.badBias, /logitBias.*vocabulary/);
                 assert.match(result.badDry, /dryMultiplier.*no finite candidate/);
                 assert.equal(result.after, result.before);
+                assert.equal(result.validDry, 'a');
+                assert.match(result.badDryInit, /Failed to initialize DRY sampler/);
+                assert.equal(result.afterDryInit, 'a');
+                assert.equal(result.bpeDryInit, null);
+                assert.equal(result.afterBpeDryInit, 'ok');
                 for (const run of result.mirostatRuns) {
                   assert.ok(run.text.length > 0);
                   assert.notEqual(run.text, result.plain);

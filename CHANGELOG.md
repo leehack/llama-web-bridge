@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Reject a completion when the model tokenizer cannot process a DRY sequence breaker, and accept non-ASCII breakers on byte-level BPE vocabularies, instead of aborting the Wasm core (#435).
 - Add Mirostat 1 and 2, DRY repetition penalties, and per-token logit bias to `CompletionOptions` in direct and worker mode. The loaded core advertises support with `mirostat`, `dry`, and `logitBias` in `getCompletionCapabilities()`. Raise the minified text bundle size guard to 274 KiB (#388).
 - Use zero effective GPU layers when the WebGPU probe finds no device, so eligible loads use heap-resident staging. Keep the requested count for later loads (#271).
 - Add `typicalP`, `topNSigma`, `xtcProbability`, `xtcThreshold`, `dynatempRange`, and `dynatempExponent` to `CompletionOptions`. The loaded core reports support through the `typicalP`, `topNSigma`, `xtc`, and `dynatemp` flags in `getCompletionCapabilities()` (#388).
