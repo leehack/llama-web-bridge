@@ -210,12 +210,14 @@ test('uncapped Safari probes full offload, then tries one layer before CPU', asy
 
 test('full-offload requests report unavailable WebGPU in direct and worker modes', async () => {
   for (const disableWorker of [true, false]) {
-    await withSafariBridge({ userAgent: CHROME, disableWorker }, async ({ bridge }) => {
+    await withSafariBridge({ userAgent: CHROME, disableWorker }, async ({ bridge, trace }) => {
       await loadModel(bridge);
       assert.equal(bridge.isGpuActive(), false);
+      assert.equal(metadata(bridge, 'n_gpu_layers'), '0');
       assert.match(metadata(bridge, 'runtime_notes'), /gpu_unavailable:/);
       await loadModel(bridge, { nGpuLayers: 0 });
       assert.doesNotMatch(metadata(bridge, 'runtime_notes'), /gpu_unavailable:/);
+      assert.deepEqual(trace, [0, 0]);
     }, { gpuAvailable: false });
   }
 });

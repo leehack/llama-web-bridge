@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Use zero effective GPU layers when the WebGPU probe finds no device, so eligible loads use heap-resident staging. Keep the requested count for later loads (#271).
 - Add `typicalP`, `topNSigma`, `xtcProbability`, `xtcThreshold`, `dynatempRange`, and `dynatempExponent` to `CompletionOptions`. The loaded core reports support through the `typicalP`, `topNSigma`, `xtc`, and `dynatemp` flags in `getCompletionCapabilities()` (#388).
 - Default to CPU for Safari below 27 with an iOS or iPadOS user agent. Explicit GPU layer requests still use the Safari cap and probe (#265).
 - Report `WASM (Prototype bridge)` from `getBackendName()` when disposal races cleanup after a failed worker fallback (#429).

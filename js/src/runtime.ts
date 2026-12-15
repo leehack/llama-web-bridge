@@ -3197,9 +3197,8 @@ export class LlamaWebGpuBridgeRuntime {
     if (Number.isFinite(requestedGpuLayers)) {
       this._nGpuLayers = Math.trunc(requestedGpuLayers);
     }
-    this._effectiveGpuLayers = this._nGpuLayers;
 
-    if (effectiveOffloadedGpuLayers(this._nGpuLayers) > 0 && !this._gpuActive) {
+    if (effectiveOffloadedGpuLayers(this._nGpuLayers) > 0 && !gpuAvailable) {
       const unavailable = await describeWebGpuUnavailable();
       throwIfAborted(operationSignal, abortMessage);
       this._pushRuntimeNote(`gpu_unavailable:${unavailable.reason}`);
@@ -3266,7 +3265,9 @@ export class LlamaWebGpuBridgeRuntime {
     }
 
     this._effectiveGpuLayers = this._nGpuLayers;
-    if (this._isAppleSafari) {
+    if (!gpuAvailable) {
+      this._effectiveGpuLayers = 0;
+    } else if (this._isAppleSafari) {
       const capped = capSafariGpuLayers(this._nGpuLayers, this._safariDefaultMaxGpuLayers, options.safariMaxGpuLayers);
       this._effectiveGpuLayers = capped.effective;
       if (capped.capped) {
@@ -6557,7 +6558,7 @@ export class LlamaWebGpuBridgeRuntime {
   }
 
   getBackendName() {
-    if (this._modelBytes <= 0 || this._effectiveGpuLayers === 0) {
+    if (this._modelBytes <= 0 || this._nGpuLayers === 0) {
       return 'WASM (Prototype bridge)';
     }
 
