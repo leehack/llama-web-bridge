@@ -443,6 +443,7 @@ void free_runtime() {
   g_next_speculative = speculative_request();
   g_next_grammar = grammar_request();
   g_next_ignore_eos = false;
+  g_next_sampling_shape = {};
 
   clear_pending_media();
 

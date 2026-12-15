@@ -5577,6 +5577,12 @@ export class LlamaWebGpuBridgeRuntime {
     if (typeof core._llamadart_webgpu_set_next_ignore_eos !== 'function') {
       capabilities.ignoreEos = false;
     }
+    if (typeof core._llamadart_webgpu_set_next_sampling_shape !== 'function') {
+      capabilities.typicalP = false;
+      capabilities.topNSigma = false;
+      capabilities.xtc = false;
+      capabilities.dynatemp = false;
+    }
     return capabilities;
   }
 
@@ -5641,6 +5647,14 @@ export class LlamaWebGpuBridgeRuntime {
       }
       if (sampling.ignoreEos) {
         this._core!.ccall('llamadart_webgpu_set_next_ignore_eos', null, [], []);
+      }
+      if (sampling.shape) {
+        const { typicalP, topNSigma, xtcProbability, xtcThreshold, dynatempRange, dynatempExponent } = sampling.shape;
+        this._core!.ccall(
+          'llamadart_webgpu_set_next_sampling_shape', null,
+          ['number', 'number', 'number', 'number', 'number', 'number'],
+          [typicalP, topNSigma, xtcProbability, xtcThreshold, dynatempRange, dynatempExponent],
+        );
       }
       const beginRc = Number(
         await this._core!.ccall(

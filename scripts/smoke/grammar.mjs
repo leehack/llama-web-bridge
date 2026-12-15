@@ -175,6 +175,10 @@ export const SAMPLER_RUNS = Object.freeze([
   ['greedy', GREEDY],
   ['min-p-one', { ...SAMPLED, minP: 1 }],
   ['greedy-presence', { ...GREEDY, presencePenalty: 20 }],
+  ['typical', { ...SAMPLED, typicalP: 0.05 }],
+  ['top-n-sigma', { ...SAMPLED, topNSigma: 1e-6 }],
+  ['xtc', { ...GREEDY, topK: 2, topP: 1, xtcProbability: 1, xtcThreshold: 1e-6 }],
+  ['dynatemp', { ...SAMPLED, dynatempRange: 0.98, dynatempExponent: 8 }],
 ]);
 // The penalty window, a topK above it so some scored token lies outside it, a
 // presence penalty larger than any logit gap among those tokens, and the least
@@ -196,7 +200,7 @@ const INVALID_SAMPLER_OPTIONS = Object.freeze([
 ]);
 // speculative.mjs checks the speculativeDecoding capabilities.
 export const COMPLETION_CAPABILITIES = Object.freeze([
-  'presencePenalty', 'minP', 'thinkingBudget', 'thinkingBudgetPauseGrammar', 'thinkingBudgetMultiEnd', 'penaltyPromptTokens', 'penaltyPromptTokensWithGrammar', 'lazyGrammar',
+  'presencePenalty', 'minP', 'typicalP', 'topNSigma', 'xtc', 'dynatemp', 'thinkingBudget', 'thinkingBudgetPauseGrammar', 'thinkingBudgetMultiEnd', 'penaltyPromptTokens', 'penaltyPromptTokensWithGrammar', 'lazyGrammar',
 ]);
 // Each tag follows a space: SentencePiece vocabularies tokenize a tag at the
 // start of text with a space prefix, so only a spaced tag in the prompt
@@ -848,7 +852,11 @@ export function renderHarness(nCtx, memoryModes, runtimeModes = RUNTIME_MODES) {
             const sampledOptions = Object.fromEntries(config.samplerRuns).sampled;
             let samplerPredictLimit = config.samplerShortPredict;
             let samplerRuns = await runSamplerBatch(samplerPredictLimit);
-            if (samplerRuns.sampled === samplerRuns.greedy || samplerRuns['greedy-presence'] === samplerRuns.greedy) {
+            if (samplerRuns.sampled === samplerRuns.greedy
+                || samplerRuns['greedy-presence'] === samplerRuns.greedy
+                || samplerRuns.typical === samplerRuns.sampled
+                || samplerRuns.xtc === samplerRuns.greedy
+                || samplerRuns.dynatemp === samplerRuns.sampled) {
               samplerPredictLimit = sampledOptions.nPredict;
               samplerRuns = await runSamplerBatch(samplerPredictLimit);
             }
@@ -1014,6 +1022,10 @@ export function validateSampler(entry) {
   expect(runs.sampled !== runs.greedy, 'plain sampling matched greedy, so min-p-one proves nothing');
   expect(runs['min-p-one'] === runs.greedy, 'minP: 1 did not reduce sampling to the most probable token');
   expect(runs['greedy-presence'] !== runs.greedy, 'presencePenalty did not change greedy output');
+  expect(runs.typical !== runs.sampled, 'typicalP did not change sampled output');
+  expect(runs['top-n-sigma'] === runs.greedy, 'narrow topNSigma did not reduce sampling to the best token');
+  expect(runs.xtc !== runs.greedy, 'XTC did not remove the most probable candidate');
+  expect(runs.dynatemp !== runs.sampled, 'dynamic temperature did not change sampled output');
   const errors = pyGet(entry, 'invalidSamplerErrors');
   if (!Array.isArray(errors) || errors.length !== INVALID_SAMPLER_OPTIONS.length || !errors.every(
     (error) => typeof error === 'string' && error.startsWith('RangeError: CompletionOptions.'),
