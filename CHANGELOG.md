@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Remove Asyncify instrumentation from graph construction, the CPU kernels, the tokenizer, grammar and JSON code, log sinks and musl printf in every Wasm core through a reviewed `ASYNCIFY_REMOVE` list checked by `scripts/build/verify_asyncify_remove.mjs`, which CI and candidate builds run on every core. The four cores shrink by 12.7–13.7% raw and 12.0–12.9% gzipped, with unchanged throughput (#334).
 - Reject a completion when the model tokenizer cannot process a DRY sequence breaker, and accept non-ASCII breakers on byte-level BPE vocabularies, instead of aborting the Wasm core (#435).
 - Add Mirostat 1 and 2, DRY repetition penalties, and per-token logit bias to `CompletionOptions` in direct and worker mode. The loaded core advertises support with `mirostat`, `dry`, and `logitBias` in `getCompletionCapabilities()`. Raise the minified text bundle size guard to 274 KiB (#388).
 - Use zero effective GPU layers when the WebGPU probe finds no device, so eligible loads use heap-resident staging. Keep the requested count for later loads (#271).
