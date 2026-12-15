@@ -12,7 +12,21 @@ const body = (signature) => {
   return source.slice(start, source.indexOf('\n}\n', start) + 2);
 };
 const sampler = body('llama_sampler * create_sampler(');
+const shapeStart = source.indexOf('struct sampling_shape {');
+assert.ok(shapeStart >= 0);
+const samplingShape = source.slice(shapeStart, source.indexOf('};', shapeStart) + 2);
 const begin = body('int32_t begin_generation_impl(');
+assert.match(
+  begin,
+  /const sampling_shape shape = g_next_sampling_shape;\s*g_next_sampling_shape = \{\};\s*if \(g_generation_active\)/,
+  'begin consumes the one-shot sampling shape even when generation is already active',
+);
+assert.match(
+  body('void free_runtime() {'),
+  /g_next_sampling_shape = \{\};/,
+  'freeing the runtime discards the pending sampling shape',
+);
+const validateSamplingShape = body('bool validate_sampling_shape(');
 const gate = begin.match(/  if \(\(grammar != nullptr[^]*?penalty_prompt_tokens\.clear\(\);\n  }/)?.[0];
 const validation = begin.match(/  if \(prompt_penalty_mode < 0[^]*?return -2;\n  }/)?.[0];
 assert.ok(gate && validation, 'actual production mode selection and validation must be compiled');
@@ -54,7 +68,25 @@ llama_sampler * llama_sampler_init_top_p(float, int) { return new llama_sampler{
 llama_sampler * llama_sampler_init_min_p(float, int) { return new llama_sampler{5, {}, {}}; }
 llama_sampler * llama_sampler_init_temp(float) { return new llama_sampler{6, {}, {}}; }
 llama_sampler * llama_sampler_init_dist(uint32_t) { return new llama_sampler{7, {}, {}}; }
+llama_sampler * llama_sampler_init_top_n_sigma(float n) {
+  assert(n == 1.5f);
+  return new llama_sampler{10, {}, {}};
+}
+llama_sampler * llama_sampler_init_typical(float p, size_t min_keep) {
+  assert(p == 0.8f && min_keep == 1);
+  return new llama_sampler{11, {}, {}};
+}
+llama_sampler * llama_sampler_init_xtc(float probability, float threshold, size_t min_keep, uint32_t seed) {
+  assert(probability == 0.5f && threshold == 0.15f && min_keep == 1 && seed == 1);
+  return new llama_sampler{12, {}, {}};
+}
+llama_sampler * llama_sampler_init_temp_ext(float temp, float delta, float exponent) {
+  assert(temp == 0.8f && delta == 0.2f && exponent == 2.0f);
+  return new llama_sampler{13, {}, {}};
+}
+${samplingShape}
 ${sampler}
+${validateSamplingShape}
 int validate(const char * grammar, int prompt_penalty_mode) {
 ${validation}
   return 0;
@@ -64,7 +96,7 @@ void check(const char * grammar, int prompt_penalty_mode, bool seeds) {
 ${gate}
   llama_sampler grammar_sampler{8, {}, {}};
   llama_sampler_ptr chain(create_sampler(0.8f, 40, 0.95f, 0.1f, 1.1f, 0.5f, 1,
-      false, new llama_sampler{2, {}, {}}, penalty_prompt_tokens));
+      false, {}, new llama_sampler{2, {}, {}}, penalty_prompt_tokens));
   assert(chain->children.front()->kind == 1);
   bool saw_penalties = false, saw_reasoning = false;
   for (auto * child : chain->children) {
@@ -80,8 +112,17 @@ ${gate}
 }
 int main() {
   llama_sampler_ptr biased(create_sampler(0.8f, 40, 0.95f, 0.1f, 1.1f, 0.5f, 1,
-      true, nullptr, {}));
+      true, {}, nullptr, {}));
   assert(biased->children.front()->kind == 9);
+  llama_sampler_ptr shaped(create_sampler(0.8f, 40, 0.95f, 0.1f, 1.1f, 0.5f, 1,
+      false, {0.8f, 1.5f, 0.5f, 0.15f, 0.2f, 2.0f}, nullptr, {}));
+  std::vector<int> kinds;
+  for (auto * child : shaped->children) kinds.push_back(child->kind);
+  assert((kinds == std::vector<int>{1, 10, 3, 11, 4, 5, 12, 13, 7}));
+  sampling_shape dynamic;
+  dynamic.dynatemp_range = 0.2f;
+  assert(validate_sampling_shape(dynamic, 0.8f, false));
+  assert(!validate_sampling_shape(dynamic, 0.8f, true));
   check(nullptr, 0, true);
   check(nullptr, 1, false);
   check("root", 0, false);

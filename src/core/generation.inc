@@ -84,6 +84,7 @@ llama_sampler * create_sampler(
     const float presence_penalty,
     const uint32_t seed,
     const bool ignore_eos,
+    const sampling_shape & shape,
     llama_sampler * reasoning_budget,
     const std::vector<llama_token> & penalty_prompt_tokens) {
   llama_sampler_ptr owned_reasoning_budget(reasoning_budget);
@@ -121,8 +122,16 @@ llama_sampler * create_sampler(
     llama_sampler_chain_add(sampler, owned_reasoning_budget.release());
   }
 
+  if (shape.top_n_sigma > 0.0f) {
+    llama_sampler_chain_add(sampler, llama_sampler_init_top_n_sigma(shape.top_n_sigma));
+  }
+
   if (top_k > 0) {
     llama_sampler_chain_add(sampler, llama_sampler_init_top_k(top_k));
+  }
+
+  if (shape.typical_p < 1.0f) {
+    llama_sampler_chain_add(sampler, llama_sampler_init_typical(shape.typical_p, 1));
   }
 
   if (top_p < 1.0f) {
@@ -133,7 +142,14 @@ llama_sampler * create_sampler(
     llama_sampler_chain_add(sampler, llama_sampler_init_min_p(min_p, 1));
   }
 
-  llama_sampler_chain_add(sampler, llama_sampler_init_temp(temp));
+  if (shape.xtc_probability > 0.0f) {
+    llama_sampler_chain_add(sampler, llama_sampler_init_xtc(
+        shape.xtc_probability, shape.xtc_threshold, 1, seed));
+  }
+
+  llama_sampler_chain_add(sampler, shape.dynatemp_range > 0.0f
+      ? llama_sampler_init_temp_ext(temp, shape.dynatemp_range, shape.dynatemp_exponent)
+      : llama_sampler_init_temp(temp));
   llama_sampler_chain_add(sampler, llama_sampler_init_dist(seed));
 
   return sampler;
@@ -516,6 +532,31 @@ common_reasoning_budget_state reasoning_budget_initial_state(
   return state;
 }
 
+bool validate_sampling_shape(const sampling_shape & shape, float temp, bool has_mask) {
+  if (!(shape.typical_p > 0.0f && shape.typical_p <= 1.0f)) {
+    set_error("typicalP must be greater than 0 and at most 1");
+  } else if (shape.top_n_sigma != -1.0f &&
+             !(std::isfinite(shape.top_n_sigma) && shape.top_n_sigma > 0.0f)) {
+    set_error("topNSigma must be -1 or positive and finite");
+  } else if (!(shape.xtc_probability >= 0.0f && shape.xtc_probability <= 1.0f) ||
+             !(shape.xtc_threshold > 0.0f && shape.xtc_threshold <= 0.5f) ||
+             (shape.xtc_probability == 0.0f && shape.xtc_threshold != 0.1f)) {
+    set_error("Invalid xtcProbability or xtcThreshold");
+  } else if (!(std::isfinite(shape.dynatemp_range) && shape.dynatemp_range >= 0.0f) ||
+             !(std::isfinite(shape.dynatemp_exponent) && shape.dynatemp_exponent > 0.0f) ||
+             (shape.dynatemp_range == 0.0f && shape.dynatemp_exponent != 1.0f)) {
+    set_error("Invalid dynatempRange or dynatempExponent");
+  } else if (shape.dynatemp_range > 0.0f &&
+             !(temp <= 1e6f && temp - shape.dynatemp_range >= 0.01f)) {
+    set_error("dynatempRange requires temp at most 1000000 and temp minus dynatempRange at least 0.01");
+  } else if (shape.dynatemp_range > 0.0f && has_mask) {
+    set_error("dynatempRange cannot be combined with a nonempty grammar, thinkingBudget, or ignoreEos");
+  } else {
+    return true;
+  }
+  return false;
+}
+
 int32_t begin_generation_impl(
     const char * prompt,
     const int32_t prompt_length,
@@ -546,6 +587,8 @@ int32_t begin_generation_impl(
   g_next_grammar = grammar_request();
   const bool ignore_eos = g_next_ignore_eos;
   g_next_ignore_eos = false;
+  const sampling_shape shape = g_next_sampling_shape;
+  g_next_sampling_shape = {};
   if (g_generation_active) {
     return -7;
   }
@@ -613,6 +656,10 @@ int32_t begin_generation_impl(
   }
 
   const bool has_reasoning_budget = thinking_start_tag != nullptr;
+  if (!validate_sampling_shape(shape, temp,
+          ignore_eos || has_reasoning_budget || (grammar != nullptr && grammar[0] != '\0'))) {
+    return -2;
+  }
   reasoning_budget_ends natural_ends;
   if (multi_end) {
     if (!has_reasoning_budget) {
@@ -795,6 +842,7 @@ int32_t begin_generation_impl(
       presence_penalty,
       seed,
       ignore_eos,
+      shape,
       reasoning_budget_sampler.release(),
       penalty_prompt_tokens);
   if (g_active_sampler == nullptr) {

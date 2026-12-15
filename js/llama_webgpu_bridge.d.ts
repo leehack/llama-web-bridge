@@ -255,6 +255,18 @@ export interface CompletionOptions {
   topP?: number;
   /** Min-P threshold from 0 to 1, applied after top-p; 0, the default, disables it. A value outside that range rejects. */
   minP?: number;
+  /** Typical probability from above 0 to 1. Applied after top-k. Defaults to 1 (disabled). */
+  typicalP?: number;
+  /** Positive top-n-sigma multiplier, applied before top-k. Defaults to -1 (disabled). */
+  topNSigma?: number;
+  /** Probability from 0 to 1 of applying XTC after min-p. Defaults to 0 (disabled). */
+  xtcProbability?: number;
+  /** XTC candidate probability threshold, above 0 and at most 0.5. Defaults to 0.1. */
+  xtcThreshold?: number;
+  /** Dynamic temperature range, at least 0. Defaults to 0 (disabled). Rejects a nonempty grammar, thinkingBudget and ignoreEos. */
+  dynatempRange?: number;
+  /** Positive exponent for dynamic temperature. Defaults to 1. */
+  dynatempExponent?: number;
   /** Repetition penalty over the last 64 tokens of the prompt and this completion; the prompt counts only for a text prompt with `penaltyPromptTokens` not false and either no `grammar` string or `penaltyPromptTokensWithGrammar: true`. Defaults to 1.1; 1 disables it. */
   penalty?: number;
   /** Subtracted once from the logit of each token in the same 64-token window as `penalty`. 0, the default, disables it. A value that is not finite as a 32-bit float rejects. */
@@ -324,6 +336,14 @@ export interface CompletionCapabilities {
   ignoreEos: boolean;
   /** `CompletionOptions.minP` is applied. */
   minP: boolean;
+  /** The loaded runtime supports `CompletionOptions.typicalP`. */
+  typicalP: boolean;
+  /** The loaded runtime supports `CompletionOptions.topNSigma`. */
+  topNSigma: boolean;
+  /** The loaded runtime supports `CompletionOptions.xtcProbability` and `xtcThreshold`. */
+  xtc: boolean;
+  /** The loaded runtime supports `CompletionOptions.dynatempRange` and `dynatempExponent`. */
+  dynatemp: boolean;
   /** `CompletionOptions.thinkingBudget` is applied. */
   thinkingBudget: boolean;
   /** `CompletionOptions.thinkingBudget.pauseGrammar` is applied. A core without it pauses every grammar inside a reasoning block. */

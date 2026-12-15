@@ -11,7 +11,9 @@ import { readNativeCoreSource } from './native_core_source.mjs';
 
 const coreSource = readNativeCoreSource();
 const NO_SPECULATIVE = NO_COMPLETION_CAPABILITIES.speculativeDecoding;
+const OLD_SAMPLING_SHAPE = { typicalP: false, topNSigma: false, xtc: false, dynatemp: false };
 const SUPPORTED = {
+  ...OLD_SAMPLING_SHAPE,
   presencePenalty: true,
   ignoreEos: true,
   minP: true,
@@ -24,6 +26,7 @@ const SUPPORTED = {
   speculativeDecoding: NO_SPECULATIVE,
 };
 const NONE = {
+  ...OLD_SAMPLING_SHAPE,
   presencePenalty: false,
   ignoreEos: false,
   minP: false,
@@ -35,6 +38,12 @@ const NONE = {
   lazyGrammar: false,
   speculativeDecoding: NO_SPECULATIVE,
 };
+const SHAPE = {
+  typicalP: 0.8, topNSigma: 1.5, xtcProbability: 0.5, xtcThreshold: 0.15,
+  dynatempRange: 0.2, dynatempExponent: 2,
+};
+const SHAPE_CAPS = { typicalP: true, topNSigma: true, xtc: true, dynatemp: true };
+const SHAPE_SETTER = 'llamadart_webgpu_set_next_sampling_shape';
 const BUDGET = { maxTokens: 8, startTag: '<think>', endTag: '</think>' };
 const BUDGET_PARAMETERS = [
   'thinking_budget_tokens',
@@ -71,6 +80,8 @@ function coreCapabilityJson() {
   assert.deepEqual(strategies.map(([, name]) => name), SPECULATIVE_DECODING_STRATEGIES);
   return JSON.stringify({
     presencePenalty: true,
+    ...Object.fromEntries(Object.keys(SHAPE_CAPS).map((name) =>
+      [name, body.includes(String.raw`\"${name}\":true`)])),
     ignoreEos: body.includes(String.raw`\"ignoreEos\":true`),
     minP: true,
     thinkingBudget: true,
@@ -98,6 +109,7 @@ function directBridge(capabilityJson) {
     if (name === 'llamadart_webgpu_completion_capabilities_json') {
       return capabilityJson;
     }
+    if (name === SHAPE_SETTER) return undefined;
     return ccall(name, returnType, argTypes, args);
   };
   if (capabilityJson !== undefined) {
@@ -107,6 +119,16 @@ function directBridge(capabilityJson) {
 }
 
 const INVALID = [
+  [{ typicalP: 0 }, /CompletionOptions\.typicalP/],
+  [{ typicalP: 1e-80 }, /CompletionOptions\.typicalP/],
+  [{ topNSigma: 0 }, /CompletionOptions\.topNSigma/],
+  [{ topNSigma: Infinity }, /CompletionOptions\.topNSigma/],
+  [{ xtcProbability: 1e-80 }, /CompletionOptions\.xtcProbability/],
+  [{ xtcThreshold: 0.6, xtcProbability: 1 }, /CompletionOptions\.xtcThreshold/],
+  [{ xtcThreshold: 0.2 }, /CompletionOptions\.xtcThreshold/],
+  [{ dynatempExponent: 0, dynatempRange: 0.2 }, /CompletionOptions\.dynatempExponent/],
+  [{ dynatempExponent: 2 }, /CompletionOptions\.dynatempExponent/],
+  [{ temp: 0.2, dynatempRange: 0.2 }, /dynatempRange/],
   [{ minP: -0.01 }, /CompletionOptions\.minP must be a finite number from 0 to 1; got -0\.01/],
   [{ minP: 1.01 }, /CompletionOptions\.minP/],
   [{ minP: Number.NaN }, /CompletionOptions\.minP/],
@@ -139,6 +161,66 @@ const MEDIA_BUDGET = {
 };
 
 const CASES = [
+  ['advanced sampling is configured immediately before begin and omitted on the next call', async () => {
+    const { bridge, core } = directBridge(JSON.stringify(SHAPE_CAPS));
+    core[`_${SHAPE_SETTER}`] = () => {};
+    const ccall = core.ccall.bind(core);
+    const calls = [];
+    core.ccall = (name, returnType, argTypes, args) => {
+      if (name === SHAPE_SETTER || name === 'llamadart_webgpu_begin_generation_bytes') {
+        calls.push({ name, args });
+      }
+      return ccall(name, returnType, argTypes, args);
+    };
+
+    assert.equal(await bridge.createCompletion('hello', SHAPE), 'a');
+    assert.equal(await bridge.createCompletion('hello'), 'a');
+    assert.deepEqual(calls.map(({ name }) => name), [
+      SHAPE_SETTER, 'llamadart_webgpu_begin_generation_bytes', 'llamadart_webgpu_begin_generation_bytes',
+    ]);
+    assert.deepEqual(calls[0].args, Object.values(SHAPE));
+  }],
+
+  ['a stale core cannot silently ignore the new sampling controls', async () => {
+    for (const caps of [{}, SHAPE_CAPS]) {
+      const { bridge, begins } = directBridge(JSON.stringify(caps));
+      for (const name of ['typicalP', 'topNSigma', 'xtcProbability', 'dynatempRange']) {
+        await assert.rejects(bridge.createCompletion('hello', { [name]: SHAPE[name] }), new RegExp(name));
+      }
+      assert.deepEqual(begins, []);
+      assert.equal(await bridge.createCompletion('hello', {
+        typicalP: 1, topNSigma: -1, xtcProbability: 0, xtcThreshold: 0.1,
+        dynatempRange: 0, dynatempExponent: 1,
+      }), 'a');
+    }
+  }],
+
+  ['advanced sampling probes the worker before forwarding its options', async () => {
+    const calls = [];
+    let capabilities = {};
+    const bridge = createWorkerBridge({
+      _callWorker: async (method, args) => {
+        calls.push([method, structuredClone(args)]);
+        return method === 'getCompletionCapabilities' ? capabilities : 'x';
+      },
+    });
+    await assert.rejects(bridge.createCompletion('hello', SHAPE), /CompletionOptions\.typicalP/);
+    assert.deepEqual(calls, [['getCompletionCapabilities', []]]);
+    calls.length = 0;
+    capabilities = SHAPE_CAPS;
+    assert.equal(await bridge.createCompletion('hello', SHAPE), 'x');
+    assert.deepEqual(calls, [['getCompletionCapabilities', []], ['createCompletion', ['hello', SHAPE]]]);
+  }],
+
+  ['dynamic temperature rejects grammar, reasoning budget, and ignoreEos masks', async () => {
+    const { bridge, core } = directBridge(JSON.stringify(SHAPE_CAPS));
+    core[`_${SHAPE_SETTER}`] = () => {};
+    for (const masking of [{ grammar: 'root ::= "a"' }, { thinkingBudget: BUDGET }, { ignoreEos: true }]) {
+      await assert.rejects(bridge.createCompletion('hello', { dynatempRange: 0.2, ...masking }), /dynatempRange/);
+    }
+    assert.deepEqual(core.trace, []);
+  }],
+
   ['begin_generation receives the sampling options after the existing arguments', async () => {
     const { bridge, begins } = directBridge(coreCapabilityJson());
     assert.equal(
@@ -450,6 +532,7 @@ const CASES = [
   ['the core literal reports every option and the n-gram strategies', async () => {
     const expected = {
       ...SUPPORTED,
+      ...SHAPE_CAPS,
       speculativeDecoding: Object.fromEntries(
         SPECULATIVE_DECODING_STRATEGIES.map((name) => [name, name.startsWith('ngram-')]),
       ),
@@ -458,6 +541,7 @@ const CASES = [
     const { bridge, core } = directBridge(coreCapabilityJson());
     core._llamadart_webgpu_begin_generation_multi_end_bytes = () => 0;
     core._llamadart_webgpu_set_next_ignore_eos = () => {};
+    core[`_${SHAPE_SETTER}`] = () => {};
     assert.deepEqual(await bridge.getCompletionCapabilities(), expected);
   }],
 
@@ -497,10 +581,14 @@ const CASES = [
     const order = [
       'llama_sampler_init_penalties',
       'owned_reasoning_budget.release()',
+      'llama_sampler_init_top_n_sigma',
       'llama_sampler_init_top_k',
+      'llama_sampler_init_typical',
       'llama_sampler_init_top_p',
       'llama_sampler_init_min_p',
-      'llama_sampler_init_temp',
+      'llama_sampler_init_xtc',
+      'llama_sampler_init_temp_ext',
+      'llama_sampler_init_temp(',
       'llama_sampler_init_dist',
     ].map((name) => body.indexOf(name));
     assert.ok(order.every((index) => index >= 0), 'every sampler is in the chain');

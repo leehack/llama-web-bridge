@@ -9,7 +9,18 @@ import type {
 } from '../llama_webgpu_bridge.d.ts';
 import { withoutNul } from './text.ts';
 
+interface SamplingShape {
+  typicalP: number;
+  topNSigma: number;
+  xtcProbability: number;
+  xtcThreshold: number;
+  dynatempRange: number;
+  dynatempExponent: number;
+}
+type SamplingShapeInput = { [K in keyof SamplingShape]?: unknown } & { temp?: unknown };
+
 export interface CompletionSamplingOptions {
+  shape: SamplingShape | null;
   minP: number;
   presencePenalty: number;
   ignoreEos: boolean;
@@ -91,6 +102,10 @@ export const NO_COMPLETION_CAPABILITIES: Readonly<CompletionCapabilities> = Obje
   presencePenalty: false,
   ignoreEos: false,
   minP: false,
+  typicalP: false,
+  topNSigma: false,
+  xtc: false,
+  dynatemp: false,
   thinkingBudget: false,
   thinkingBudgetPauseGrammar: false,
   thinkingBudgetMultiEnd: false,
@@ -113,6 +128,44 @@ function optionalNumber(value: unknown, name: string, isValid: (value: number) =
     throw new RangeError(`CompletionOptions.${name} must be a finite number${range}; got ${String(value)}.`);
   }
   return value;
+}
+
+function resolveSamplingShape(
+  options: SamplingShapeInput | null | undefined,
+  hasMask: boolean,
+): SamplingShape | null {
+  const shape = {
+    typicalP: optionalNumber(options?.typicalP, 'typicalP',
+      (v) => Math.fround(v) > 0 && Math.fround(v) <= 1, ' in (0, 1]') ?? 1,
+    topNSigma: optionalNumber(options?.topNSigma, 'topNSigma',
+      (v) => v === -1 || Math.fround(v) > 0, ' equal to -1 or greater than 0') ?? -1,
+    xtcProbability: optionalNumber(options?.xtcProbability, 'xtcProbability',
+      (v) => v === 0 || (Math.fround(v) > 0 && Math.fround(v) <= 1), ' from 0 to 1') ?? 0,
+    xtcThreshold: optionalNumber(options?.xtcThreshold, 'xtcThreshold',
+      (v) => Math.fround(v) > 0 && Math.fround(v) <= 0.5, ' in (0, 0.5]') ?? 0.1,
+    dynatempRange: optionalNumber(options?.dynatempRange, 'dynatempRange',
+      (v) => v === 0 || Math.fround(v) > 0, ' greater than or equal to 0') ?? 0,
+    dynatempExponent: optionalNumber(options?.dynatempExponent, 'dynatempExponent',
+      (v) => Math.fround(v) > 0, ' greater than 0') ?? 1,
+  };
+  if (shape.xtcProbability === 0 && shape.xtcThreshold !== 0.1) {
+    throw new RangeError('CompletionOptions.xtcThreshold requires a positive xtcProbability.');
+  }
+  if (shape.dynatempRange === 0 && shape.dynatempExponent !== 1) {
+    throw new RangeError('CompletionOptions.dynatempExponent requires a positive dynatempRange.');
+  }
+  if (shape.dynatempRange > 0) {
+    const temp = Number.isFinite(options?.temp) ? Number(options?.temp) : 0.8;
+    const minTemp = Math.fround(Math.fround(temp) - Math.fround(shape.dynatempRange));
+    if (temp > 1e6 || minTemp < Math.fround(0.01)) {
+      throw new RangeError('CompletionOptions.dynatempRange requires temp at most 1000000 and temp minus dynatempRange at least 0.01.');
+    }
+    if (hasMask) {
+      throw new Error('CompletionOptions.dynatempRange cannot be combined with a nonempty grammar, thinkingBudget, or ignoreEos.');
+    }
+  }
+  return shape.typicalP !== 1 || shape.topNSigma !== -1 || shape.xtcProbability > 0 || shape.dynatempRange > 0
+    ? shape : null;
 }
 
 function tag(value: unknown, name: string): string {
@@ -419,7 +472,7 @@ function grammarOptions(options: {
  * native llamadart rejects, or a lazy grammar without a grammar or triggers.
  */
 export function resolveCompletionSamplingOptions(
-  options: {
+  options: SamplingShapeInput & {
     minP?: unknown;
     presencePenalty?: unknown;
     ignoreEos?: unknown;
@@ -465,6 +518,7 @@ export function resolveCompletionSamplingOptions(
     }
   }
   return {
+    shape: resolveSamplingShape(options, hasGrammar || budget != null || ignoreEos),
     minP: optionalNumber(options?.minP, 'minP', (value) => value >= 0 && value <= 1, ' from 0 to 1') ?? 0,
     presencePenalty: optionalNumber(options?.presencePenalty, 'presencePenalty', () => true, '') ?? 0,
     ignoreEos,
@@ -493,6 +547,10 @@ export function completionCapabilitiesFrom(raw: string | null): CompletionCapabi
     presencePenalty: parsed?.presencePenalty === true,
     ignoreEos: parsed?.ignoreEos === true,
     minP: parsed?.minP === true,
+    typicalP: parsed?.typicalP === true,
+    topNSigma: parsed?.topNSigma === true,
+    xtc: parsed?.xtc === true,
+    dynatemp: parsed?.dynatemp === true,
     thinkingBudget: parsed?.thinkingBudget === true,
     thinkingBudgetPauseGrammar: parsed?.thinkingBudgetPauseGrammar === true,
     thinkingBudgetMultiEnd: parsed?.thinkingBudgetMultiEnd === true,
@@ -508,7 +566,12 @@ export function requireCompletionCapabilities(
   sampling: CompletionSamplingOptions,
   capabilities: CompletionCapabilities,
 ): void {
+  const { shape } = sampling;
   const missing = [
+    shape && shape.typicalP !== 1 && !capabilities.typicalP ? 'typicalP' : null,
+    shape && shape.topNSigma !== -1 && !capabilities.topNSigma ? 'topNSigma' : null,
+    shape && shape.xtcProbability > 0 && !capabilities.xtc ? 'xtcProbability' : null,
+    shape && shape.dynatempRange > 0 && !capabilities.dynatemp ? 'dynatempRange' : null,
     sampling.ignoreEos && !capabilities.ignoreEos ? 'ignoreEos' : null,
     sampling.penaltyPromptTokensWithGrammar && capabilities.penaltyPromptTokensWithGrammar !== true
       ? 'penaltyPromptTokensWithGrammar' : null,
