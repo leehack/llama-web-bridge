@@ -88,7 +88,7 @@ llama_sampler * create_sampler(
     llama_sampler * reasoning_budget,
     const std::vector<llama_token> & penalty_prompt_tokens,
     const sampler_controls & controls,
-    std::vector<const char *> & dry_breakers) {
+    llama_sampler_ptr dry) {
   llama_sampler_ptr owned_reasoning_budget(reasoning_budget);
   llama_sampler_chain_params sparams = llama_sampler_chain_default_params();
   llama_sampler * sampler = llama_sampler_chain_init(sparams);
@@ -129,14 +129,11 @@ llama_sampler * create_sampler(
     llama_sampler_chain_add(sampler, penalties);
   }
 
-  if (controls.dry_multiplier > 0.0f) {
-    llama_sampler * dry = llama_sampler_init_dry(
-        g_state.vocab, controls.dry_multiplier, controls.dry_base, controls.dry_allowed_length,
-        controls.dry_penalty_last_n, dry_breakers.data(), dry_breakers.size());
+  if (dry) {
     for (const llama_token token : penalty_prompt_tokens) {
-      llama_sampler_accept(dry, token);
+      llama_sampler_accept(dry.get(), token);
     }
-    llama_sampler_chain_add(sampler, dry);
+    llama_sampler_chain_add(sampler, dry.release());
   }
 
   if (owned_reasoning_budget) {
@@ -872,6 +869,22 @@ int32_t begin_generation_impl(
     }
   }
 
+  llama_sampler_ptr dry_sampler;
+  if (controls.dry_multiplier > 0.0f) {
+    std::vector<const char *> dry_breakers;
+    dry_breakers.reserve(dry_breaker_storage.size());
+    for (const auto & breaker : dry_breaker_storage) {
+      dry_breakers.push_back(breaker.c_str());
+    }
+    dry_sampler.reset(llamadart_webgpu_dry_sampler_init(
+        g_state.vocab, controls.dry_multiplier, controls.dry_base, controls.dry_allowed_length,
+        controls.dry_penalty_last_n, dry_breakers.data(), dry_breakers.size()));
+    if (!dry_sampler) {
+      set_error("Failed to initialize DRY sampler: the model vocabulary cannot tokenize a drySequenceBreakers entry");
+      return -5;
+    }
+  }
+
   g_cancel_requested = false;
   g_generation_has_qwen3_asr_audio =
       g_model_is_qwen3_asr &&
@@ -967,10 +980,6 @@ int32_t begin_generation_impl(
     penalty_prompt_tokens.clear();
   }
 
-  std::vector<const char *> dry_breakers;
-  for (const auto & breaker : dry_breaker_storage) {
-    dry_breakers.push_back(breaker.c_str());
-  }
   llama_sampler * reasoning_budget_ptr = reasoning_budget_sampler.get();
   g_active_sampler = create_sampler(
       temp,
@@ -985,7 +994,7 @@ int32_t begin_generation_impl(
       reasoning_budget_sampler.release(),
       penalty_prompt_tokens,
       controls,
-      dry_breakers);
+      std::move(dry_sampler));
   if (g_active_sampler == nullptr) {
     free_speculative_session();
     set_error("Failed to initialize sampler chain");

@@ -145,7 +145,17 @@ The scripts below live in `scripts/smoke/` unless a different path is shown.
   trigger pattern and LoRA loader throws into `(invalid grammar)` and `Failed to
   load LoRA adapter` errors, `llamadart_webgpu_grammar_sampler_accept`, which
   turns a lazy grammar's throw on rejected trigger text into a generation error,
-  and the speculative wrappers in
+  `llamadart_webgpu_dry_sampler_init`, which rejects a generation request when
+  a DRY breaker makes the tokenizer throw, the DRY initializer and SPM tokenizer
+  frames in `llama-sampler.cpp` and `llama-vocab.cpp` that release temporary
+  allocations on that path, and `unicode_cpts_from_utf8`, whose own catch
+  replaces the invalid UTF-8 that a breaker tail starting inside a multi-byte
+  character gives a byte-level BPE vocabulary
+  (`llamadart_dry_unwind_symbols` checks the upstream symbols). The tokenizer
+  entries apply to all tokenization, not only DRY (about +14% SPM, +20% BPE and
+  +33% Qwen3 tokenizer time on 234 KB, small next to prompt evaluation), and
+  UGM `normalize_prefix` (T5/encoder-only, not generatable here) is not covered.
+  The list also names the speculative wrappers in
   `src/llama_webgpu_speculative.cpp`, which turn draft model, draft context and
   speculative setup throws into load or generation errors, and
   `llamadart_webgpu_state_set_data` and `llamadart_webgpu_state_read_file`,

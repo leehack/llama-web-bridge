@@ -72,6 +72,10 @@ const METADATA_FIXTURE_GZIP_BASE64 = [
   'aNGiRYsWLVq0aPHv8AdNEDG5gBMAAA==',
 ].join('');
 
+export function tokenizerMetadataFixture() {
+  return gunzipSync(Buffer.from(METADATA_FIXTURE_GZIP_BASE64, 'base64'));
+}
+
 export function renderHarness(
   modelFilename, memoryMode = 'wasm32', threading = 'pthreads', checkTokenizerMetadata = false, bridgeVersion = null,
 ) {
@@ -819,7 +823,7 @@ export async function main(argv = process.argv.slice(2)) {
     }
     if (checkTokenizerMetadata) {
       const fixturePath = path.join(webRoot, METADATA_FIXTURE);
-      await fsp.writeFile(fixturePath, gunzipSync(Buffer.from(METADATA_FIXTURE_GZIP_BASE64, 'base64')));
+      await fsp.writeFile(fixturePath, tokenizerMetadataFixture());
       await validateHash(fixturePath, METADATA_FIXTURE_SHA256);
     }
     const harness = renderHarness(

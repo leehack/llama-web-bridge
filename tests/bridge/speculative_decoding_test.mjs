@@ -608,7 +608,7 @@ const CASES = [
     assert.match(upstream, /common_speculative_type_from_name\(name\)/, 'the core maps names through llama.cpp');
   }],
 
-  ['the exception allowlist is limited to the bridge wrappers and native model and context cleanup', () => {
+  ['the exception allowlist is limited to the bridge wrappers and required native unwind frames', () => {
     const allowed = cmake.match(/-sEXCEPTION_CATCHING_ALLOWED=\[([^\]]*)\]/)[1];
     const names = allowed.split(',').map((name) => name.trim().replace(/^'|'$/g, ''));
     const speculativeWrappers = [
@@ -616,9 +616,17 @@ const CASES = [
       'llamadart_webgpu_draft_context_init',
       'llamadart_webgpu_speculative_init',
     ];
+    const dryUnwind = [
+      'llama_sampler_init_dry',
+      '_ZNK11llama_vocab4impl8tokenizeERKNSt3__212basic_stringIcNS1_11char_traitsIcEENS1_9allocatorIcEEEEbb',
+      '_ZN25llm_tokenizer_spm_session9resegmentER10llm_symbolRNSt3__26vectorIiNS2_9allocatorIiEEEE',
+      '_Z22unicode_cpts_from_utf8RKNSt3__212basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEEE',
+    ];
     assert.deepEqual(names, [
       'llamadart_webgpu_grammar_sampler_init',
       'llamadart_webgpu_grammar_sampler_accept',
+      'llamadart_webgpu_dry_sampler_init',
+      ...dryUnwind,
       'llamadart_webgpu_lora_adapter_init',
       ...speculativeWrappers,
       'llamadart_webgpu_state_set_data',
@@ -651,6 +659,8 @@ const CASES = [
     // keep matching exactly the intended set.
     assert.deepEqual(names.filter((name) => name.includes('gguf_init_from_file')), ['gguf_init_from_file']);
     assert.equal(names.filter((name) => name.includes('mtmd')).length, 13);
+    const dryFilter = cmake.match(/"-DFILTER=\((llama_sampler_init_dry[^)]+)\)"/)[1];
+    assert.deepEqual(names.filter((name) => new RegExp(dryFilter).test(name)), dryUnwind);
     assert.deepEqual(names.filter((name) => name.includes('gguf')), [
       '_ZL31llama_model_load_from_file_implP12gguf_contextPFvP11ggml_tensorPvES3_RKNSt3__212basic_stringIcNS6_11char_traitsIcEENS6_9allocatorIcEEEERNS6_6vectorISC_NSA_ISC_EEEEP8_IO_FILE18llama_model_params',
       '_ZL16llama_model_loadP12gguf_contextPFvP11ggml_tensorPvES3_RKNSt3__212basic_stringIcNS6_11char_traitsIcEENS6_9allocatorIcEEEERNS6_6vectorISC_NSA_ISC_EEEEP8_IO_FILER18llama_model_params',

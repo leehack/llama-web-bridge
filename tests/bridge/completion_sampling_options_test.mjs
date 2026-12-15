@@ -608,7 +608,7 @@ const CASES = [
       body,
       /llama_sampler \* penalties = llama_sampler_init_penalties\(\s*vocab_size, 64, repeat_penalty, 0\.0f, presence_penalty\);\s*for \(const llama_token token : penalty_prompt_tokens\) \{\s*llama_sampler_accept\(penalties, token\);\s*\}\s*llama_sampler_chain_add\(sampler, penalties\);/,
     );
-    assert.match(body, /for \(const llama_token token : penalty_prompt_tokens\) \{\s*llama_sampler_accept\(dry, token\);/);
+    assert.match(body, /for \(const llama_token token : penalty_prompt_tokens\) \{\s*llama_sampler_accept\(dry\.get\(\), token\);/);
     assert.equal(body.match(/llama_sampler_accept\(/g).length, 2);
   }],
 
@@ -637,7 +637,7 @@ const CASES = [
     assert.ok(textSeed < grammarGate);
     assert.ok(at('evaluate_prompt_tokens(prompt_tokens, true, &reused_tokens)', text) < textSeed,
       'the cached prefix is part of the seeded prompt');
-    assert.match(body.slice(create), /^g_active_sampler = create_sampler\([^;]*reasoning_budget_sampler\.release\(\),\s*penalty_prompt_tokens,\s*controls,\s*dry_breakers\);/);
+    assert.match(body.slice(create), /^g_active_sampler = create_sampler\([^;]*reasoning_budget_sampler\.release\(\),\s*penalty_prompt_tokens,\s*controls,\s*std::move\(dry_sampler\)\);/);
     assert.equal(body.match(/penalty_prompt_tokens/g).length, 5);
   }],
 

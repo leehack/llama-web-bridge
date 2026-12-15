@@ -103,12 +103,6 @@ llama_sampler * llama_sampler_init_temp_ext(float temp, float delta, float expon
   assert(temp == 0.8f && delta == 0.2f && exponent == 2.0f);
   return new llama_sampler{13, {}, {}};
 }
-llama_sampler * llama_sampler_init_dry(void *, float multiplier, float base, int allowed, int window,
-    const char ** breakers, size_t count) {
-  assert(multiplier == 0.8f && base == 2.0f && allowed == 1 && window == 9);
-  assert(count == 1 && std::string(breakers[0]) == "*");
-  return new llama_sampler{15, {}, {}};
-}
 llama_sampler * llama_sampler_init_mirostat(int vocab, uint32_t seed, float tau, float eta, int m) {
   assert(vocab == 100 && seed == 1 && tau == 6.0f && eta == 0.2f && m == 100);
   return new llama_sampler{16, {}, {}};
@@ -119,7 +113,6 @@ llama_sampler * llama_sampler_init_mirostat_v2(uint32_t seed, float tau, float e
 }
 ${samplingShape}
 ${controls}
-std::vector<const char *> no_breakers;
 ${sampler}
 ${validateSamplingShape}
 ${validateControlsFixture}
@@ -132,7 +125,7 @@ void check(const char * grammar, int prompt_penalty_mode, bool seeds) {
 ${gate}
   llama_sampler grammar_sampler{8, {}, {}};
   llama_sampler_ptr chain(create_sampler(0.8f, 40, 0.95f, 0.1f, 1.1f, 0.5f, 1,
-      false, {}, new llama_sampler{2, {}, {}}, penalty_prompt_tokens, {}, no_breakers));
+      false, {}, new llama_sampler{2, {}, {}}, penalty_prompt_tokens, {}, nullptr));
   assert(chain->children.front()->kind == 1);
   bool saw_penalties = false, saw_reasoning = false;
   for (auto * child : chain->children) {
@@ -148,26 +141,22 @@ ${gate}
 }
 int main() {
   llama_sampler_ptr biased(create_sampler(0.8f, 40, 0.95f, 0.1f, 1.1f, 0.5f, 1,
-      true, {}, nullptr, {}, {}, no_breakers));
+      true, {}, nullptr, {}, {}, nullptr));
   assert(biased->children.front()->kind == 9);
   llama_sampler_ptr shaped(create_sampler(0.8f, 40, 0.95f, 0.1f, 1.1f, 0.5f, 1,
-      false, {0.8f, 1.5f, 0.5f, 0.15f, 0.2f, 2.0f}, nullptr, {}, {}, no_breakers));
+      false, {0.8f, 1.5f, 0.5f, 0.15f, 0.2f, 2.0f}, nullptr, {}, {}, nullptr));
   std::vector<int> kinds;
   for (auto * child : shaped->children) kinds.push_back(child->kind);
   assert((kinds == std::vector<int>{1, 10, 3, 11, 4, 5, 12, 13, 7}));
   sampler_controls opt_in;
   opt_in.logit_bias.emplace(4, 2.0f);
-  opt_in.dry_multiplier = 0.8f;
-  opt_in.dry_base = 2.0f;
-  opt_in.dry_allowed_length = 1;
-  opt_in.dry_penalty_last_n = 9;
   opt_in.mirostat_tau = 6.0f;
   opt_in.mirostat_eta = 0.2f;
-  std::vector<const char *> breakers{"*"};
   for (int mode : {1, 2}) {
     opt_in.mirostat = mode;
     llama_sampler_ptr configured(create_sampler(0.8f, 40, 0.95f, 0.1f, 1.1f, 0.5f, 1,
-        true, {}, new llama_sampler{2, {}, {}}, {7, 42, 99}, opt_in, breakers));
+        true, {}, new llama_sampler{2, {}, {}}, {7, 42, 99}, opt_in,
+        llama_sampler_ptr(new llama_sampler{15, {}, {}})));
     kinds.clear();
     for (auto * child : configured->children) {
       kinds.push_back(child->kind);
