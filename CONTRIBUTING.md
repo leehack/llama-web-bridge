@@ -521,6 +521,13 @@ node scripts/smoke/grammar.mjs \
   --artifacts-dir /tmp/llama-web-bridge-grammar-smoke
 ```
 
+To check Mirostat, DRY and logit bias with all four built cores and both runtimes:
+
+```bash
+LLAMADART_BROWSER_SAMPLER_CONTROLS=1 BRIDGE_DIST_DIR="$OUT_DIR" \
+  node --test tests/bridge/sampler_controls_browser_test.mjs
+```
+
 The smoke reports `GRAMMAR_STAGE` markers and uses available browser threads
 up to its configured ceiling. Supported models reuse saved prompt prefixes in
 repeated cases. Each mode still exercises prompt evaluation from scratch.

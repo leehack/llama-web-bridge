@@ -85,6 +85,8 @@ export interface LlamaCoreModule {
   _llamadart_webgpu_completion_capabilities_json?: unknown;
   _llamadart_webgpu_set_next_ignore_eos?: unknown;
   _llamadart_webgpu_set_next_sampling_shape?: unknown;
+  _llamadart_webgpu_set_next_sampler_controls?: unknown;
+  _llamadart_webgpu_add_next_logit_bias?: unknown;
   _llamadart_webgpu_embedding_capabilities_json?: unknown;
   _llamadart_webgpu_embed_parts_to_json?: unknown;
   // Present only in builds that return generated and detokenized text as bytes.

@@ -165,6 +165,8 @@ llama_sampler * g_active_reasoning_budget = nullptr;
 bool g_active_grammar_pauses_while_reasoning = true;
 bool g_active_grammar_lazy = false;
 bool g_active_ignore_eos = false;
+bool g_active_mirostat = false;
+bool g_active_custom_penalties = false;
 llama_tokens g_active_grammar_replay_end = {51, 52};
 llama_tokens replayed;
 bool grammar_accepts_token(llama_token) { return true; }
@@ -178,7 +180,9 @@ void set_error(const std::string & error) {
   sampling_error = error;
 }
 llama_token_data next_candidate;
-bool apply_generation_samplers(bool, llama_token_data_array & out, int32_t) {
+std::vector<bool> masks_on_apply;
+bool apply_generation_samplers(bool grammar_first, llama_token_data_array & out, int32_t) {
+  masks_on_apply.push_back(grammar_first);
   out.data = &next_candidate;
   out.selected = 0;
   return true;
@@ -298,6 +302,16 @@ int main() {
   accept(active.get(), 51);
   accept(active.get(), 52);
   assert((replayed == llama_tokens{51, 52}));
+
+  next_candidate = {51, 1.0f};
+  masks_on_apply.clear();
+  assert(sample_next_token() == 51);
+  assert((masks_on_apply == std::vector<bool>{false}));
+  g_active_mirostat = true;
+  masks_on_apply.clear();
+  assert(sample_next_token() == 51);
+  assert((masks_on_apply == std::vector<bool>{true}));
+  g_active_mirostat = false;
   g_active_grammar = nullptr;
   g_active_ignore_eos = true;
   next_candidate = {51, -INFINITY};

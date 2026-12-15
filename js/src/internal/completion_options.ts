@@ -19,8 +19,34 @@ interface SamplingShape {
 }
 type SamplingShapeInput = { [K in keyof SamplingShape]?: unknown } & { temp?: unknown };
 
+interface SamplerControlsInput {
+  mirostat?: unknown;
+  mirostatTau?: unknown;
+  mirostatEta?: unknown;
+  dryMultiplier?: unknown;
+  dryBase?: unknown;
+  dryAllowedLength?: unknown;
+  dryPenaltyLastN?: unknown;
+  drySequenceBreakers?: unknown;
+  logitBias?: unknown;
+  penalty?: unknown;
+}
+
+interface SamplerControls {
+  mirostat: number;
+  mirostatTau: number;
+  mirostatEta: number;
+  dryMultiplier: number;
+  dryBase: number;
+  dryAllowedLength: number;
+  dryPenaltyLastN: number;
+  drySequenceBreakers: string[];
+}
+
 export interface CompletionSamplingOptions {
   shape: SamplingShape | null;
+  controls: SamplerControls | null;
+  logitBias: [number, number][];
   minP: number;
   presencePenalty: number;
   ignoreEos: boolean;
@@ -106,6 +132,9 @@ export const NO_COMPLETION_CAPABILITIES: Readonly<CompletionCapabilities> = Obje
   topNSigma: false,
   xtc: false,
   dynatemp: false,
+  mirostat: false,
+  dry: false,
+  logitBias: false,
   thinkingBudget: false,
   thinkingBudgetPauseGrammar: false,
   thinkingBudgetMultiEnd: false,
@@ -161,11 +190,88 @@ function resolveSamplingShape(
       throw new RangeError('CompletionOptions.dynatempRange requires temp at most 1000000 and temp minus dynatempRange at least 0.01.');
     }
     if (hasMask) {
-      throw new Error('CompletionOptions.dynatempRange cannot be combined with a nonempty grammar, thinkingBudget, or ignoreEos.');
+      throw new Error('CompletionOptions.dynatempRange cannot be combined with a nonempty grammar, thinkingBudget, ignoreEos, or a logitBias token ban.');
     }
   }
   return shape.typicalP !== 1 || shape.topNSigma !== -1 || shape.xtcProbability > 0 || shape.dynatempRange > 0
     ? shape : null;
+}
+
+function optionalInteger(value: unknown, name: string, min: number, max: number, fallback: number): number {
+  return optionalNumber(value, name, (v) => Number.isInteger(v) && v >= min && v <= max,
+    ` and an integer from ${min} to ${max}`) ?? fallback;
+}
+
+function resolveLogitBias(input: unknown): [number, number][] {
+  if (input == null) return [];
+  if (typeof input !== 'object' || (Object.getPrototypeOf(input) !== Object.prototype && Object.getPrototypeOf(input) !== null)) {
+    throw new TypeError('CompletionOptions.logitBias must be a record of token IDs to biases.');
+  }
+  return Object.entries(input).map(([key, bias]) => {
+    const token = Number(key);
+    if (!Number.isInteger(token) || token < 0 || token > MAX_INT32 || String(token) !== key
+        || typeof bias !== 'number' || (bias !== -Infinity && !(bias >= -10000 && bias <= 10000))) {
+      throw new RangeError('CompletionOptions.logitBias needs nonnegative integer token IDs and values from -10000 to 10000 or negative infinity.');
+    }
+    return [token, bias];
+  });
+}
+
+function dryBreakers(input: unknown): string[] {
+  if (input == null) return ['\n', ':', '"', '*'];
+  if (!Array.isArray(input)) {
+    throw new TypeError('CompletionOptions.drySequenceBreakers must be an array of strings.');
+  }
+  const breakers = [...new Set(input)];
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+  if (breakers.length > 64 || breakers.some((breaker) => {
+    if (typeof breaker !== 'string' || breaker.length === 0 || breaker.includes('\0')) return true;
+    const bytes = encoder.encode(breaker);
+    return bytes.length > 40 || decoder.decode(bytes) !== breaker;
+  })) {
+    throw new RangeError('CompletionOptions.drySequenceBreakers needs at most 64 distinct nonempty strings of at most 40 UTF-8 bytes without NUL.');
+  }
+  return breakers;
+}
+
+function resolveSamplerControls(
+  options: (SamplerControlsInput & SamplingShapeInput) | null | undefined,
+  shape: SamplingShape | null,
+  logitBias: [number, number][],
+): SamplerControls | null {
+  const mirostat = optionalInteger(options?.mirostat, 'mirostat', 0, 2, 0);
+  const mirostatTau = optionalNumber(options?.mirostatTau, 'mirostatTau',
+    (v) => Math.fround(v) > 0, ' greater than 0') ?? 5;
+  const mirostatEta = optionalNumber(options?.mirostatEta, 'mirostatEta',
+    (v) => Math.fround(v) > 0, ' greater than 0') ?? 0.1;
+  if (mirostat === 0 && (mirostatTau !== 5 || mirostatEta !== 0.1)) {
+    throw new RangeError('CompletionOptions.mirostatTau and mirostatEta require mirostat 1 or 2.');
+  }
+  if (mirostat !== 0 && shape) {
+    throw new RangeError('CompletionOptions.mirostat replaces typicalP, topNSigma, XTC, and dynatemp.');
+  }
+  const dryMultiplier = optionalNumber(options?.dryMultiplier, 'dryMultiplier',
+    (v) => v === 0 || (Math.fround(v) > 0 && Math.fround(v) <= 100), ' from 0 to 100') ?? 0;
+  if (mirostat !== 0 || dryMultiplier !== 0 || logitBias.length > 0) {
+    const temp = optionalNumber(options?.temp, 'temp', (v) => v <= 0 || (v >= 1e-6 && v <= 1e6),
+      ' either at most 0 or from 0.000001 to 1000000') ?? 0.8;
+    if (mirostat !== 0 && temp <= 0) {
+      throw new RangeError('CompletionOptions.mirostat requires positive temp.');
+    }
+  }
+  if (mirostat === 0 && dryMultiplier === 0) return null;
+  const dryBase = dryMultiplier === 0 ? 1.75 : optionalNumber(options?.dryBase, 'dryBase',
+    (v) => Math.fround(v) >= 1 && Math.fround(v) <= 100, ' from 1 to 100') ?? 1.75;
+  const dryPenaltyLastN = dryMultiplier === 0 ? 64 : optionalInteger(options?.dryPenaltyLastN, 'dryPenaltyLastN', 1, MAX_INT32, 64);
+  const dryAllowedLength = dryMultiplier === 0 ? 2 : optionalInteger(options?.dryAllowedLength, 'dryAllowedLength', 0, dryPenaltyLastN - 1, 2);
+  if (dryMultiplier !== 0 && dryAllowedLength >= dryPenaltyLastN) {
+    throw new RangeError('CompletionOptions.dryAllowedLength must be smaller than dryPenaltyLastN.');
+  }
+  return {
+    mirostat, mirostatTau, mirostatEta, dryMultiplier, dryBase, dryAllowedLength, dryPenaltyLastN,
+    drySequenceBreakers: dryMultiplier === 0 ? [] : dryBreakers(options?.drySequenceBreakers),
+  };
 }
 
 function tag(value: unknown, name: string): string {
@@ -472,7 +578,7 @@ function grammarOptions(options: {
  * native llamadart rejects, or a lazy grammar without a grammar or triggers.
  */
 export function resolveCompletionSamplingOptions(
-  options: SamplingShapeInput & {
+  options: SamplingShapeInput & SamplerControlsInput & {
     minP?: unknown;
     presencePenalty?: unknown;
     ignoreEos?: unknown;
@@ -517,10 +623,26 @@ export function resolveCompletionSamplingOptions(
       throw new Error('CompletionOptions.penaltyPromptTokensWithGrammar supports text-only prompts.');
     }
   }
+  const logitBias = resolveLogitBias(options?.logitBias);
+  const bansTokens = logitBias.some(([, bias]) => bias === -Infinity);
+  if (bansTokens && (hasGrammar || budget != null)) {
+    throw new Error('CompletionOptions.logitBias cannot ban tokens with a nonempty grammar or thinkingBudget.');
+  }
+  const shape = resolveSamplingShape(options, hasGrammar || budget != null || ignoreEos || bansTokens);
+  const controls = resolveSamplerControls(options, shape, logitBias);
+  const presencePenalty = optionalNumber(options?.presencePenalty, 'presencePenalty', () => true, '') ?? 0;
+  if (controls != null || logitBias.length > 0) {
+    optionalNumber(options?.penalty, 'penalty', (v) => v >= 0.001 && v <= 100, ' from 0.001 to 100');
+    if (presencePenalty < -100 || presencePenalty > 100) {
+      throw new RangeError('CompletionOptions.presencePenalty must be from -100 to 100 with sampler controls.');
+    }
+  }
   return {
-    shape: resolveSamplingShape(options, hasGrammar || budget != null || ignoreEos),
+    shape,
+    controls,
+    logitBias,
     minP: optionalNumber(options?.minP, 'minP', (value) => value >= 0 && value <= 1, ' from 0 to 1') ?? 0,
-    presencePenalty: optionalNumber(options?.presencePenalty, 'presencePenalty', () => true, '') ?? 0,
+    presencePenalty,
     ignoreEos,
     thinkingBudget: budget,
     penaltyPromptTokens: promptTokens,
@@ -551,6 +673,9 @@ export function completionCapabilitiesFrom(raw: string | null): CompletionCapabi
     topNSigma: parsed?.topNSigma === true,
     xtc: parsed?.xtc === true,
     dynatemp: parsed?.dynatemp === true,
+    mirostat: parsed?.mirostat === true,
+    dry: parsed?.dry === true,
+    logitBias: parsed?.logitBias === true,
     thinkingBudget: parsed?.thinkingBudget === true,
     thinkingBudgetPauseGrammar: parsed?.thinkingBudgetPauseGrammar === true,
     thinkingBudgetMultiEnd: parsed?.thinkingBudgetMultiEnd === true,
@@ -566,12 +691,15 @@ export function requireCompletionCapabilities(
   sampling: CompletionSamplingOptions,
   capabilities: CompletionCapabilities,
 ): void {
-  const { shape } = sampling;
+  const { shape, controls, logitBias } = sampling;
   const missing = [
     shape && shape.typicalP !== 1 && !capabilities.typicalP ? 'typicalP' : null,
     shape && shape.topNSigma !== -1 && !capabilities.topNSigma ? 'topNSigma' : null,
     shape && shape.xtcProbability > 0 && !capabilities.xtc ? 'xtcProbability' : null,
     shape && shape.dynatempRange > 0 && !capabilities.dynatemp ? 'dynatempRange' : null,
+    controls && controls.mirostat !== 0 && capabilities.mirostat !== true ? 'mirostat' : null,
+    controls && controls.dryMultiplier !== 0 && capabilities.dry !== true ? 'dryMultiplier' : null,
+    logitBias.length > 0 && capabilities.logitBias !== true ? 'logitBias' : null,
     sampling.ignoreEos && !capabilities.ignoreEos ? 'ignoreEos' : null,
     sampling.penaltyPromptTokensWithGrammar && capabilities.penaltyPromptTokensWithGrammar !== true
       ? 'penaltyPromptTokensWithGrammar' : null,

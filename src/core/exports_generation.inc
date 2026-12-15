@@ -182,6 +182,23 @@ EMSCRIPTEN_KEEPALIVE void llamadart_webgpu_set_next_sampling_shape(
   };
 }
 
+EMSCRIPTEN_KEEPALIVE void llamadart_webgpu_set_next_sampler_controls(
+    int32_t mirostat, float tau, float eta, float dry_multiplier, float dry_base,
+    int32_t dry_allowed_length, int32_t dry_penalty_last_n, const char * dry_breakers_json) {
+  g_next_sampler_controls.mirostat = mirostat;
+  g_next_sampler_controls.mirostat_tau = tau;
+  g_next_sampler_controls.mirostat_eta = eta;
+  g_next_sampler_controls.dry_multiplier = dry_multiplier;
+  g_next_sampler_controls.dry_base = dry_base;
+  g_next_sampler_controls.dry_allowed_length = dry_allowed_length;
+  g_next_sampler_controls.dry_penalty_last_n = dry_penalty_last_n;
+  g_next_sampler_controls.dry_breakers_json = dry_breakers_json ? dry_breakers_json : "[]";
+}
+
+EMSCRIPTEN_KEEPALIVE void llamadart_webgpu_add_next_logit_bias(int32_t token, float bias) {
+  g_next_sampler_controls.logit_bias[token] = bias;
+}
+
 // Sets the grammar root and laziness that the next begin_generation or
 // generate call consumes, and clears its triggers. A strict grammar starting
 // at "root" needs no call. Returns 0, or -1 after set_error() for an empty
@@ -264,6 +281,7 @@ EMSCRIPTEN_KEEPALIVE const char * llamadart_webgpu_completion_capabilities_json(
       "\"thinkingBudgetPauseGrammar\":true,\"thinkingBudgetMultiEnd\":true,"
       "\"penaltyPromptTokens\":true,\"penaltyPromptTokensWithGrammar\":true,\"lazyGrammar\":true,"
       "\"ignoreEos\":true,\"typicalP\":true,\"topNSigma\":true,\"xtc\":true,\"dynatemp\":true,"
+      "\"mirostat\":true,\"dry\":true,\"logitBias\":true,"
       "\"speculativeDecoding\":{";
   bool first = true;
   for (const auto & strategy : strategies) {
