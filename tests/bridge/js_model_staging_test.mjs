@@ -102,6 +102,7 @@ function createStagingHarness({
   supportsHeapResident = 1,
   userAgent,
   guard = false,
+  gpuAvailable,
 } = {}) {
   const fs = createStubFs({ failWriteWith });
   const ccalls = [];
@@ -165,6 +166,7 @@ function createStagingHarness({
     } : {}),
     ccall(name, _returnType, _argTypes, args = []) {
       ccalls.push([name, ...args]);
+      if (name === 'llamadart_webgpu_probe') return gpuAvailable ? 1 : 0;
       if (name === 'llamadart_webgpu_js_model_fs_api_version') {
         return core._llamadart_webgpu_js_model_fs_api_version?.() ?? 0;
       }
@@ -276,7 +278,7 @@ function createStagingHarness({
     : core;
   runtime._core = runtimeCore;
   runtime._coreVariant = coreVariant;
-  runtime._probeBackends = async () => false;
+  if (gpuAvailable === undefined) runtime._probeBackends = async () => false;
   runtime._ensureCore = async () => {
     runtime._core = runtimeCore;
     runtime._coreVariant = coreVariant;
@@ -354,6 +356,9 @@ test('heap model staging selects the writer using the effective layer count and 
     { name: 'one layer', options: { nGpuLayers: 1 }, layers: 1, heap: true },
     { name: 'omitted layers', options: {}, layers: -1 },
     ...[-1, -5, 2, 99].map((layers) => ({ name: `${layers} requested layers`, options: { nGpuLayers: layers }, layers })),
+    { name: 'GPU unavailable with explicit offload', options: { nGpuLayers: 99 }, gpuAvailable: false, layers: 0, heap: true },
+    { name: 'GPU unavailable with default offload', options: {}, gpuAvailable: false, layers: 0, heap: true },
+    { name: 'GPU unavailable on capped Safari', harness: { userAgent: SAFARI_26 }, options: { nGpuLayers: -1 }, gpuAvailable: false, layers: 0, heap: true },
     { name: 'explicit mmap', options: { nGpuLayers: 0, useMmap: true }, layers: 0, heap: true },
     { name: 'mmap disabled', options: { nGpuLayers: 0, useMmap: false }, layers: 0 },
     { name: 'mlock', options: { nGpuLayers: 0, useMlock: true }, layers: 0 },
@@ -373,7 +378,9 @@ test('heap model staging selects the writer using the effective layer count and 
 
   for (const entry of cases) {
     await t.test(entry.name, async () => {
-      const { runtime, core, ccalls } = createStagingHarness({ apiVersion: 4, userAgent: CHROMIUM, ...entry.harness });
+      const { runtime, core, ccalls } = createStagingHarness({
+        apiVersion: 4, userAgent: CHROMIUM, gpuAvailable: entry.gpuAvailable ?? true, ...entry.harness,
+      });
       if (entry.harness?.apiVersion === 3) {
         core._llamadart_webgpu_js_model_fs_supports_heap_resident = () => 1;
         core._llamadart_webgpu_js_model_fs_open_direct_heap = () => 0;
@@ -387,7 +394,6 @@ test('heap model staging selects the writer using the effective layer count and 
           controller.close();
         },
       }), { headers: { 'content-length': '4', 'content-encoding': entry.encoding ?? 'identity' } });
-      runtime._gpuActive = true;
       const urls = entry.split ? [
         'https://models.test/model-00001-of-00002.gguf',
         'https://models.test/model-00002-of-00002.gguf',
@@ -412,6 +418,7 @@ test('heap model staging selects the writer using the effective layer count and 
       const nativeLoad = ccalls.find(([name]) => name === 'llamadart_webgpu_load_model');
       assert.equal(nativeLoad[7], entry.layers);
       assert.equal(nativeLoad[9], entry.options.useMmap ? 1 : 0);
+      if (entry.gpuAvailable === false) assert.equal(runtime._nGpuLayers, entry.options.nGpuLayers ?? -1);
     });
   }
 });
@@ -1869,6 +1876,7 @@ test('failed Safari GPU probe fallback unmounts and releases JS-backed staged mo
   const harness = createStagingHarness({
     jsBackedModelStaging: true,
     pthreads: false,
+    gpuAvailable: true,
     onLoadModel: ({ args }) => (args[6] === 999 ? 0 : -1),
   });
   harness.runtime._isSafari = true;
@@ -1898,7 +1906,7 @@ test('failed Safari GPU probe fallback unmounts and releases JS-backed staged mo
 
 test('a Safari wasm64 probe decode failure retries the original staged download', async () => {
   const harness = createStagingHarness({
-    coreVariant: 'wasm64', userAgent: SAFARI_26, jsBackedModelStaging: null, apiVersion: 4,
+    coreVariant: 'wasm64', userAgent: SAFARI_26, jsBackedModelStaging: null, apiVersion: 4, gpuAvailable: true,
   });
   const { bridge, runtime, core, ccalls } = harness;
   const fetchModel = runtime._getCachedModelResponse.bind(runtime);
@@ -2522,7 +2530,7 @@ for (const nativeLoadSucceeded of [true, false]) {
 }
 
 test('Safari fallback does not reload a model from a replacement staging mount', async () => {
-  const harness = createStagingHarness();
+  const harness = createStagingHarness({ gpuAvailable: true });
   const { bridge, runtime, ccalls } = harness;
   runtime._isSafari = true;
   runtime._resolveNativeLoadOptions = (options) => {
@@ -2872,8 +2880,9 @@ test('model loads follow the default staging mode', async (t) => {
   ];
   for (const entry of cases) {
     await t.test(entry.name, async () => {
-      const { runtime, fs, ccalls } = createStagingHarness({ apiVersion: 4, jsBackedModelStaging: null, ...entry.harness });
-      runtime._gpuActive = true;
+      const { runtime, fs, ccalls } = createStagingHarness({
+        apiVersion: 4, jsBackedModelStaging: null, gpuAvailable: true, ...entry.harness,
+      });
       await runtime.loadModelFromUrl('https://models.test/model.gguf', {
         ...entry.options, nCtx: 128, useCache: false, forceRemoteFetchBackend: false, safariGpuProbe: false,
       });
@@ -3234,7 +3243,7 @@ const SAFARI_EXTERNAL_LOAD_OPTIONS = {
 
 test('Safari GPU probe fallback keeps mmap disabled for a cached reader', async (t) => {
   t.after(stubCachedModel(new Uint8Array(64).fill(3)));
-  const { runtime, ccalls, externalBinds } = createStagingHarness({ apiVersion: 5 });
+  const { runtime, ccalls, externalBinds } = createStagingHarness({ apiVersion: 5, gpuAvailable: true });
   runtime._isSafari = true;
   runtime.createCompletion = async () => { throw new Error('injected Safari GPU probe failure'); };
 
@@ -3255,6 +3264,7 @@ for (const fallbackRc of [0, -2]) {
     const loads = [];
     const harness = createStagingHarness({
       apiVersion: 5,
+      gpuAvailable: true,
       onLoadModel: ({ args }) => {
         loads.push(args[6]);
         if (loads.length !== failOnLoad) return 0;
@@ -3296,6 +3306,7 @@ test('Safari GPU probe fallback rejects a failed read from a caller source', asy
   const harness = createStagingHarness({
     apiVersion: 5,
     userAgent: SAFARI_26,
+    gpuAvailable: true,
     onLoadModel: () => {
       if (++loads === 2) {
         harness.externalBinds[0].reader.failure = { code: 5, error: new Error('Blob is damaged') };

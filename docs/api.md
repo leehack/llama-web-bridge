@@ -259,7 +259,7 @@ it.
 | `workerUrl` | `string` | URL for `llama_webgpu_bridge_worker.js`. Defaults to a sibling of the bridge module when possible. |
 | `disableWorker` | `boolean` | Force direct runtime mode. |
 | `allowSingleThreadCore` | `boolean` | Set to `true` to select the single-thread defaults on pages without cross-origin isolation. When supplying core URLs, point them at single-thread cores for those pages. Single-thread cores use one CPU thread and report `core_single_thread`. A core that starts a pthread pool can still hit `Bridge core init timeout` if the page cannot share memory with workers. See [single-thread setup and timeout behavior](single_thread.md). |
-| `jsBackedModelStaging` | `boolean` | Unset enables JS-backed staging on WebKit when the core supports it. `false` opts out on any browser. `true` requires JS-backed staging support. JS-backed staging places models and projectors in a private per-operation `/jsmodels-<n>` mount. A supported core stages a single model file of known decoded size in one memory-mapped wasm heap block when the effective GPU layer count after the Safari cap is 0 or 1. Other JS-backed loads use 64 MiB JS `Uint8Array` chunks. A core with JS model FS ABI version 5 instead reads a cached model on demand, without staging it, from an OPFS file or a Cache Storage response. In a worker, a download that needs caching streams into an OPFS file under `llamadart-model-cache-v1/` instead. Neither the OPFS names nor its manifests contain the URL. A model loaded from OPFS keeps its exclusive lock while it stays loaded, so another tab loads the same model without the cache until it is released. Only the main-thread cold download, a load with `useCache: false` outside a worker and an environment without OPFS still use chunks. |
+| `jsBackedModelStaging` | `boolean` | Unset enables JS-backed staging on WebKit when the core supports it. `false` opts out on any browser. `true` requires JS-backed staging support. JS-backed staging places models and projectors in a private per-operation `/jsmodels-<n>` mount. A supported core stages a single model file of known decoded size in one memory-mapped wasm heap block when the effective GPU layer count is 0 or 1. Other JS-backed loads use 64 MiB JS `Uint8Array` chunks. A core with JS model FS ABI version 5 instead reads a cached model on demand, without staging it, from an OPFS file or a Cache Storage response. In a worker, a download that needs caching streams into an OPFS file under `llamadart-model-cache-v1/` instead. Neither the OPFS names nor its manifests contain the URL. A model loaded from OPFS keeps its exclusive lock while it stays loaded, so another tab loads the same model without the cache until it is released. Only the main-thread cold download, a load with `useCache: false` outside a worker and an environment without OPFS still use chunks. |
 | `preferMemory64` | `boolean` | Prefer the wasm64 core when available. Defaults to `true`; the runtime can still fall back to wasm32. |
 | `workerRequestTimeoutMs` | `number` | Default timeout for worker RPC calls, 2 minutes unless a method has its own default. It also sets the `embed`/`embedBatch` budget, which defaults to 10 minutes when an input has image or audio parts. |
 | `workerInitTimeoutMs` | `number` | Timeout for worker initialization. |
@@ -512,7 +512,7 @@ Common `options` keys:
 | `onRemoteFetchCancelHandle(handle)` | Called, and awaited, before each fetch-backed native load in the realm that hosts the core. See [cancelling a fetch-backed load](#cancelling-a-fetch-backed-load). The bridge-owned worker sets it itself. |
 | `nCtx` | Context size. Defaults to the bridge runtime default, initially 4096. |
 | `nThreads`, `nThreadsBatch` | Per-load thread overrides, capped to the active runtime. |
-| `nGpuLayers` | GPU layer request as a signed 32-bit integer. An invalid value rejects the load with `RangeError`. Use `0` for CPU/WASM mode or a negative value to request full offload. If omitted, the runtime uses its current request, starting with the configured count or the browser default above. Apple Safari applies the per-load cap to the request without changing the stored count. An effective count of `0` or `1` selects heap staging for eligible JS-backed model loads. Uncapped full offload uses JS chunks when JS-backed staging is enabled. |
+| `nGpuLayers` | GPU layer request as a signed 32-bit integer. An invalid value rejects the load with `RangeError`. Use `0` for CPU/WASM mode or a negative value to request full offload. If omitted, the runtime uses its current request, starting with the configured count or the browser default above. The GPU probe sets the effective count to `0` when WebGPU is unavailable. Otherwise Apple Safari applies its per-load cap. Both keep the stored request. An effective count of `0` or `1` selects heap staging for eligible JS-backed model loads. Uncapped full offload uses JS chunks when JS-backed staging is enabled. |
 | `useMmap` | Pass `false` to keep eligible JS-backed model loads on JS chunks. |
 | `safariMaxGpuLayers` | Per-load Safari GPU layer cap. Apple Safari before 27 or with an unknown version defaults to one layer, including for full-offload requests. Safari 27 and newer default to no cap. On Apple Safari, finite values up to `2147483647` set a maximum (rounded down to an integer of at least `1`). Larger values, including `Infinity`, opt out. |
 | `safariGpuProbe` | Set to `false` to skip the Safari load-time GPU probe. |
@@ -1961,12 +1961,12 @@ reject with `ModelStagingError` (`MODEL_STAGING_UNSUPPORTED`) before dispatch.
 
 Heap-resident staging requires API version 4 or later and a growable core
 with heap staging support. It needs a single model file of known decoded
-size, an effective GPU layer count of 0 or 1 after any Safari cap, mmap
-enabled, and mlock disabled. The model uses one memory-mapped wasm heap block
-that stays resident for the model's lifetime. Other JS-backed loads, including
-split GGUFs and projectors, stage into 64 MiB JavaScript chunks. These chunks
-can temporarily hold the entire model until the core loads it. On WebKit,
-standalone model streams release consumed whole buffers where supported.
+size, an effective GPU layer count of 0 or 1 after the WebGPU availability
+probe and any Safari cap, mmap enabled, and mlock disabled. The model uses one
+memory-mapped wasm heap block that stays resident for the model's lifetime.
+Other JS-backed loads, including split GGUFs and projectors, stage into 64 MiB
+JavaScript chunks that can hold the entire model until the core loads it. On
+WebKit, standalone model streams release consumed whole buffers where supported.
 
 Both paths use a private `/jsmodels-<n>` mount. Bridges from the same bundle
 that share a core through `coreModuleFactory` share a path counter. Each load
