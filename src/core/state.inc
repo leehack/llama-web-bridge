@@ -136,6 +136,16 @@ struct grammar_request {
 grammar_request g_next_grammar;
 bool g_next_ignore_eos = false;
 
+struct sampling_shape {
+  float typical_p = 1.0f;
+  float top_n_sigma = -1.0f;
+  float xtc_probability = 0.0f;
+  float xtc_threshold = 0.1f;
+  float dynatemp_range = 0.0f;
+  float dynatemp_exponent = 1.0f;
+};
+sampling_shape g_next_sampling_shape;
+
 // One speculative generation. Sequence 0 of the target memory holds
 // `history`. `id_last` was sampled but is not decoded yet. `output` holds the
 // sampled tokens; next_token returns them in order from `output_index`.

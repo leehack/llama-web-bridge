@@ -307,6 +307,10 @@ assert.deepEqual(webGpuLaunchArgs('linux'), [
     greedy: 'g',
     'min-p-one': 'g',
     'greedy-presence': 'p',
+    typical: 'y',
+    'top-n-sigma': 'g',
+    xtc: 'x',
+    dynatemp: 'd',
   });
   assert.deepEqual(Object.keys(samplerRuns()), grammarSmoke.SAMPLER_RUNS.map(([name]) => name));
   const thinkingRuns = () => ({
@@ -489,7 +493,7 @@ assert.deepEqual(webGpuLaunchArgs('linux'), [
     };
     return [
       runsCase({ 'sampled-explicit-zeros': 'z' }, 'minP: 0 and presencePenalty: 0 changed the default output'),
-      runsCase({ greedy: 's', 'min-p-one': 's' }, 'plain sampling matched greedy, so min-p-one proves nothing'),
+      runsCase({ greedy: 's', 'min-p-one': 's', 'top-n-sigma': 's' }, 'plain sampling matched greedy, so min-p-one proves nothing'),
       runsCase({ 'min-p-one': 's' }, 'minP: 1 did not reduce sampling to the most probable token'),
       runsCase({ 'greedy-presence': 'g' }, 'presencePenalty did not change greedy output'),
       [mutate(grammarPayload(), (p) => { p.modeResults[0].samplerAfterInvalid = 't'; }), both, [
@@ -497,8 +501,8 @@ assert.deepEqual(webGpuLaunchArgs('linux'), [
         outputs(samplerRuns()),
       ]],
       [mutate(grammarPayload(), (p) => { p.modeResults[1].samplerRuns.greedy = ''; }), both, [
-        "wasm32 worker: sampler runs missing or empty: {'first': 'f', 'sampled': 's', 'sampled-explicit-zeros': 's', "
-          + "'greedy': '', 'min-p-one': 'g', 'greedy-presence': 'p'}",
+        outputs({ ...samplerRuns(), greedy: '' })
+          .replace('wasm32 direct: sampler outputs:', 'wasm32 worker: sampler runs missing or empty:'),
       ]],
       [mutate(grammarPayload(), (p) => { p.modeResults[2].invalidSamplerErrors[1] = null; }), both, [
         'wasm64 direct: invalid sampler options: expected RangeErrors, got '
@@ -510,8 +514,9 @@ assert.deepEqual(webGpuLaunchArgs('linux'), [
         p.modeResults[3].capabilitiesBeforeLoad.minP = true;
         p.modeResults[3].capabilitiesAfterLoad = null;
       }), both, [
-        "wasm64 worker: capabilities before the load: expected none, got {'presencePenalty': False, 'minP': True, 'thinkingBudget': False, 'thinkingBudgetPauseGrammar': False, 'thinkingBudgetMultiEnd': False, "
-          + "'penaltyPromptTokens': False, 'penaltyPromptTokensWithGrammar': False, 'lazyGrammar': False}",
+        `wasm64 worker: capabilities before the load: expected none, got {${
+          Object.entries({ ...capabilities(false), minP: true }).map(([name, value]) => `'${name}': ${value ? 'True' : 'False'}`).join(', ')
+        }}`,
         'wasm64 worker: capabilities after the load: expected all, got None',
         `wasm64 worker: sampler outputs: {${Object.entries(samplerRuns()).map(([n, t]) => `'${n}': '${t}'`).join(', ')}}`,
       ]],
@@ -780,7 +785,10 @@ async function runSnapshotGrammar({ nativeReuse = 0, roundTrip = true, dirtySkip
       }
       if (seed === 11) {
         if (presencePenalty === 20 && nPredict >= samplerDivergesAt) return 'presence';
-        return temp === 0 || minP === 1 ? 'greedy' : 'sampled';
+        if (options.typicalP != null) return 'typical';
+        if (options.xtcProbability != null) return 'xtc';
+        if (options.dynatempRange != null) return 'dynatemp';
+        return temp === 0 || minP === 1 || options.topNSigma != null ? 'greedy' : 'sampled';
       }
       return 'yes';
     }

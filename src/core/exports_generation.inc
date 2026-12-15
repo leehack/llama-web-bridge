@@ -169,6 +169,19 @@ EMSCRIPTEN_KEEPALIVE void llamadart_webgpu_set_next_ignore_eos() {
   g_next_ignore_eos = true;
 }
 
+// A separate one-shot setter keeps existing begin-generation exports compatible.
+EMSCRIPTEN_KEEPALIVE void llamadart_webgpu_set_next_sampling_shape(
+    float typical_p,
+    float top_n_sigma,
+    float xtc_probability,
+    float xtc_threshold,
+    float dynatemp_range,
+    float dynatemp_exponent) {
+  g_next_sampling_shape = {
+      typical_p, top_n_sigma, xtc_probability, xtc_threshold, dynatemp_range, dynatemp_exponent,
+  };
+}
+
 // Sets the grammar root and laziness that the next begin_generation or
 // generate call consumes, and clears its triggers. A strict grammar starting
 // at "root" needs no call. Returns 0, or -1 after set_error() for an empty
@@ -250,7 +263,8 @@ EMSCRIPTEN_KEEPALIVE const char * llamadart_webgpu_completion_capabilities_json(
       "{\"presencePenalty\":true,\"minP\":true,\"thinkingBudget\":true,"
       "\"thinkingBudgetPauseGrammar\":true,\"thinkingBudgetMultiEnd\":true,"
       "\"penaltyPromptTokens\":true,\"penaltyPromptTokensWithGrammar\":true,\"lazyGrammar\":true,"
-      "\"ignoreEos\":true,\"speculativeDecoding\":{";
+      "\"ignoreEos\":true,\"typicalP\":true,\"topNSigma\":true,\"xtc\":true,\"dynatemp\":true,"
+      "\"speculativeDecoding\":{";
   bool first = true;
   for (const auto & strategy : strategies) {
     if (!first) {
