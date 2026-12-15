@@ -21,6 +21,8 @@ bool g_backend_initialized = false;
 bool g_has_webgpu = false;
 bool g_generation_active = false;
 bool g_active_ignore_eos = false;
+bool g_active_mirostat = false;
+bool g_active_custom_penalties = false;
 bool g_cancel_requested = false;
 llama_sampler * g_active_sampler = nullptr;
 // Kept out of g_active_sampler's chain so sample_next_token() can apply it
@@ -145,6 +147,19 @@ struct sampling_shape {
   float dynatemp_exponent = 1.0f;
 };
 sampling_shape g_next_sampling_shape;
+
+struct sampler_controls {
+  int32_t mirostat = 0;
+  float mirostat_tau = 5.0f;
+  float mirostat_eta = 0.1f;
+  float dry_multiplier = 0.0f;
+  float dry_base = 1.75f;
+  int32_t dry_allowed_length = 2;
+  int32_t dry_penalty_last_n = 64;
+  std::string dry_breakers_json;
+  std::map<llama_token, float> logit_bias;
+};
+sampler_controls g_next_sampler_controls;
 
 // One speculative generation. Sequence 0 of the target memory holds
 // `history`. `id_last` was sampled but is not decoded yet. `output` holds the

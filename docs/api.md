@@ -770,9 +770,12 @@ Common `options` keys:
 | `typicalP` | Typical sampling mass, above 0 and at most 1. Runs after top-k. Defaults to 1 (disabled). Requires the `typicalP` capability when enabled. |
 | `topNSigma` | Positive top-n-sigma multiplier. Runs before top-k. Defaults to -1 (disabled). Requires the `topNSigma` capability when enabled. |
 | `xtcProbability`, `xtcThreshold` | XTC runs after min-p. With the given probability (0 to 1, default 0), it removes all candidates at or above the threshold except the least likely of those candidates. The threshold must be above 0 and at most 0.5 (default 0.1). A custom threshold requires a positive probability and the `xtc` capability. |
-| `dynatempRange`, `dynatempExponent` | Dynamic temperature replaces fixed temperature with an entropy-dependent value. The range is nonnegative (default 0, disabled) and the exponent is positive (default 1). A custom exponent requires a positive range. When enabled, requires the `dynatemp` capability, `temp` at most 1000000, and `temp - dynatempRange` at least 0.01. Rejects a nonempty grammar, `thinkingBudget`, and `ignoreEos`. |
+| `dynatempRange`, `dynatempExponent` | Dynamic temperature replaces fixed temperature with an entropy-dependent value. The range is nonnegative (default 0, disabled) and the exponent is positive (default 1). A custom exponent requires a positive range. When enabled, requires the `dynatemp` capability, `temp` at most 1000000, and `temp - dynatempRange` at least 0.01. Rejects a nonempty grammar, `thinkingBudget`, `ignoreEos`, and token bans from `logitBias`. |
+| `mirostat`, `mirostatTau`, `mirostatEta` | Set `mirostat` to 1 or 2 to run the corresponding version after fixed positive `temp`. It replaces top-k, top-p, min-p and the distribution sampler. Requires `mirostat` capability and rejects enabled typical sampling, top-n-sigma, XTC or dynamic temperature. Mode 0 (default) disables it and requires the defaults for target surprise (5) and learning rate (0.1). Both parameters must be positive. |
+| `dryMultiplier`, `dryBase`, `dryAllowedLength`, `dryPenaltyLastN`, `drySequenceBreakers` | DRY penalizes repeated sequences after the regular penalties. Multiplier 0 (default) disables it. With a multiplier above 0 and at most 100, requires `dry` capability. The base ranges from 1 to 100 (default 1.75). The allowed repeated length is a nonnegative integer (default 2) smaller than the history window (default 64), capped at context size. DRY follows the same prompt policy as the regular penalties. Breakers default to newline, colon, double quote and asterisk. An empty list uses none. Use at most 64 distinct nonempty breakers of at most 40 UTF-8 bytes without NUL. Settings that could overflow the remaining logits under a grammar, thinking budget or token bans reject. |
+| `logitBias` | Record from vocabulary token IDs to biases from -10000 to 10000, applied before the regular penalties. Negative infinity bans the token and cannot be combined with a nonempty grammar, a thinking budget or dynamic temperature. At least one token must remain after bans and `ignoreEos`. Requires `logitBias` capability for a nonempty record. |
 | `ignoreEos` | Suppress all end-of-generation tokens in target sampling. Omitted, `null`, or `false` preserves normal stopping. Requires the loaded runtime to report `ignoreEos: true` and rejects a nonempty grammar. The token limit and cancellation still apply. Speculative draft samplers can propose end-of-generation tokens, which the target rejects. |
-| `penaltyPromptTokensWithGrammar` | Explicitly counts a text prompt in the penalties window while a grammar string is attached. Only the penalties sampler receives prompt tokens; prompt trigger text cannot activate grammar or advance the reasoning sampler. Omitted, `null`, or `false` preserves grammar defaults. Requires the loaded core's same-name capability to be literal `true`; a missing/false probe rejects before generation. Missing grammar, media parts, and `penaltyPromptTokens: false` reject. |
+| `penaltyPromptTokensWithGrammar` | Explicitly counts a text prompt in the penalties window while a grammar string is attached. Only the history samplers receive prompt tokens; prompt trigger text cannot activate grammar or advance the reasoning sampler. Omitted, `null`, or `false` preserves grammar defaults. Requires the loaded core's same-name capability to be literal `true`; a missing/false probe rejects before generation. Missing grammar, media parts, and `penaltyPromptTokens: false` reject. |
 | `grammar` | Optional llama.cpp GBNF grammar with a `root` rule, or the `grammarRoot` rule. An invalid grammar rejects before generation starts with an error containing `(invalid grammar)`; worker mode rethrows it without falling back to the main thread. Each rejection leaks the partly parsed grammar (a few KiB at most for typical grammars), so validate generated grammars before sending them in a loop. |
 | `grammarRoot` | Rule the `grammar` starts from. Defaults to `root`; a grammar without that rule rejects with `(invalid grammar)`. |
 | `grammarLazy` | `true` applies `grammar` only after a `grammarTriggers` entry fires, as llama.cpp's lazy grammar (`llama-server`'s `grammar_lazy`) does; see [Lazy grammars](#lazy-grammars). Needs a non-empty `grammar` and at least one trigger. Omitted or `null` means `false`. |
@@ -790,6 +793,10 @@ Common `options` keys:
 | `parts` | Optional multimodal parts after a projector is loaded. Image parts require `{ type: 'image', bytes }` or `{ type: 'image', url }`; audio parts require `{ type: 'audio', samples }`, `{ type: 'audio', bytes }`, or `{ type: 'audio', url }`. `bytes` and `samples` accept an `ArrayBuffer`, any `ArrayBuffer` view, or a number array. Image `width` and `height` identify raw RGB bytes when their dimensions match the byte length. |
 | `mediaMaxPredict` | Cap for multimodal generation token count. |
 | `speculativeDecoding` | `{ strategies, ... }`: llama.cpp speculative decoding; see [Speculative decoding](#speculative-decoding). |
+
+With Mirostat, DRY or logit bias enabled, `penalty` must be from 0.001 to 100,
+`presencePenalty` from -100 to 100, and a positive `temp` from 0.000001 to
+1000000.
 
 When multimodal worker setup, restore, or completion fails with
 `ModelTransferLengthError` or a `ModelStagingError` while JS-backed staging is
@@ -909,7 +916,7 @@ getCompletionCapabilities(): Promise<CompletionCapabilities>
 
 Returns `{ presencePenalty, minP, thinkingBudget, thinkingBudgetPauseGrammar,
 thinkingBudgetMultiEnd, penaltyPromptTokens, penaltyPromptTokensWithGrammar, ignoreEos,
-typicalP, topNSigma, xtc, dynatemp,
+typicalP, topNSigma, xtc, dynatemp, mirostat, dry, logitBias,
 lazyGrammar, speculativeDecoding }`. The flags indicate whether the loaded core
 applies each `createCompletion` option. `thinkingBudgetMultiEnd` covers ordered
 natural ends and the complete forced close. `lazyGrammar`

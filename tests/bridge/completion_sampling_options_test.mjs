@@ -11,7 +11,11 @@ import { readNativeCoreSource } from './native_core_source.mjs';
 
 const coreSource = readNativeCoreSource();
 const NO_SPECULATIVE = NO_COMPLETION_CAPABILITIES.speculativeDecoding;
-const OLD_SAMPLING_SHAPE = { typicalP: false, topNSigma: false, xtc: false, dynatemp: false };
+const OLD_SAMPLING_SHAPE = {
+  typicalP: false, topNSigma: false, xtc: false, dynatemp: false,
+  mirostat: false, dry: false, logitBias: false,
+};
+const CONTROL_CAPS = { mirostat: true, dry: true, logitBias: true };
 const SUPPORTED = {
   ...OLD_SAMPLING_SHAPE,
   presencePenalty: true,
@@ -80,7 +84,7 @@ function coreCapabilityJson() {
   assert.deepEqual(strategies.map(([, name]) => name), SPECULATIVE_DECODING_STRATEGIES);
   return JSON.stringify({
     presencePenalty: true,
-    ...Object.fromEntries(Object.keys(SHAPE_CAPS).map((name) =>
+    ...Object.fromEntries(Object.keys({ ...SHAPE_CAPS, ...CONTROL_CAPS }).map((name) =>
       [name, body.includes(String.raw`\"${name}\":true`)])),
     ignoreEos: body.includes(String.raw`\"ignoreEos\":true`),
     minP: true,
@@ -533,6 +537,7 @@ const CASES = [
     const expected = {
       ...SUPPORTED,
       ...SHAPE_CAPS,
+      ...CONTROL_CAPS,
       speculativeDecoding: Object.fromEntries(
         SPECULATIVE_DECODING_STRATEGIES.map((name) => [name, name.startsWith('ngram-')]),
       ),
@@ -542,6 +547,8 @@ const CASES = [
     core._llamadart_webgpu_begin_generation_multi_end_bytes = () => 0;
     core._llamadart_webgpu_set_next_ignore_eos = () => {};
     core[`_${SHAPE_SETTER}`] = () => {};
+    core._llamadart_webgpu_set_next_sampler_controls = () => {};
+    core._llamadart_webgpu_add_next_logit_bias = () => {};
     assert.deepEqual(await bridge.getCompletionCapabilities(), expected);
   }],
 
@@ -590,18 +597,19 @@ const CASES = [
       'llama_sampler_init_temp_ext',
       'llama_sampler_init_temp(',
       'llama_sampler_init_dist',
-    ].map((name) => body.indexOf(name));
+    ].map((name) => body.lastIndexOf(name));
     assert.ok(order.every((index) => index >= 0), 'every sampler is in the chain');
     assert.deepEqual([...order].sort((a, b) => a - b), order);
   }],
 
-  ['the penalty window starts with the prompt tokens, which no other sampler sees', async () => {
+  ['only the history samplers accept prompt tokens', async () => {
     const body = functionBody('llama_sampler * create_sampler(');
     assert.match(
       body,
       /llama_sampler \* penalties = llama_sampler_init_penalties\(\s*vocab_size, 64, repeat_penalty, 0\.0f, presence_penalty\);\s*for \(const llama_token token : penalty_prompt_tokens\) \{\s*llama_sampler_accept\(penalties, token\);\s*\}\s*llama_sampler_chain_add\(sampler, penalties\);/,
     );
-    assert.equal(body.match(/llama_sampler_accept\(/g).length, 1, 'only the penalties sampler accepts prompt tokens');
+    assert.match(body, /for \(const llama_token token : penalty_prompt_tokens\) \{\s*llama_sampler_accept\(dry, token\);/);
+    assert.equal(body.match(/llama_sampler_accept\(/g).length, 2);
   }],
 
   ['a text prompt seeds the penalties whole unless a grammar is set; a media prompt seeds nothing', async () => {
@@ -629,7 +637,7 @@ const CASES = [
     assert.ok(textSeed < grammarGate);
     assert.ok(at('evaluate_prompt_tokens(prompt_tokens, true, &reused_tokens)', text) < textSeed,
       'the cached prefix is part of the seeded prompt');
-    assert.match(body.slice(create), /^g_active_sampler = create_sampler\([^;]*reasoning_budget_sampler\.release\(\),\s*penalty_prompt_tokens\);/);
+    assert.match(body.slice(create), /^g_active_sampler = create_sampler\([^;]*reasoning_budget_sampler\.release\(\),\s*penalty_prompt_tokens,\s*controls,\s*dry_breakers\);/);
     assert.equal(body.match(/penalty_prompt_tokens/g).length, 5);
   }],
 

@@ -360,6 +360,8 @@ void end_generation_state() {
   g_active_grammar_pauses_while_reasoning = true;
   g_generation_active = false;
   g_active_ignore_eos = false;
+  g_active_mirostat = false;
+  g_active_custom_penalties = false;
   g_last_piece.clear();
   g_cancel_requested = false;
   g_generation_has_qwen3_asr_audio = false;
@@ -444,6 +446,7 @@ void free_runtime() {
   g_next_grammar = grammar_request();
   g_next_ignore_eos = false;
   g_next_sampling_shape = {};
+  g_next_sampler_controls = {};
 
   clear_pending_media();
 

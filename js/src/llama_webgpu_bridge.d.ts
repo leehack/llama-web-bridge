@@ -264,10 +264,28 @@ export interface CompletionOptions {
   xtcProbability?: number;
   /** XTC candidate probability threshold, above 0 and at most 0.5. Defaults to 0.1. */
   xtcThreshold?: number;
-  /** Dynamic temperature range, at least 0. Defaults to 0 (disabled). Rejects a nonempty grammar, thinkingBudget and ignoreEos. */
+  /** Dynamic temperature range, at least 0. Defaults to 0 (disabled). Rejects a nonempty grammar, thinkingBudget, ignoreEos and logitBias token bans. */
   dynatempRange?: number;
   /** Positive exponent for dynamic temperature. Defaults to 1. */
   dynatempExponent?: number;
+  /** 1 or 2 selects that Mirostat version and replaces the distribution filters. 0 (default) disables it. */
+  mirostat?: 0 | 1 | 2;
+  /** Positive Mirostat target surprise. Defaults to 5. */
+  mirostatTau?: number;
+  /** Positive Mirostat learning rate. Defaults to 0.1. */
+  mirostatEta?: number;
+  /** DRY sequence repetition penalty multiplier, from 0 to 100. 0 (default) disables it. */
+  dryMultiplier?: number;
+  /** DRY exponential base, from 1 to 100. Defaults to 1.75. */
+  dryBase?: number;
+  /** Repeated length allowed by DRY. Defaults to 2. */
+  dryAllowedLength?: number;
+  /** DRY history window, capped at context size. Defaults to 64. */
+  dryPenaltyLastN?: number;
+  /** DRY sequence breakers. Defaults to newline, colon, double quote, and asterisk. */
+  drySequenceBreakers?: readonly string[];
+  /** Bias by vocabulary token ID, from -10000 to 10000. Negative infinity bans a token. */
+  logitBias?: Readonly<Record<number, number>>;
   /** Repetition penalty over the last 64 tokens of the prompt and this completion; the prompt counts only for a text prompt with `penaltyPromptTokens` not false and either no `grammar` string or `penaltyPromptTokensWithGrammar: true`. Defaults to 1.1; 1 disables it. */
   penalty?: number;
   /** Subtracted once from the logit of each token in the same 64-token window as `penalty`. 0, the default, disables it. A value that is not finite as a 32-bit float rejects. */
@@ -276,7 +294,7 @@ export interface CompletionOptions {
   ignoreEos?: boolean | null;
   /** `false` keeps a text prompt out of the `penalty` and `presencePenalty` window, as a `grammar` does. For a caller that drops a grammar native llamadart would keep, such as llamadart dropping a lazy tool-call grammar on a core without `lazyGrammar`, so its output matches native, which does not count the prompt with a lazy grammar. Omitted or null means true; any other non-boolean rejects. */
   penaltyPromptTokens?: boolean | null;
-  /** Explicitly seeds a text prompt into only the penalties sampler while a grammar string is attached. Grammar and reasoning samplers never accept these prompt tokens. Defaults to false; needs the loaded core's matching capability. Rejects media parts, a missing grammar, or penaltyPromptTokens: false. */
+  /** Explicitly seeds a text prompt into only the history samplers while a grammar string is attached. Grammar and reasoning samplers never accept these prompt tokens. Defaults to false; needs the loaded core's matching capability. Rejects media parts, a missing grammar, or penaltyPromptTokens: false. */
   penaltyPromptTokensWithGrammar?: boolean | null;
   /** GBNF grammar the output must match. An empty string constrains nothing. */
   grammar?: string;
@@ -345,6 +363,12 @@ export interface CompletionCapabilities {
   xtc: boolean;
   /** The loaded runtime supports `CompletionOptions.dynatempRange` and `dynatempExponent`. */
   dynatemp: boolean;
+  /** The loaded runtime supports Mirostat 1 and 2. */
+  mirostat: boolean;
+  /** The loaded runtime supports DRY repetition penalties. */
+  dry: boolean;
+  /** The loaded runtime supports per-token logit biases. */
+  logitBias: boolean;
   /** `CompletionOptions.thinkingBudget` is applied. */
   thinkingBudget: boolean;
   /** `CompletionOptions.thinkingBudget.pauseGrammar` is applied. A core without it pauses every grammar inside a reasoning block. */

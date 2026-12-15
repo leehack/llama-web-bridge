@@ -5726,6 +5726,13 @@ export class LlamaWebGpuBridgeRuntime {
       capabilities.xtc = false;
       capabilities.dynatemp = false;
     }
+    if (typeof core._llamadart_webgpu_set_next_sampler_controls !== 'function') {
+      capabilities.mirostat = false;
+      capabilities.dry = false;
+    }
+    if (typeof core._llamadart_webgpu_add_next_logit_bias !== 'function') {
+      capabilities.logitBias = false;
+    }
     return capabilities;
   }
 
@@ -5798,6 +5805,19 @@ export class LlamaWebGpuBridgeRuntime {
           ['number', 'number', 'number', 'number', 'number', 'number'],
           [typicalP, topNSigma, xtcProbability, xtcThreshold, dynatempRange, dynatempExponent],
         );
+      }
+      if (sampling.controls) {
+        const { mirostat, mirostatTau, mirostatEta, dryMultiplier, dryBase,
+          dryAllowedLength, dryPenaltyLastN, drySequenceBreakers } = sampling.controls;
+        this._core!.ccall(
+          'llamadart_webgpu_set_next_sampler_controls', null,
+          ['number', 'number', 'number', 'number', 'number', 'number', 'number', 'string'],
+          [mirostat, mirostatTau, mirostatEta, dryMultiplier, dryBase, dryAllowedLength, dryPenaltyLastN,
+            JSON.stringify(drySequenceBreakers)],
+        );
+      }
+      for (const [token, bias] of sampling.logitBias) {
+        this._core!.ccall('llamadart_webgpu_add_next_logit_bias', null, ['number', 'number'], [token, bias]);
       }
       const beginRc = Number(
         await this._core!.ccall(

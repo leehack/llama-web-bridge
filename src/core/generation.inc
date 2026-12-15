@@ -74,7 +74,7 @@ llama_sampler * active_reasoning_budget_child() {
 }
 
 // Takes ownership of reasoning_budget, which may be null. The penalty window
-// starts with penalty_prompt_tokens; no other sampler sees them.
+// starts with penalty_prompt_tokens, which only the history samplers see.
 llama_sampler * create_sampler(
     const float temp,
     const int32_t top_k,
@@ -86,7 +86,9 @@ llama_sampler * create_sampler(
     const bool ignore_eos,
     const sampling_shape & shape,
     llama_sampler * reasoning_budget,
-    const std::vector<llama_token> & penalty_prompt_tokens) {
+    const std::vector<llama_token> & penalty_prompt_tokens,
+    const sampler_controls & controls,
+    std::vector<const char *> & dry_breakers) {
   llama_sampler_ptr owned_reasoning_budget(reasoning_budget);
   llama_sampler_chain_params sparams = llama_sampler_chain_default_params();
   llama_sampler * sampler = llama_sampler_chain_init(sparams);
@@ -94,8 +96,18 @@ llama_sampler * create_sampler(
     return nullptr;
   }
 
+  const int32_t vocab_size = llama_vocab_n_tokens(g_state.vocab);
+  if (!controls.logit_bias.empty()) {
+    std::vector<llama_logit_bias> bias;
+    bias.reserve(controls.logit_bias.size());
+    for (const auto & [token, value] : controls.logit_bias) {
+      bias.push_back({token, value});
+    }
+    llama_sampler_chain_add(sampler, llama_sampler_init_logit_bias(
+        vocab_size, bias.size(), bias.data()));
+  }
+
   if (ignore_eos) {
-    const int32_t vocab_size = llama_vocab_n_tokens(g_state.vocab);
     std::vector<llama_logit_bias> bias;
     for (llama_token token = 0; token < vocab_size; ++token) {
       if (llama_vocab_is_eog(g_state.vocab, token)) {
@@ -109,7 +121,6 @@ llama_sampler * create_sampler(
   }
 
   if (repeat_penalty != 1.0f || presence_penalty != 0.0f) {
-    const int32_t vocab_size = llama_vocab_n_tokens(g_state.vocab);
     llama_sampler * penalties = llama_sampler_init_penalties(
         vocab_size, 64, repeat_penalty, 0.0f, presence_penalty);
     for (const llama_token token : penalty_prompt_tokens) {
@@ -118,8 +129,26 @@ llama_sampler * create_sampler(
     llama_sampler_chain_add(sampler, penalties);
   }
 
+  if (controls.dry_multiplier > 0.0f) {
+    llama_sampler * dry = llama_sampler_init_dry(
+        g_state.vocab, controls.dry_multiplier, controls.dry_base, controls.dry_allowed_length,
+        controls.dry_penalty_last_n, dry_breakers.data(), dry_breakers.size());
+    for (const llama_token token : penalty_prompt_tokens) {
+      llama_sampler_accept(dry, token);
+    }
+    llama_sampler_chain_add(sampler, dry);
+  }
+
   if (owned_reasoning_budget) {
     llama_sampler_chain_add(sampler, owned_reasoning_budget.release());
+  }
+
+  if (controls.mirostat != 0) {
+    llama_sampler_chain_add(sampler, llama_sampler_init_temp(temp));
+    llama_sampler_chain_add(sampler, controls.mirostat == 1
+        ? llama_sampler_init_mirostat(vocab_size, seed, controls.mirostat_tau, controls.mirostat_eta, 100)
+        : llama_sampler_init_mirostat_v2(seed, controls.mirostat_tau, controls.mirostat_eta));
+    return sampler;
   }
 
   if (shape.top_n_sigma > 0.0f) {
@@ -263,7 +292,9 @@ bool apply_generation_samplers(
 llama_token sample_next_token(const int32_t batch_index = -1) {
   const bool use_grammar = grammar_is_active();
   llama_token_data_array cur_p = {};
-  if (!apply_generation_samplers(false, cur_p, batch_index)) {
+  // A discarded pick would also update Mirostat's running surprise estimate.
+  const bool grammar_first = use_grammar && g_active_mirostat;
+  if (!apply_generation_samplers(grammar_first, cur_p, batch_index)) {
     return LLAMA_TOKEN_NULL;
   }
   if (g_active_ignore_eos && !std::isfinite(cur_p.data[cur_p.selected].logit)) {
@@ -272,22 +303,22 @@ llama_token sample_next_token(const int32_t batch_index = -1) {
   }
   llama_token token = cur_p.data[cur_p.selected].id;
 
-  if (use_grammar && !grammar_accepts_token(token)) {
+  const bool resample = use_grammar && !grammar_first && !grammar_accepts_token(token);
+  if (resample) {
     if (!apply_generation_samplers(true, cur_p, batch_index)) {
       return LLAMA_TOKEN_NULL;
     }
     token = cur_p.data[cur_p.selected].id;
-    // Every candidate is rejected only when the grammar can't be continued
-    // with this vocabulary; accepting the token would abort. A -inf pick means
-    // the sampler left no finite candidate: the grammar and the reasoning
-    // budget's forced end tag excluded each other, or a subnormal temp with no
-    // budget overflowed the scaled logits. Either way fail closed instead of
-    // emitting a token the grammar never allowed.
-    if (cur_p.data[cur_p.selected].logit == -INFINITY ||
-        !grammar_accepts_token(token)) {
-      set_error("Grammar rejected every candidate token");
-      return LLAMA_TOKEN_NULL;
-    }
+  }
+  // Accepting a rejected token would abort the Wasm core.
+  if ((grammar_first || resample) &&
+      (cur_p.data[cur_p.selected].logit == -INFINITY || !grammar_accepts_token(token))) {
+    set_error("Grammar rejected every candidate token");
+    return LLAMA_TOKEN_NULL;
+  }
+  if (g_active_custom_penalties && !std::isfinite(cur_p.data[cur_p.selected].logit)) {
+    set_error("No finite candidate remains with the configured sampler controls");
+    return LLAMA_TOKEN_NULL;
   }
 
   if (use_grammar && !accept_generation_grammar(token)) {
@@ -550,11 +581,108 @@ bool validate_sampling_shape(const sampling_shape & shape, float temp, bool has_
              !(temp <= 1e6f && temp - shape.dynatemp_range >= 0.01f)) {
     set_error("dynatempRange requires temp at most 1000000 and temp minus dynatempRange at least 0.01");
   } else if (shape.dynatemp_range > 0.0f && has_mask) {
-    set_error("dynatempRange cannot be combined with a nonempty grammar, thinkingBudget, or ignoreEos");
+    set_error("dynatempRange cannot be combined with a nonempty grammar, thinkingBudget, ignoreEos, or a logitBias token ban");
   } else {
     return true;
   }
   return false;
+}
+
+bool validate_sampler_controls(
+    sampler_controls & controls, const sampling_shape & shape, float temp,
+    float repeat_penalty, float presence_penalty, bool has_grammar, bool has_budget,
+    bool ignore_eos, bool & bans_tokens, std::vector<std::string> & dry_breakers) {
+  const auto & s = controls;
+  if (s.mirostat < 0 || s.mirostat > 2 ||
+      !(std::isfinite(s.mirostat_tau) && s.mirostat_tau > 0.0f) ||
+      !(std::isfinite(s.mirostat_eta) && s.mirostat_eta > 0.0f) ||
+      (s.mirostat == 0 && (s.mirostat_tau != 5.0f || s.mirostat_eta != 0.1f))) {
+    set_error("Invalid mirostat, mirostatTau or mirostatEta");
+    return false;
+  }
+  if (s.mirostat != 0 && !(temp > 0.0f && shape.typical_p == 1.0f &&
+                           shape.top_n_sigma == -1.0f && shape.xtc_probability == 0.0f &&
+                           shape.dynatemp_range == 0.0f)) {
+    set_error("mirostat requires positive temp and replaces typicalP, topNSigma, XTC, and dynatemp");
+    return false;
+  }
+  if (s.mirostat == 0 && s.dry_multiplier == 0.0f && s.logit_bias.empty()) {
+    return true;
+  }
+  // Bound float32 logit arithmetic when custom controls can mask candidates.
+  if (!std::isfinite(temp) || (temp > 0.0f && !(temp >= 1e-6f && temp <= 1e6f)) ||
+      !(repeat_penalty >= 0.001f && repeat_penalty <= 100.0f) ||
+      std::abs(presence_penalty) > 100.0f) {
+    set_error("Invalid temp, penalty or presencePenalty for sampler controls");
+    return false;
+  }
+
+  const int32_t vocab_size = llama_vocab_n_tokens(g_state.vocab);
+  int32_t masked = 0;
+  for (const auto & [token, value] : s.logit_bias) {
+    if (token < 0 || token >= vocab_size || (value != -INFINITY && !(value >= -10000.0f && value <= 10000.0f))) {
+      set_error("logitBias requires a token ID in the loaded vocabulary and a bias from -10000 to 10000 or negative infinity");
+      return false;
+    }
+    if (value == -INFINITY) ++masked;
+  }
+  bans_tokens = masked > 0;
+  if (bans_tokens && (has_grammar || has_budget)) {
+    set_error("logitBias cannot ban tokens with a nonempty grammar or thinkingBudget");
+    return false;
+  }
+  if (ignore_eos) {
+    for (llama_token token = 0; token < vocab_size; ++token) {
+      if (!llama_vocab_is_eog(g_state.vocab, token)) continue;
+      const auto it = s.logit_bias.find(token);
+      if (it == s.logit_bias.end() || it->second != -INFINITY) ++masked;
+    }
+  }
+  if (masked == vocab_size) {
+    set_error("logitBias and runtime suppression leave no token to sample");
+    return false;
+  }
+  if (s.dry_multiplier == 0.0f) {
+    return true;
+  }
+  controls.dry_penalty_last_n = std::min(s.dry_penalty_last_n, static_cast<int32_t>(g_state.n_ctx));
+  if (!(s.dry_multiplier > 0.0f && s.dry_multiplier <= 100.0f &&
+        s.dry_base >= 1.0f && s.dry_base <= 100.0f) ||
+      s.dry_allowed_length < 0 || s.dry_allowed_length >= s.dry_penalty_last_n) {
+    set_error("Invalid DRY settings: dryAllowedLength must be smaller than the effective dryPenaltyLastN window");
+    return false;
+  }
+  const auto parsed = nlohmann::json::parse(s.dry_breakers_json, nullptr, false);
+  if (!parsed.is_array() || parsed.size() > 64) {
+    set_error("drySequenceBreakers requires an array of at most 64 strings");
+    return false;
+  }
+  for (const auto & item : parsed) {
+    const auto * breaker = item.get_ptr<const std::string *>();
+    if (breaker == nullptr || breaker->empty() || breaker->size() > 40 || breaker->find('\0') != std::string::npos) {
+      set_error("drySequenceBreakers requires nonempty strings of at most 40 UTF-8 bytes without NUL");
+      return false;
+    }
+    dry_breakers.push_back(*breaker);
+  }
+  if (has_grammar || has_budget || masked > 0) {
+    const int32_t remaining = has_grammar || has_budget ? 1 : vocab_size - masked;
+    const int32_t pairs = remaining / 2;
+    // As in native llamadart, each distinct continuation needs its own shift;
+    // every second match must start at least one repeat length further back.
+    const int32_t max_repeat = std::min(s.dry_penalty_last_n - remaining,
+        (s.dry_penalty_last_n - pairs - remaining % 2) / (pairs + 1));
+    const int32_t exponent = max_repeat - s.dry_allowed_length;
+    if (exponent >= 0) {
+      const double penalty = s.dry_multiplier * std::pow(static_cast<double>(s.dry_base), exponent);
+      const double scale = temp > 0.0f ? std::min(temp, 1.0f) : 1.0f;
+      if (2 * penalty / scale > std::numeric_limits<float>::max()) {
+        set_error("dryMultiplier can leave no finite candidate with grammar, thinkingBudget or token bans");
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 int32_t begin_generation_impl(
@@ -587,6 +715,8 @@ int32_t begin_generation_impl(
   g_next_grammar = grammar_request();
   const bool ignore_eos = g_next_ignore_eos;
   g_next_ignore_eos = false;
+  auto controls = std::move(g_next_sampler_controls);
+  g_next_sampler_controls = {};
   const sampling_shape shape = g_next_sampling_shape;
   g_next_sampling_shape = {};
   if (g_generation_active) {
@@ -656,8 +786,13 @@ int32_t begin_generation_impl(
   }
 
   const bool has_reasoning_budget = thinking_start_tag != nullptr;
-  if (!validate_sampling_shape(shape, temp,
-          ignore_eos || has_reasoning_budget || (grammar != nullptr && grammar[0] != '\0'))) {
+  const bool has_grammar = grammar != nullptr && grammar[0] != '\0';
+  bool bans_tokens = false;
+  std::vector<std::string> dry_breaker_storage;
+  if (!validate_sampler_controls(controls, shape, temp, repeat_penalty, presence_penalty,
+          has_grammar, has_reasoning_budget, ignore_eos, bans_tokens, dry_breaker_storage) ||
+      !validate_sampling_shape(shape, temp,
+          ignore_eos || has_reasoning_budget || has_grammar || bans_tokens)) {
     return -2;
   }
   reasoning_budget_ends natural_ends;
@@ -825,13 +960,17 @@ int32_t begin_generation_impl(
     penalty_prompt_tokens = std::move(prompt_tokens);
   }
 
-  // Only mode 2 opts a grammar into prompt penalties. create_sampler seeds
-  // the penalties sampler alone, so prompt triggers never activate grammar.
+  // Only mode 2 opts a grammar into prompt penalties. Seeding only the
+  // history samplers keeps prompt triggers from activating the grammar.
   if ((grammar != nullptr && prompt_penalty_mode != 2) ||
       prompt_penalty_mode == 1) {
     penalty_prompt_tokens.clear();
   }
 
+  std::vector<const char *> dry_breakers;
+  for (const auto & breaker : dry_breaker_storage) {
+    dry_breakers.push_back(breaker.c_str());
+  }
   llama_sampler * reasoning_budget_ptr = reasoning_budget_sampler.get();
   g_active_sampler = create_sampler(
       temp,
@@ -844,7 +983,9 @@ int32_t begin_generation_impl(
       ignore_eos,
       shape,
       reasoning_budget_sampler.release(),
-      penalty_prompt_tokens);
+      penalty_prompt_tokens,
+      controls,
+      dry_breakers);
   if (g_active_sampler == nullptr) {
     free_speculative_session();
     set_error("Failed to initialize sampler chain");
@@ -857,6 +998,8 @@ int32_t begin_generation_impl(
   g_active_grammar_lazy = g_active_grammar != nullptr && grammar_options.lazy;
   g_active_grammar_pauses_while_reasoning = grammar_options.pause_while_reasoning;
   g_active_ignore_eos = ignore_eos;
+  g_active_mirostat = controls.mirostat != 0;
+  g_active_custom_penalties = controls.dry_multiplier > 0.0f || !controls.logit_bias.empty();
   g_generation_active = true;
   return 0;
 }
