@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Run the llama.cpp WebGPU core on Chromium 134-143, which has `subgroups` but not WGSL `subgroup_id`, by using the non-subgroup shaders there instead of aborting (#440).
+
 ## v0.1.104 - 2026-12-15
 
 - Remove Asyncify instrumentation from graph construction, the CPU kernels, the tokenizer, grammar and JSON code, log sinks and musl printf in every Wasm core through a reviewed `ASYNCIFY_REMOVE` list checked by `scripts/build/verify_asyncify_remove.mjs`, which CI and candidate builds run on every core. The four cores shrink by 12.7–13.7% raw and 12.0–12.9% gzipped, with unchanged throughput (#334).

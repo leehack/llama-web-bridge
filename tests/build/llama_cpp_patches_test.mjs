@@ -365,6 +365,40 @@ test('the carried mtmd patch defers the resize destination allocation', (t) => {
   assert.ok(text.includes(entry.wasm_marker));
 });
 
+test('the carried subgroup_id patch applies after the upload patch and gates subgroups on both features', (t) => {
+  const patchDir = path.join(root, 'patches/llama.cpp');
+  const files = ['0001-webgpu-weight-upload-batching.patch', '0005-webgpu-require-subgroup-id.patch'];
+  const entries = files.map((file) => loadSeries(patchDir).find((patch) => patch.file === file));
+  assert.equal(entries[1]?.target, 'ggml-webgpu');
+  assert.equal(entries[1].upstream_fix, 'wgpu::WGSLLanguageFeatureName::SubgroupId');
+  verifyReleaseLinks(patchDir);
+
+  const upstream = mkdtempSync(path.join(tmpdir(), 'llama-cpp-subgroup-upstream-'));
+  t.after(() => rmSync(upstream, { recursive: true, force: true }));
+  const target = path.join(upstream, 'ggml/src/ggml-webgpu/ggml-webgpu.cpp');
+  mkdirSync(path.dirname(target), { recursive: true });
+  const patches = path.join(upstream, 'patches');
+  mkdirSync(patches);
+  for (const file of files) writeFileSync(path.join(patches, file), readFileSync(path.join(patchDir, file)));
+  writeFileSync(path.join(patches, 'series.json'), JSON.stringify({ patches: entries }));
+  const source = files.flatMap((file) => readFileSync(path.join(patchDir, file), 'utf8')
+    .split('\n@@ ').slice(1)
+    .flatMap((hunk) => hunk.split('\n').slice(1).filter((line) => /^[ -]/.test(line)).map((line) => line.slice(1))))
+    .join('\n') + '\n';
+  writeFileSync(target, source);
+
+  const { applied } = applySeries(upstream, patches);
+  assert.deepEqual(applied.map(({ file }) => file), files);
+  const { text } = applied[1];
+  assert.match(text, /HasWGSLLanguageFeature\(\s*wgpu::WGSLLanguageFeatureName::SubgroupId\)/);
+  assert.match(text, /capabilities\.supports_subgroups = has_subgroups && has_subgroup_id;/);
+  assert.match(text, /WGSLLanguageFeatureName::Packed4x8IntegerDotProduct/);
+  assert.ok(text.includes(entries[1].wasm_marker));
+
+  writeFileSync(target, source + '// wgpu::WGSLLanguageFeatureName::SubgroupId\n');
+  assert.deepEqual(applySeries(upstream, patches).applied.map(({ file }) => file), [files[0]]);
+});
+
 test('a replaced llama.cpp source keeps its compile options and stays out of unity builds', () => {
   const cmake = readFileSync(path.join(root, 'CMakeLists.txt'), 'utf8');
   assert.match(cmake, /get_target_property\(llama_sources llama SOURCES\)\s+set\(patched "\$\{CMAKE_CURRENT_BINARY_DIR\}\/llama\.cpp-patched\/src\/\$\{filename\}"\)\s+if \("\$\{patched\}" IN_LIST llama_sources\)\s+set\(source "\$\{patched\}"\)/);
