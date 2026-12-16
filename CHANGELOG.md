@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.1.105 - 2026-12-16
+
 - Run the llama.cpp WebGPU core on Chromium 134-143, which has `subgroups` but not WGSL `subgroup_id`, by using the non-subgroup shaders there instead of aborting (#440).
 
 ## v0.1.104 - 2026-12-15
