@@ -1,0 +1,239 @@
+#!/usr/bin/env node
+// Real-model WebGPU smoke for browsers with the `subgroups` adapter feature but
+// without the WGSL `subgroup_id` language feature.
+
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import process from 'node:process';
+
+import {
+  copyBridgeArtifacts,
+  copyMemory64Artifacts,
+  ensure,
+  env,
+  isDirectory,
+  parseSmokeArgs,
+  resolvePath,
+  resolvePinnedModel,
+  runMain,
+  runPollingPlaywright,
+  stageFile,
+  webGpuLaunchArgs,
+  withServer,
+  withTempDir,
+  writeStdout,
+} from './support.mjs';
+
+const DESCRIPTION = 'Real-model WebGPU smoke with and without the WGSL subgroup_id language feature.';
+const MODEL_FILENAME = 'subgroup-id-smoke-model.gguf';
+const PROBE_FILENAME = 'subgroup-probe.js';
+const CHANNEL = 'subgroup-id-smoke';
+const RUNTIME_MODES = Object.freeze(['direct', 'worker']);
+const MEMORY_MODES = Object.freeze(['wasm32', 'wasm64']);
+const FEATURE_CASES = Object.freeze(['no-subgroup-id', 'native']);
+export const SUBGROUP_WGSL = /\benable\s+subgroups\b|\bsubgroup_id\b|\bnum_subgroups\b/;
+
+// Imported first by the page and by the bridge worker, which creates its own
+// GPU objects out of reach of Playwright's init scripts.
+export function renderProbe(hideSubgroupId) {
+  return `
+const channel = new BroadcastChannel('${CHANNEL}');
+const gpu = navigator.gpu;
+if (gpu) {
+  const native = [...gpu.wgslLanguageFeatures];
+  globalThis.__nativeSubgroupId = native.includes('subgroup_id');
+  if (${hideSubgroupId}) {
+    Object.defineProperty(gpu, 'wgslLanguageFeatures', {
+      value: new Set(native.filter((name) => name !== 'subgroup_id')),
+    });
+  }
+  const requestDevice = GPUAdapter.prototype.requestDevice;
+  GPUAdapter.prototype.requestDevice = async function (...args) {
+    const device = await requestDevice.apply(this, args);
+    device.addEventListener('uncapturederror', (event) => channel.postMessage({ error: event.error.message }));
+    device.lost.then((info) => {
+      if (info.reason !== 'destroyed') channel.postMessage({ error: 'device lost: ' + info.message });
+    });
+    return device;
+  };
+  const createShaderModule = GPUDevice.prototype.createShaderModule;
+  GPUDevice.prototype.createShaderModule = function (descriptor) {
+    const module = createShaderModule.call(this, descriptor);
+    channel.postMessage({ subgroup: ${SUBGROUP_WGSL}.test(descriptor.code) });
+    module.getCompilationInfo().then((info) => {
+      for (const message of info.messages) {
+        if (message.type === 'error') channel.postMessage({ error: message.message });
+      }
+    });
+    return module;
+  };
+}
+`;
+}
+
+export function renderHarness(runtimeMode, memoryMode) {
+  return `
+<!doctype html>
+<meta charset="utf-8">
+<title>llama-web-bridge subgroup_id smoke</title>
+<script type="module">
+import '/${PROBE_FILENAME}';
+const shaders = { total: 0, subgroup: 0 };
+const deviceErrors = [];
+let abort;
+const aborted = new Promise((_, reject) => { abort = reject; });
+aborted.catch(() => {});
+// An aborted core can leave its pending calls unsettled.
+const settle = (promise) => Promise.race([promise, aborted]);
+new BroadcastChannel('${CHANNEL}').onmessage = ({ data }) => {
+  if (data.error !== undefined) {
+    deviceErrors.push(data.error);
+    abort(new Error('device error: ' + data.error));
+  } else {
+    shaders.total += 1;
+    if (data.subgroup) shaders.subgroup += 1;
+  }
+};
+const result = { ok: false, shaders, deviceErrors };
+let bridge = null;
+try {
+  const adapter = await navigator.gpu?.requestAdapter();
+  result.adapterSubgroups = Boolean(adapter?.features.has('subgroups'));
+  result.nativeSubgroupId = Boolean(globalThis.__nativeSubgroupId);
+  result.userAgent = navigator.userAgent;
+  const { LlamaWebGpuBridge } = await import('/llama_webgpu_bridge.js');
+  bridge = new LlamaWebGpuBridge({
+    disableWorker: ${runtimeMode === 'direct'},
+    preferMemory64: ${memoryMode === 'wasm64'},
+  });
+  window.__smokeStage = 'load';
+  await settle(bridge.loadModelFromUrl('/${MODEL_FILENAME}', {
+    nCtx: 512, nThreads: 2, nGpuLayers: 99, useCache: false, forceRemoteFetchBackend: false,
+  }));
+  const complete = () => settle(bridge.createCompletion('The capital of France is', {
+    nPredict: 16, temp: 0, topK: 1, seed: 1, reusePromptPrefix: false, tokenEventEncoding: 'text',
+  }));
+  window.__smokeStage = 'complete';
+  result.outputs = [await complete(), await complete()];
+  result.backend = bridge.getBackendName();
+  const metadata = bridge.getModelMetadata();
+  result.coreVariant = metadata['llamadart.webgpu.core_variant'] ?? null;
+  result.execution = metadata['llamadart.webgpu.execution'] ?? null;
+  result.workerFallbackReason = metadata['llamadart.webgpu.worker_fallback_reason'] ?? null;
+  result.ok = true;
+} catch (error) {
+  result.error = String(error?.message ?? error);
+} finally {
+  await Promise.race([
+    bridge?.dispose().catch(() => {}),
+    new Promise((resolve) => setTimeout(resolve, 5000)),
+  ]);
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  window.__smokeResult = result;
+}
+</script>
+`;
+}
+
+export function validateRun(run) {
+  const { featureCase, runtimeMode, memoryMode, result } = run;
+  const failures = [];
+  const check = (condition, message) => {
+    if (!condition) failures.push(`${featureCase} ${runtimeMode}: ${message}`);
+  };
+  check(result.adapterSubgroups === true, 'the adapter lacks the subgroups feature');
+  check(result.ok === true, `harness failed: ${result.error}`);
+  check(result.deviceErrors?.length === 0, `device errors: ${result.deviceErrors?.slice(0, 3).join(' | ')}`);
+  if (result.ok !== true) return failures;
+  check(result.coreVariant === memoryMode, `loaded the ${result.coreVariant} core`);
+  check(result.backend.includes('WebGPU'), `GPU is not active: ${result.backend}`);
+  check(result.execution === (runtimeMode === 'worker' ? 'worker' : 'main-thread'), `ran as ${result.execution}`);
+  check(!result.workerFallbackReason, `worker fell back: ${result.workerFallbackReason}`);
+  check(result.outputs[0].length > 0, 'empty completion');
+  check(result.outputs[0] === result.outputs[1], 'completions differ between runs');
+  check(result.shaders.total > 0, 'no shader modules were recorded');
+  if (featureCase === 'native' && result.nativeSubgroupId) {
+    check(result.shaders.subgroup > 0, 'no subgroup shaders although the browser has subgroup_id');
+  } else {
+    check(result.shaders.subgroup === 0, `${result.shaders.subgroup} shaders use subgroups without subgroup_id`);
+  }
+  return failures;
+}
+
+export function parseArgs(argv) {
+  return parseSmokeArgs(argv, {
+    prog: 'subgroup_id.mjs',
+    description: DESCRIPTION,
+    options: [
+      { flag: '--dist-dir', type: 'path', default: () => env.path('BRIDGE_DIST_DIR', 'dist') },
+      { flag: '--model-path', type: 'path', default: () => env.optionalPath('LLAMA_WEBGPU_MULTIMODAL_MODEL_PATH') },
+      { flag: '--model-url', type: 'string', default: () => env.string('LLAMA_WEBGPU_MULTIMODAL_MODEL_URL') },
+      { flag: '--model-sha256', type: 'string', default: () => env.string('LLAMA_WEBGPU_MULTIMODAL_MODEL_SHA256') },
+      {
+        flag: '--model-cache-dir',
+        type: 'path',
+        default: () => env.path('LLAMA_WEBGPU_MULTIMODAL_MODEL_CACHE', '~/.cache/llama-web-bridge/multimodal-smoke-models'),
+      },
+      { flag: '--memory-mode', type: 'string', choices: MEMORY_MODES, default: () => 'wasm32' },
+      {
+        flag: '--browser-executable',
+        type: 'path',
+        default: () => null,
+        help: 'Chromium executable; defaults to the Playwright headless shell.',
+      },
+      { flag: '--timeout-ms', type: 'int', default: () => 600000 },
+      { flag: '--artifacts-dir', type: 'path', default: () => null },
+    ],
+  });
+}
+
+export async function main(argv = process.argv.slice(2)) {
+  const args = parseArgs(argv);
+  const distDir = resolvePath(args.distDir);
+  ensure(isDirectory(distDir), `dist directory does not exist: ${distDir}`);
+  const artifactsDir = args.artifactsDir !== null ? resolvePath(args.artifactsDir) : null;
+  const model = await resolvePinnedModel(args);
+  const { chromium } = await import('playwright');
+  const launchBrowser = () => chromium.launch({
+    args: webGpuLaunchArgs(),
+    ...(args.browserExecutable !== null && { executablePath: resolvePath(args.browserExecutable) }),
+  });
+
+  const runs = await withTempDir('subgroup-id-smoke-', async (webRoot) => {
+    await copyBridgeArtifacts(distDir, webRoot);
+    if (args.memoryMode === 'wasm64') await copyMemory64Artifacts(distDir, webRoot);
+    await stageFile(model, path.join(webRoot, MODEL_FILENAME));
+    const workerPath = path.join(webRoot, 'llama_webgpu_bridge_worker.js');
+    await fsp.writeFile(workerPath, `import './${PROBE_FILENAME}';\n${await fsp.readFile(workerPath, 'utf8')}`);
+    return withServer(webRoot, async (url) => {
+      const results = [];
+      for (const featureCase of FEATURE_CASES) {
+        const hide = featureCase === 'no-subgroup-id';
+        await fsp.writeFile(path.join(webRoot, PROBE_FILENAME), renderProbe(hide));
+        for (const runtimeMode of RUNTIME_MODES) {
+          await fsp.writeFile(path.join(webRoot, 'index.html'), renderHarness(runtimeMode, args.memoryMode));
+          const result = await runPollingPlaywright(url, args.timeoutMs, artifactsDir, {
+            artifactPrefix: `subgroup-id-${featureCase}-${runtimeMode}`,
+            stageMarker: 'SUBGROUP_STAGE',
+            stagePrefix: `${featureCase} ${runtimeMode}`,
+            launchBrowser,
+          });
+          delete result.console;
+          results.push({ featureCase, runtimeMode, memoryMode: args.memoryMode, result });
+        }
+      }
+      return results;
+    });
+  });
+
+  writeStdout(`${JSON.stringify(runs, null, 2)}\n`);
+  const failures = runs.flatMap(validateRun);
+  const outputs = new Set(runs.map(({ result }) => result.outputs?.[0]));
+  if (failures.length === 0 && outputs.size !== 1) {
+    failures.push(`completions differ across runs: ${JSON.stringify([...outputs])}`);
+  }
+  for (const failure of failures) process.stderr.write(`subgroup_id browser smoke: ${failure}\n`);
+  return failures.length ? 1 : 0;
+}
+
+if (import.meta.main) await runMain('subgroup_id', main);

@@ -81,6 +81,7 @@ The scripts below live in `scripts/smoke/` unless a different path is shown.
 | Speech recognition or synthesis | `speech_to_text.mjs` and `text_to_speech.mjs` individually |
 | Decision heads | `decision.mjs` with a Laya encoder, head, and reference fixture |
 | LoRA adapters | `lora_adapter.mjs` with its default base model and adapter |
+| WebGPU subgroup use or carried `ggml-webgpu` device patches | `subgroup_id.mjs` on a WebGPU host |
 | Image generation entry or SD core | `image_generation.mjs`; add `--gpu --full-vae` and the native reference images on a host with a `shader-f16` adapter |
 
 - For pthread changes, test a BERT-class encoder in isolated Chromium on a host

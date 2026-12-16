@@ -472,6 +472,23 @@ The repair applies only to the affected guard and leaves the checkout untouched.
 [the CMake repair](cmake/embedding_mode_reserve.cmake) and
 [llamadart-native #114](https://github.com/leehack/llamadart-native/issues/114).
 
+### WebGPU without `subgroup_id`
+
+For changes to the WebGPU backend's subgroup use, load the multimodal smoke
+model with full GPU offload, once with the WGSL `subgroup_id` language feature
+hidden and once as the browser reports it, through direct and worker runtimes.
+It needs an adapter with `subgroups`, so it is a local check:
+
+```bash
+node scripts/smoke/subgroup_id.mjs \
+  --dist-dir "$OUT_DIR" \
+  --model-path /path/to/Qwen3.5-0.8B-Q4_K_M.gguf \
+  --model-sha256 "$LLAMA_WEBGPU_MULTIMODAL_MODEL_SHA256" \
+  --artifacts-dir /tmp/llama-web-bridge-subgroup-id-smoke
+```
+
+Pass `--browser-executable` to run a Chromium 134-143 build.
+
 ### npm bundler packaging
 
 Use a dist with all four cores, the SD core, and the state-smoke model

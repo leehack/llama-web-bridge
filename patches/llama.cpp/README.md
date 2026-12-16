@@ -72,3 +72,13 @@ until the resize dimensions pass validation. This keeps a rejected resize from
 leaving its destination buffer in the Wasm heap when a preprocessor frame is
 skipped during exception handling. Retire it when upstream defers the
 allocation or validates the dimensions before allocating in `img_tool::resize`.
+
+## WebGPU subgroup_id support
+
+`0005-webgpu-require-subgroup-id.patch` uses subgroup shaders only when the
+browser has both the adapter `subgroups` feature and the WGSL `subgroup_id`
+language feature. Chromium 134-143 have only the former, and the core aborted
+while parsing shaders that use `@builtin(subgroup_id)`. The fallback shaders
+need neither. Retire it when upstream checks
+`wgpu::WGSLLanguageFeatureName::SubgroupId`; `upstream_fix` then skips the
+carry.
