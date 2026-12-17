@@ -472,12 +472,18 @@ The repair applies only to the affected guard and leaves the checkout untouched.
 [the CMake repair](cmake/embedding_mode_reserve.cmake) and
 [llamadart-native #114](https://github.com/leehack/llamadart-native/issues/114).
 
-### WebGPU without `subgroup_id`
+### WebGPU without `subgroup_id` or with a 4 GiB buffer limit
 
-For changes to the WebGPU backend's subgroup use, load the multimodal smoke
-model with full GPU offload, once with the WGSL `subgroup_id` language feature
-hidden and once as the browser reports it, through direct and worker runtimes.
-It needs an adapter with `subgroups`, so it is a local check:
+For changes to the WebGPU backend's subgroup use or buffer limit, load the
+multimodal smoke model with full GPU offload, once with the WGSL `subgroup_id`
+language feature hidden and once as the browser reports it, through direct and
+worker runtimes. Two more cases override `maxBufferSize` to 4,294,967,296, as
+Chromium 141 reports it, and to 4,294,967,292, as later Chromium builds do. The
+first may not create more storage buffers than the second (wasm32 cores wrap
+the larger limit to 0 without carried patch `0006`, which gives every tensor its
+own buffer). `--case <name>` runs one case; `--case max-buffer-4g` alone skips
+the buffer-count comparison because its control case is absent. It needs an
+adapter with `subgroups`, so it is a local check:
 
 ```bash
 node scripts/smoke/subgroup_id.mjs \

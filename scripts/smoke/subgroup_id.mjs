@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Real-model WebGPU smoke for browsers with the `subgroups` adapter feature but
-// without the WGSL `subgroup_id` language feature.
+// without the WGSL `subgroup_id` language feature, or whose adapter reports a
+// 2^32 `maxBufferSize` (#448).
 
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -24,18 +25,28 @@ import {
   writeStdout,
 } from './support.mjs';
 
-const DESCRIPTION = 'Real-model WebGPU smoke with and without the WGSL subgroup_id language feature.';
+const DESCRIPTION = 'Real-model WebGPU smoke with and without the WGSL subgroup_id language feature, and with a 2^32 maxBufferSize.';
 const MODEL_FILENAME = 'subgroup-id-smoke-model.gguf';
 const PROBE_FILENAME = 'subgroup-probe.js';
 const CHANNEL = 'subgroup-id-smoke';
 const RUNTIME_MODES = Object.freeze(['direct', 'worker']);
 const MEMORY_MODES = Object.freeze(['wasm32', 'wasm64']);
-const FEATURE_CASES = Object.freeze(['no-subgroup-id', 'native']);
+const GIB_4 = 4294967296;
+export const CASES = Object.freeze({
+  'no-subgroup-id': { hideSubgroupId: true, maxBufferSize: null },
+  native: { hideSubgroupId: false, maxBufferSize: null },
+  'max-buffer-4g': { hideSubgroupId: false, maxBufferSize: GIB_4 },
+  'max-buffer-4g-minus-4': { hideSubgroupId: false, maxBufferSize: GIB_4 - 4 },
+});
+const FEATURE_CASES = Object.freeze(Object.keys(CASES));
+const STORAGE_BUFFER_USAGE = 0x80;
+const BUFFER_COUNT_SLACK = 8;
 export const SUBGROUP_WGSL = /\benable\s+subgroups\b|\bsubgroup_id\b|\bnum_subgroups\b/;
 
 // Imported first by the page and by the bridge worker, which creates its own
-// GPU objects out of reach of Playwright's init scripts.
-export function renderProbe(hideSubgroupId) {
+// GPU objects out of reach of Playwright's init scripts. The core is told the
+// overridden limit, while device creation requests only what the adapter has.
+export function renderProbe({ hideSubgroupId, maxBufferSize }) {
   return `
 const channel = new BroadcastChannel('${CHANNEL}');
 const gpu = navigator.gpu;
@@ -47,14 +58,42 @@ if (gpu) {
       value: new Set(native.filter((name) => name !== 'subgroup_id')),
     });
   }
+  const requestAdapter = GPU.prototype.requestAdapter;
+  GPU.prototype.requestAdapter = async function (...args) {
+    const adapter = await requestAdapter.apply(this, args);
+    if (adapter && ${maxBufferSize}) {
+      const real = adapter.limits;
+      Object.defineProperty(adapter, 'limits', {
+        value: new Proxy(real, {
+          get(target, name) {
+            if (name === 'maxBufferSize') return ${maxBufferSize};
+            const value = Reflect.get(target, name, target);
+            return typeof value === 'function' ? value.bind(target) : value;
+          },
+        }),
+      });
+      Object.defineProperty(adapter, '__realMaxBufferSize', { value: real.maxBufferSize });
+    }
+    if (adapter) channel.postMessage({ maxBufferSize: adapter.limits.maxBufferSize });
+    return adapter;
+  };
   const requestDevice = GPUAdapter.prototype.requestDevice;
-  GPUAdapter.prototype.requestDevice = async function (...args) {
-    const device = await requestDevice.apply(this, args);
+  GPUAdapter.prototype.requestDevice = async function (descriptor, ...rest) {
+    const limits = descriptor?.requiredLimits;
+    if (limits && this.__realMaxBufferSize !== undefined && limits.maxBufferSize > this.__realMaxBufferSize) {
+      descriptor = { ...descriptor, requiredLimits: { ...limits, maxBufferSize: this.__realMaxBufferSize } };
+    }
+    const device = await requestDevice.call(this, descriptor, ...rest);
     device.addEventListener('uncapturederror', (event) => channel.postMessage({ error: event.error.message }));
     device.lost.then((info) => {
       if (info.reason !== 'destroyed') channel.postMessage({ error: 'device lost: ' + info.message });
     });
     return device;
+  };
+  const createBuffer = GPUDevice.prototype.createBuffer;
+  GPUDevice.prototype.createBuffer = function (descriptor) {
+    channel.postMessage({ buffer: Boolean(descriptor.usage & ${STORAGE_BUFFER_USAGE}) });
+    return createBuffer.call(this, descriptor);
   };
   const createShaderModule = GPUDevice.prototype.createShaderModule;
   GPUDevice.prototype.createShaderModule = function (descriptor) {
@@ -79,6 +118,8 @@ export function renderHarness(runtimeMode, memoryMode) {
 <script type="module">
 import '/${PROBE_FILENAME}';
 const shaders = { total: 0, subgroup: 0 };
+const buffers = { total: 0, storage: 0 };
+const limits = [];
 const deviceErrors = [];
 let abort;
 const aborted = new Promise((_, reject) => { abort = reject; });
@@ -89,12 +130,17 @@ new BroadcastChannel('${CHANNEL}').onmessage = ({ data }) => {
   if (data.error !== undefined) {
     deviceErrors.push(data.error);
     abort(new Error('device error: ' + data.error));
+  } else if (data.maxBufferSize !== undefined) {
+    limits.push(data.maxBufferSize);
+  } else if (data.buffer !== undefined) {
+    buffers.total += 1;
+    if (data.buffer) buffers.storage += 1;
   } else {
     shaders.total += 1;
     if (data.subgroup) shaders.subgroup += 1;
   }
 };
-const result = { ok: false, shaders, deviceErrors };
+const result = { ok: false, shaders, buffers, limits, deviceErrors };
 let bridge = null;
 try {
   const adapter = await navigator.gpu?.requestAdapter();
@@ -152,10 +198,33 @@ export function validateRun(run) {
   check(result.outputs[0].length > 0, 'empty completion');
   check(result.outputs[0] === result.outputs[1], 'completions differ between runs');
   check(result.shaders.total > 0, 'no shader modules were recorded');
-  if (featureCase === 'native' && result.nativeSubgroupId) {
+  if (featureCase !== 'no-subgroup-id' && result.nativeSubgroupId) {
     check(result.shaders.subgroup > 0, 'no subgroup shaders although the browser has subgroup_id');
   } else {
     check(result.shaders.subgroup === 0, `${result.shaders.subgroup} shaders use subgroups without subgroup_id`);
+  }
+  const { maxBufferSize } = CASES[featureCase];
+  if (maxBufferSize !== null) {
+    check(result.limits.includes(maxBufferSize), `the adapter did not report maxBufferSize ${maxBufferSize}: ${JSON.stringify(result.limits)}`);
+  }
+  return failures;
+}
+
+// Chromium 141's 2^32 limit wraps to 0 in a 32-bit core; every tensor then gets
+// its own storage buffer, where the 2^32 - 4 limit of later Chromium builds
+// shares them.
+export function validateBufferCounts(runs) {
+  const failures = [];
+  const storage = (featureCase, runtimeMode, memoryMode) => runs.find((run) => run.featureCase === featureCase
+    && run.runtimeMode === runtimeMode && run.memoryMode === memoryMode)?.result.buffers?.storage;
+  for (const { featureCase, runtimeMode, memoryMode } of runs) {
+    if (featureCase !== 'max-buffer-4g') continue;
+    const limited = storage('max-buffer-4g', runtimeMode, memoryMode);
+    const control = storage('max-buffer-4g-minus-4', runtimeMode, memoryMode);
+    if (control === undefined || limited === undefined) continue;
+    if (!(limited <= control + Math.max(BUFFER_COUNT_SLACK, Math.ceil(control / 10)))) {
+      failures.push(`max-buffer-4g ${runtimeMode}: ${limited} storage buffers against ${control} with the 2^32 - 4 limit`);
+    }
   }
   return failures;
 }
@@ -175,6 +244,7 @@ export function parseArgs(argv) {
         default: () => env.path('LLAMA_WEBGPU_MULTIMODAL_MODEL_CACHE', '~/.cache/llama-web-bridge/multimodal-smoke-models'),
       },
       { flag: '--memory-mode', type: 'string', choices: MEMORY_MODES, default: () => 'wasm32' },
+      { flag: '--case', type: 'string', choices: ['all', ...FEATURE_CASES], default: () => 'all' },
       {
         flag: '--browser-executable',
         type: 'path',
@@ -207,9 +277,8 @@ export async function main(argv = process.argv.slice(2)) {
     await fsp.writeFile(workerPath, `import './${PROBE_FILENAME}';\n${await fsp.readFile(workerPath, 'utf8')}`);
     return withServer(webRoot, async (url) => {
       const results = [];
-      for (const featureCase of FEATURE_CASES) {
-        const hide = featureCase === 'no-subgroup-id';
-        await fsp.writeFile(path.join(webRoot, PROBE_FILENAME), renderProbe(hide));
+      for (const featureCase of args.case === 'all' ? FEATURE_CASES : [args.case]) {
+        await fsp.writeFile(path.join(webRoot, PROBE_FILENAME), renderProbe(CASES[featureCase]));
         for (const runtimeMode of RUNTIME_MODES) {
           await fsp.writeFile(path.join(webRoot, 'index.html'), renderHarness(runtimeMode, args.memoryMode));
           const result = await runPollingPlaywright(url, args.timeoutMs, artifactsDir, {
@@ -227,7 +296,7 @@ export async function main(argv = process.argv.slice(2)) {
   });
 
   writeStdout(`${JSON.stringify(runs, null, 2)}\n`);
-  const failures = runs.flatMap(validateRun);
+  const failures = [...runs.flatMap(validateRun), ...validateBufferCounts(runs)];
   const outputs = new Set(runs.map(({ result }) => result.outputs?.[0]));
   if (failures.length === 0 && outputs.size !== 1) {
     failures.push(`completions differ across runs: ${JSON.stringify([...outputs])}`);

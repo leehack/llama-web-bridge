@@ -424,6 +424,106 @@ test('the carried subgroup_id patch applies after the upload patch and gates sub
   assert.ok(!retired.applied[0].text.includes(entries[1].wasm_marker));
 });
 
+test('the carried buffer limit patch clamps maxBufferSize on every core and applies after the other WebGPU patches', (t) => {
+  const patchDir = path.join(root, 'patches/llama.cpp');
+  const files = [
+    '0001-webgpu-weight-upload-batching.patch',
+    '0005-webgpu-require-subgroup-id.patch',
+    '0006-webgpu-clamp-max-buffer-size.patch',
+  ];
+  const entries = files.map((file) => loadSeries(patchDir).find((patch) => patch.file === file));
+  const entry = entries[2];
+  assert.equal(entry?.target, 'ggml-webgpu');
+  assert.equal(entry.tracking, 'https://github.com/leehack/llama-web-bridge/issues/448');
+  assert.match(entry.upstream, /^https:\/\/github\.com\/ggml-org\/llama\.cpp\/blob\/1579b02545274244eb159d204218d8dfab37baf0\/ggml\/src\/ggml-webgpu\/ggml-webgpu\.cpp#L4692-L4696$/);
+  verifyReleaseLinks(patchDir);
+
+  const added = readFileSync(path.join(patchDir, files[2]), 'utf8')
+    .split('\n').filter((line) => line.startsWith('+') && !line.startsWith('+++')).map((line) => line.slice(1)).join('\n');
+  assert.match(added, /const uint64_t reported = dev_ctx->webgpu_global_ctx->capabilities\.limits\.maxBufferSize;/);
+  assert.match(added, /const size_t\s+limit\s+= reported > static_cast<uint64_t>\(SIZE_MAX\) \? SIZE_MAX : static_cast<size_t>\(reported\);/);
+  assert.match(added, /\n    return limit;/);
+  assert.ok(added.includes(entry.wasm_marker));
+  assert.doesNotMatch(added, /^\s*#\s*(?:if|ifdef|ifndef|elif|else)\b/m,
+    'the marker must be compiled into the wasm64 core, where SIZE_MAX does not truncate, as well');
+
+  const upstream = mkdtempSync(path.join(tmpdir(), 'llama-cpp-max-buffer-upstream-'));
+  t.after(() => rmSync(upstream, { recursive: true, force: true }));
+  const target = path.join(upstream, 'ggml/src/ggml-webgpu/ggml-webgpu.cpp');
+  mkdirSync(path.dirname(target), { recursive: true });
+  const patches = path.join(upstream, 'patches');
+  mkdirSync(patches);
+  for (const file of files) writeFileSync(path.join(patches, file), readFileSync(path.join(patchDir, file)));
+  writeFileSync(path.join(patches, 'series.json'), JSON.stringify({ patches: entries }));
+  const source = files.flatMap((file) => readFileSync(path.join(patchDir, file), 'utf8')
+    .split('\n@@ ').slice(1)
+    .flatMap((hunk) => hunk.split('\n').slice(1).filter((line) => /^[ -]/.test(line)).map((line) => line.slice(1))))
+    .join('\n') + '\n';
+  writeFileSync(target, source);
+
+  const { applied } = applySeries(upstream, patches);
+  assert.deepEqual(applied.map(({ file }) => file), files);
+  const { text } = applied[2];
+  assert.ok(text.includes(entry.wasm_marker));
+  assert.ok(text.includes('HasWGSLLanguageFeature'), 'the subgroup patch keeps its edit');
+  assert.ok(!text.includes('return dev_ctx->webgpu_global_ctx->capabilities.limits.maxBufferSize;'));
+
+  const signature = 'static size_t ggml_backend_webgpu_buffer_type_get_max_size(ggml_backend_buffer_type_t buft) {\n'
+    + '    ggml_backend_webgpu_device_context * dev_ctx =\n'
+    + '        static_cast<ggml_backend_webgpu_device_context *>(buft->device->context);\n';
+  const unfixedReturn = '    return dev_ctx->webgpu_global_ctx->capabilities.limits.maxBufferSize;\n';
+  const clamped = '    return std::min<uint64_t>(dev_ctx->webgpu_global_ctx->capabilities.limits.maxBufferSize, SIZE_MAX);\n';
+  assert.equal(entry.upstream_fix, `${signature}${clamped}}\n`);
+  assert.ok(source.includes(`${signature}${unfixedReturn}}\n`));
+
+  const appliedFiles = (mutated, options) => {
+    writeFileSync(target, mutated);
+    return applySeries(upstream, patches, options).applied.map(({ file }) => file);
+  };
+
+  const lookalikes = [
+    ['the same clamp in another function',
+      `${source}${signature.replace('get_max_size', 'get_free_size')}${clamped}}\n`],
+    ['a commented repair', source.replace(signature, `${entry.upstream_fix.trimEnd().replace(/^/gm, '// ')}\n${signature}`)],
+  ];
+  for (const [name, mutated] of lookalikes) {
+    assert.ok(!mutated.includes(entry.upstream_fix), name);
+    assert.deepEqual(appliedFiles(mutated), files, name);
+  }
+
+  const displaced = source.replace(unfixedReturn, `    (void) buft;\n${clamped}`);
+  assert.ok(!displaced.includes(entry.upstream_fix));
+  writeFileSync(target, displaced);
+  assert.throws(() => applySeries(upstream, patches), new RegExp(`${files[2]}.*matches 0 times`));
+
+  const fixed = source.replace(unfixedReturn, clamped);
+  assert.ok(fixed.includes(entry.upstream_fix));
+  writeFileSync(target, fixed);
+  const retired = applySeries(upstream, patches);
+  assert.deepEqual(retired.applied.map(({ file }) => file), files.slice(0, 2));
+  assert.deepEqual(retired.skipped, []);
+  assert.deepEqual(retired.satisfiedPatches, files);
+  assert.ok(!retired.applied[1].text.includes(entry.wasm_marker));
+  assert.ok(retired.applied[1].text.includes(clamped));
+
+  for (const [from, to] of [
+    ['uint64_t', 'uint32_t'],
+    ['SIZE_MAX', 'UINT32_MAX'],
+    ['limits.maxBufferSize', 'limits.maxStorageBufferBindingSize'],
+    ['get_max_size', 'get_max_bytes'],
+    ['std::min', 'std::max'],
+  ]) {
+    const mutated = `${signature}${clamped}}\n`.replace(from, to);
+    assert.ok(!mutated.includes(entry.upstream_fix), `${from} -> ${to}`);
+    const text = source.replace(`${signature}${unfixedReturn}}\n`, mutated);
+    assert.notEqual(text, source, `${from} -> ${to}`);
+    writeFileSync(target, text);
+    assert.throws(() => applySeries(upstream, patches), new RegExp(`${files[2]}.*matches 0 times`), `${from} -> ${to}`);
+    assert.deepEqual(applySeries(upstream, patches, { qualification: true }).applied.map(({ file }) => file),
+      files.slice(0, 2), `${from} -> ${to}`);
+  }
+});
+
 test('a replaced llama.cpp source keeps its compile options and stays out of unity builds', () => {
   const cmake = readFileSync(path.join(root, 'CMakeLists.txt'), 'utf8');
   assert.match(cmake, /get_target_property\(llama_sources llama SOURCES\)\s+set\(patched "\$\{CMAKE_CURRENT_BINARY_DIR\}\/llama\.cpp-patched\/src\/\$\{filename\}"\)\s+if \("\$\{patched\}" IN_LIST llama_sources\)\s+set\(source "\$\{patched\}"\)/);
