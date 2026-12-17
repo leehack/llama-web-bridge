@@ -3681,6 +3681,7 @@ export class LlamaWebGpuBridgeRuntime {
                     ? 'unknown_size'
                     : directWriter?.heapUnavailableReason;
                 }
+                const exclusiveResponse = !teedModelResponses.has(response);
                 shardBytes = await writeResponseToFsFileWithProgress(
                   response,
                   core.FS,
@@ -3704,7 +3705,8 @@ export class LlamaWebGpuBridgeRuntime {
                       : null,
                     directWriter,
                     // The cache tee and staging writer share each network buffer.
-                    releaseConsumedChunks: !teedModelResponses.has(response),
+                    useByob: exclusiveResponse,
+                    releaseConsumedChunks: exclusiveResponse,
                     startOffset: resumeOffset,
                     heapFileBytes,
                     preservePartialOnError: true,

@@ -2,6 +2,7 @@
 
 import type { BridgeProgressEvent } from '../llama_webgpu_bridge.d.ts';
 import { createAbortError, throwIfAborted } from './abort.ts';
+import { type ModelStreamReader, tryModelByobReader } from './model_stream_reader.ts';
 import { parsePositiveInteger } from './parse.ts';
 
 // The subset of the Emscripten WASMFS `FS` API these helpers use. Stream
@@ -43,6 +44,7 @@ export interface WriteResponseOptions {
   memory64ReservationLimitBytes?: number | null;
   skipMemoryReservation?: boolean;
   directWriter?: DirectFileChunkWriter | null;
+  useByob?: boolean;
   // Free each network chunk once it is copied. Only for a response nothing
   // else reads: a cache tee shares these buffers.
   releaseConsumedChunks?: boolean;
@@ -317,7 +319,7 @@ export function isRetryableStreamNetworkError(error: unknown): boolean {
 }
 
 async function readStreamChunkWithTimeout(
-  reader: ReadableStreamDefaultReader<Uint8Array>,
+  reader: ModelStreamReader,
   timeoutMs: unknown,
   label = 'stream read',
 ): Promise<ReadableStreamReadResult<Uint8Array>> {
@@ -1182,7 +1184,6 @@ export async function writeResponseToFsFileWithProgress(
     || inferResponseTotalBytes(response, 0);
   const useBigIntPosition = writeOptions.useBigIntPosition === true;
   const directWriter = writeOptions.directWriter || null;
-  const releaseConsumedChunks = directWriter != null && writeOptions.releaseConsumedChunks === true;
   const startOffset = parsePositiveInteger(writeOptions.startOffset);
   const heapFileBytes = writeOptions.heapFileBytes ?? null;
   const preservePartialOnError = writeOptions.preservePartialOnError === true;
@@ -1262,7 +1263,9 @@ export async function writeResponseToFsFileWithProgress(
   const exactLength = skipReservation
     ? exactExpectedTransferLength(response, startOffset)
     : (reservedLength > 0 && (response.type === 'basic' || encoding === 'identity') ? reservedLength : 0);
-  const reader = response.body.getReader();
+  const byobReader = directWriter && writeOptions.useByob === true ? tryModelByobReader(response.body) : null;
+  const reader = byobReader ?? response.body.getReader();
+  const releaseConsumedChunks = !byobReader && directWriter != null && writeOptions.releaseConsumedChunks === true;
   const openMode = appendMode ? 'r+' : 'w';
   let stream: ReturnType<EmscriptenFs['open']> | null = null;
   let loaded = 0;

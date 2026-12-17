@@ -1273,3 +1273,34 @@ const CASES = [
 for (const [name, run] of CASES) {
   test(name, run);
 }
+
+test('Chromium uses the default reader for a model response shared with Cache Storage', () => {
+  return withFakes({}, async (caches) => {
+    navigator.userAgent = 'Chrome/141.0.0.0';
+    const { runtime, core, loads } = createRuntime(() => new Response(Uint8Array.from(TEN)), 'Chrome');
+    runtime._config.jsBackedModelStaging = true;
+    runtime._mountJsBackedStaging = () => '/jsmodels';
+    runtime._assertJsStagingMountOwned = () => {};
+    runtime._openDirectJsWriter = (_core, path) => {
+      const handle = core.FS.open(path, 'w');
+      return { writeChunk: (bytes, position) => core.FS.write(handle, bytes, 0, bytes.length, position) };
+    };
+
+    const modes = [];
+    const getCachedResponse = runtime._getCachedModelResponse.bind(runtime);
+    runtime._getCachedModelResponse = async (...args) => {
+      const response = await getCachedResponse(...args);
+      const getReader = response.body.getReader.bind(response.body);
+      response.body.getReader = (options) => {
+        modes.push(options?.mode ?? 'default');
+        return getReader(options);
+      };
+      return response;
+    };
+
+    assert.equal(await runtime.loadModelFromUrl(MODEL_URL, loadOptions()), 1);
+    assert.deepEqual(modes, ['default']);
+    assert.deepEqual(loads, [TEN]);
+    assert.deepEqual([...caches.entries.get(MODEL_URL)], TEN);
+  });
+});
