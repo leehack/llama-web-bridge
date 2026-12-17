@@ -2,9 +2,11 @@
 
 ## Unreleased
 
+## v0.1.108 - 2026-12-17
+
+- Clamp the llama.cpp WebGPU `maxBufferSize` to the 32-bit address space in the wasm32 cores, where Chromium 141's 4 GiB limit wrapped to zero and split every tensor into its own GPU buffer (#448).
 - Reuse a bounded download buffer on Chromium for model downloads that write directly to staging or OPFS (#272).
 - Explain how to recover when browser storage runs out of space during an image model download, including Chromium's private browsing write error (#425).
-- Clamp the llama.cpp WebGPU `maxBufferSize` to the 32-bit address space in the wasm32 cores, where Chromium 141's 4 GiB limit wrapped to zero and split every tensor into its own GPU buffer (#448).
 
 ## v0.1.107 - 2026-12-17
 
