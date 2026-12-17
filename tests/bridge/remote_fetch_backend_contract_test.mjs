@@ -146,7 +146,7 @@ const CANCEL = 'llamadart_webgpu_request_cancel';
 const FS_ABORT = 'model_fs_write_abort';
 
 // A core whose fetch-backed load runs `onLoad`, with the cancel handle the native begin export publishes.
-function armedCore(t, core, { onLoad = async () => 0, begin = true } = {}) {
+function armedCore(t, core, { onLoad = async () => 0, onStage = async () => 0, begin = true } = {}) {
   const calls = [];
   const ccall = core.ccall.bind(core);
   let token = 0;
@@ -165,7 +165,7 @@ function armedCore(t, core, { onLoad = async () => 0, begin = true } = {}) {
     if (name === CANCEL) calls.push(name);
     if (name === FETCH || name === STAGE) {
       calls.push(name);
-      return name === FETCH ? onLoad(token) : 0;
+      return name === FETCH ? onLoad(token) : onStage(token);
     }
     return ccall(name, result, types, args, ...rest);
   });
@@ -327,6 +327,123 @@ test('the signal of a direct load requests a native cancel while the native call
   } finally {
     await bridge.dispose();
   }
+});
+
+test('a staged native -8 rejects with AbortError and a following load succeeds', async (t) => {
+  stubModelRequests(t);
+  const { bridge, core } = createDirectBridge();
+  let first = true;
+  const calls = armedCore(t, core, {
+    onStage: async () => {
+      if (!first) return 0;
+      first = false;
+      return -8;
+    },
+  });
+  try {
+    await assert.rejects(bridge.loadModelFromUrl(MODEL, OPTIONS), { name: 'AbortError' });
+    assert.deepEqual(calls.filter((name) => name === FETCH || name === STAGE), [STAGE]);
+    assert.ok(notesOf(bridge).includes('model_load_cancelled'));
+    assert.ok(!notesOf(bridge).includes('model_fetch_backend_cancelled'));
+    await bridge.loadModelFromUrl(MODEL, OPTIONS);
+    assert.deepEqual(calls.filter((name) => name === STAGE), [STAGE, STAGE]);
+  } finally {
+    await bridge.dispose();
+  }
+});
+
+test('the staged load awaits the handle callback after cancel_begin and before the native call', async (t) => {
+  stubModelRequests(t);
+  const { bridge, core } = createDirectBridge();
+  const order = [];
+  armedCore(t, core, { onStage: async () => { order.push('native'); return 0; } });
+  const ccall = core.ccall;
+  t.mock.method(core, 'ccall', (name, ...rest) => {
+    if (name === BEGIN) order.push('begin');
+    return ccall(name, ...rest);
+  });
+  let received;
+  try {
+    await bridge.loadModelFromUrl(MODEL, {
+      ...OPTIONS,
+      onRemoteFetchCancelHandle: async (handle) => {
+        received = handle;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        order.push('handle');
+      },
+    });
+    assert.deepEqual(order, ['begin', 'handle', 'native']);
+    assert.equal(received.token, 1);
+    assert.ok(received.view instanceof Int32Array);
+    assert.ok(notesOf(bridge).includes('model_load_cancel_armed'));
+    assert.ok(!notesOf(bridge).includes('model_fetch_backend_cancel_unavailable'));
+    assert.equal(core.llamadartRemoteFetchCancelHandle, undefined);
+  } finally {
+    await bridge.dispose();
+  }
+});
+
+test('an abort while the staged handle callback runs never reaches the native call', async (t) => {
+  stubModelRequests(t);
+  const { bridge, core } = createDirectBridge();
+  const calls = armedCore(t, core);
+  const controller = new AbortController();
+  try {
+    await assert.rejects(bridge.loadModelFromUrl(MODEL, {
+      ...OPTIONS,
+      signal: controller.signal,
+      onRemoteFetchCancelHandle: async () => controller.abort(),
+    }), { name: 'AbortError' });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.ok(!calls.includes(STAGE));
+    assert.ok(!calls.includes(FETCH));
+  } finally {
+    await bridge.dispose();
+  }
+});
+
+test('a staged load on a core without a handle loads unarmed and records no unavailable note', async (t) => {
+  stubModelRequests(t);
+  for (const begin of [false, true]) {
+    const { bridge, core } = createDirectBridge();
+    const calls = armedCore(t, core, { begin });
+    let called = false;
+    try {
+      const options = begin ? OPTIONS : { ...OPTIONS, onRemoteFetchCancelHandle: () => { called = true; } };
+      await bridge.loadModelFromUrl(MODEL, options);
+      assert.ok(calls.includes(BEGIN));
+      assert.ok(calls.includes(STAGE));
+      assert.equal(called, false);
+      assert.ok(!notesOf(bridge).includes('model_fetch_backend_cancel_unavailable'));
+      assert.ok(!notesOf(bridge).includes('model_load_cancel_armed'));
+    } finally {
+      await bridge.dispose();
+    }
+  }
+});
+
+test('the staged native export is armed by the cancel handshake and reports -8', () => {
+  const source = readNativeCoreSource();
+  const loader = source.match(/EMSCRIPTEN_KEEPALIVE int32_t llamadart_webgpu_load_model\([\s\S]*?^}/m)?.[0];
+  assert.ok(loader, 'missing native staged loader');
+  assert.match(loader, /enter_remote_fetch_load\(\);/);
+  assert.match(loader, /~leave_load\(\) \{ llamadart_webgpu::leave_remote_fetch_load\(\); \}/);
+  assert.match(loader, /return -2;/);
+  assert.equal([...loader.matchAll(/return -8;/g)].length, 2);
+  assert.match(loader, /rc != 0 && model_load_cancelled\(\)/);
+
+  const internal = source.match(/^int32_t load_model_internal\([\s\S]*?\n\}\n/m)?.[0];
+  assert.ok(internal, 'missing load_model_internal');
+  const callback = internal.indexOf('mparams.progress_callback = [](float, void *) -> bool');
+  assert.ok(callback > 0 && callback < internal.indexOf('g_test_fail_next_model_load'));
+  assert.match(internal.slice(callback, callback + 120), /return !model_load_cancelled\(\);/);
+  assert.match(internal, /model_load_cancelled\(\)\) \{\s*free_runtime\(\);[\s\S]*?return -8;/);
+  assert.match(
+    source.match(/bool model_load_cancelled\(\) \{[\s\S]*?\n\}/)?.[0],
+    /g_cancel_requested \|\| llamadart_webgpu::remote_fetch_cancelled\(\)/,
+  );
+  const runtime = readFileSync(new URL('../../js/src/runtime.ts', import.meta.url), 'utf8');
+  assert.equal([...runtime.matchAll(/this\._armNativeLoadCancel\(/g)].length, 2);
 });
 
 test('the size and URL probes carry a signal, and an aborted probe cancels the load', async (t) => {

@@ -13,12 +13,12 @@ import {
 
 const STAGED_CASES = ['staged-load', 'staged-load-no-mmap'];
 const LATE_READER_CASES = ['reader-late-mmap', 'reader-late-no-mmap'];
-const READER_CASES = ['reader-header', 'reader-tensor', 'reader-tensor-no-mmap', 'reader-cancel', 'reader-cold', ...LATE_READER_CASES];
+const READER_CASES = ['reader-header', 'reader-tensor', 'reader-tensor-no-mmap', 'reader-cancel', 'reader-native-cancel', 'reader-cold', ...LATE_READER_CASES];
 const SOURCE_CASES = ['source-blob', 'source-opfs', 'source-large', 'source-fault', 'source-cancel', 'source-restart', 'source-busy', 'source-lock', 'source-rejected'];
 const LEAK_CASE = 'failed-load-leak';
 const GGUF_CASE = 'gguf-throw';
 const DEFAULT_CASES = ['load', 'cpp-throw', 'next-token', 'cancel-cleanup', 'state-write', ...STAGED_CASES, 'healthy', LEAK_CASE, GGUF_CASE, ...READER_CASES, ...SOURCE_CASES];
-const LARGE_MODEL_CASES = [...LATE_READER_CASES, 'source-large', 'source-fault', 'source-cancel'];
+const LARGE_MODEL_CASES = [...LATE_READER_CASES, 'reader-native-cancel', 'source-large', 'source-fault', 'source-cancel'];
 const IFRAME_CASES = ['iframe', 'older-iframe'];
 // Needs the multimodal fixtures, which the default run does not download.
 const PROJECTOR_CASE = 'projector';
@@ -146,6 +146,16 @@ async function instrumentCore(createCore, settings, options) {
           // read is a large read, or one that starts in the second half.
           const header = length <= 65536 && offset < reader.size / 2;
           // A late fault is damage past the first 16 MiB step of a larger read.
+          if (fault === 'native-cancel') {
+            // Raises the core's own cancel state, as a cancel handle does, with no signal abort.
+            if (injected) report('read-after-cancel', { offset, length, tensor: length > 65536 });
+            else if (offset >= 16 * 1024 * 1024) {
+              injected = true;
+              report('reader-fault', { fault, offset, length });
+              originalCcall('llamadart_webgpu_request_cancel', null, [], []);
+            }
+            return reader.read(offset, length, copy);
+          }
           const hit = fault === 'late' ? offset >= 16 * 1024 * 1024
             : fault === 'header' ? header : !injected && !header;
           if (!hit) return reader.read(offset, length, copy);
@@ -225,7 +235,7 @@ async function runBrowserCase(settings) {
   const { LlamaWebGpuBridge } = await import('/llama_webgpu_bridge.js');
   const { scenario, modelUrl: smallModelUrl, largeUrl, truncatedUrl, worker, single, memory64, staging, coreName,
     projector: projectorSettings } = settings;
-  const modelUrl = scenario.startsWith('reader-late-') ? largeUrl : smallModelUrl;
+  const modelUrl = scenario.startsWith('reader-late-') || scenario === 'reader-native-cancel' ? largeUrl : smallModelUrl;
   const channel = new BroadcastChannel('core-abort-smoke');
   const events = [];
   const workers = [];
@@ -316,7 +326,7 @@ async function runBrowserCase(settings) {
       const cacheName = 'reader-smoke-' + crypto.randomUUID();
       const readerOptions = {
         nCtx: 128, nThreads, nThreadsBatch: nThreads, nGpuLayers: 0, useCache: true, cacheName,
-        ...(scenario.endsWith('-no-mmap') ? { useMmap: false } : {}),
+        ...(scenario.endsWith('-no-mmap') || scenario === 'reader-native-cancel' ? { useMmap: false } : {}),
         ...(scenario === 'reader-late-mmap' ? { useMmap: true } : {}),
       };
       const loadCached = (extra = {}) => bridge.loadModelFromUrl(modelUrl, { ...readerOptions, ...extra });
@@ -359,6 +369,16 @@ async function runBrowserCase(settings) {
         await expectError(() => loadCached({ signal: controller.signal }), (error) => error.name === 'AbortError');
         await aborting;
         assert(await bridge.isModelCached(modelUrl, { cacheName }), 'A cancelled load evicted the cache entry');
+      } else if (fault === 'native-cancel') {
+        // The load stops between 16 MiB reads, so the second large tensor is never read.
+        // The cancel never reaches the facade's operation, so a worker reports the native message only.
+        await expectError(() => loadCached(),
+          (error) => error.name === 'AbortError' || (worker && error.message === 'Model load was cancelled.'));
+        assert(events.slice(from).some((event) => event.type === 'reader-fault'), 'The load never reached the cancel point');
+        const late = events.slice(from).filter((event) => event.type === 'read-after-cancel' && event.tensor);
+        assert(late.length === 0, `The load kept reading after the cancel: ${JSON.stringify(late)}`);
+        assert(await bridge.isModelCached(modelUrl, { cacheName }), 'A cancelled load evicted the cache entry');
+        assert(notes().includes('model_load_cancelled'), 'Missing cancelled note: ' + notes().join(','));
       } else {
         await loadCached();
         if (clean !== null) {
@@ -375,11 +395,12 @@ async function runBrowserCase(settings) {
       assert(bound, 'The load did not use an external reader');
       assert(bound.mode === (worker && fault !== 'cancel' ? 0 : 1), `Unexpected reader mode ${bound.mode}`);
       // A mapped load may finish with rc 0 over zeroed bytes; the bridge must then reject it.
-      assert(rcs[0] === -2 || (fault === 'late' && rcs[0] === 0), `The failed read did not fail the load: ${rcs}`);
+      const expectedRc = fault === 'native-cancel' ? [-8] : fault === 'cancel' ? [-8, -2] : fault === 'late' ? [-2, 0] : [-2];
+      assert(expectedRc.includes(rcs[0]), `The failed read did not fail the load: ${rcs}`);
       assert(!events.some((event) => event.type === 'abort'), 'A read failure called onAbort');
       assert(!bridge._coreRetirements && !events.some((event) => event.type === 'retired'), 'A read failure retired the core');
       window.__smokeStage = scenario + ':reload';
-      if (fault === 'cancel') await loadCached();
+      if (fault === 'cancel' || fault === 'native-cancel') await loadCached();
       const text = await completeText();
       assert(typeof text === 'string' && text.length > 0, 'Generation failed after the read failure');
       assert(events.filter((event) => event.type === 'created').length === 1, 'A read failure replaced the core');

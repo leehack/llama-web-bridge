@@ -144,3 +144,11 @@ test('runDist reports the browser error when a slow case fails', () => withTimed
   await assert.rejects(runCase(70000, 90000, { ok: false, error: 'native regression', events: ['failed to load'] }),
     /default-wasm32-direct-parity: native regression\n\["failed to load"\]/);
 }));
+
+test('the native cancel reader case runs in both runtimes as a staged reader case', () => {
+  assert.deepEqual(
+    selectCases(parseArgs(['--case', 'reader-native-cancel'])).map(({ scenario, worker, staging }) => [scenario, worker, staging]),
+    [['reader-native-cancel', false, true], ['reader-native-cancel', true, true]],
+  );
+  assert.ok(selectCases(parseArgs([])).some(({ scenario }) => scenario === 'reader-native-cancel'));
+});

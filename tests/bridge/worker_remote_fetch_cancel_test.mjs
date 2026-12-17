@@ -15,6 +15,8 @@ import {
 
 const MODEL = 'https://models.test/mm/tiny.gguf';
 const FETCH = 'llamadart_webgpu_load_model_from_url';
+const STAGE = 'llamadart_webgpu_load_model';
+const SPLIT_MODEL = 'https://models.test/mm/m-00001-of-00002.gguf';
 const BEGIN = 'llamadart_webgpu_remote_fetch_cancel_begin';
 const NOTES = 'llamadart.webgpu.runtime_notes';
 const UNAVAILABLE = 'model_fetch_backend_cancel_unavailable';
@@ -206,7 +208,7 @@ test('cancelRemoteFetch raises the word to the token, never lowers it, and rejec
 });
 
 // The bridge-owned worker host: the load must not enter the native call before the facade acknowledged the handle.
-async function hostLoad(t, { facadeFlag, failPost = false, exportsBegin = false }) {
+async function hostLoad(t, { facadeFlag, failPost = false, exportsBegin = false, staged = false }) {
   const replies = [];
   const scope = {
     postMessage(message) {
@@ -229,14 +231,14 @@ async function hostLoad(t, { facadeFlag, failPost = false, exportsBegin = false 
       core.llamadartRemoteFetchCancelHandle = newHandle(++token);
       return token;
     }
-    if (name === FETCH) { calls.push(FETCH); return 0; }
+    if (name === FETCH || name === STAGE) { calls.push(name); return 0; }
     return ccall(name, result, types, args, ...rest);
   });
-  t.mock.method(
-    (await import('../../js/src/runtime.ts')).LlamaWebGpuBridgeRuntime.prototype,
-    '_resolveRemoteFetchUrl',
-    async (url) => ({ resolvedUrl: url, sizeBytes: 3 }),
-  );
+  const { LlamaWebGpuBridgeRuntime } = await import('../../js/src/runtime.ts');
+  t.mock.method(LlamaWebGpuBridgeRuntime.prototype, '_resolveRemoteFetchUrl',
+    async (url) => ({ resolvedUrl: url, sizeBytes: 3 }));
+  t.mock.method(LlamaWebGpuBridgeRuntime.prototype, '_getCachedModelResponse',
+    async () => new Response(new Uint8Array([1, 2, 3])));
   installBridgeWorkerHost();
   const send = (data) => scope.onmessage({ data });
   await send({
@@ -245,7 +247,7 @@ async function hostLoad(t, { facadeFlag, failPost = false, exportsBegin = false 
     ...(facadeFlag ? { supportsRemoteFetchAbort: true } : {}),
   });
   const options = { nGpuLayers: 0, useCache: false, forceRemoteFetchBackend: true, modelBytesHint: 3 };
-  const load = send({ type: 'call', id: 1, method: 'loadModelFromUrl', operationId: 4, args: [MODEL, options] });
+  const load = send({ type: 'call', id: 1, method: 'loadModelFromUrl', operationId: 4, args: [staged ? SPLIT_MODEL : MODEL, options] });
   return { replies, calls, send, load, core };
 }
 
@@ -267,6 +269,25 @@ test('the worker host posts the handle and holds the native load until the facad
   await send({ type: 'remote-fetch-ack', id: 1 });
   await load;
   assert.deepEqual(calls, [FETCH]);
+  assert.equal(replies.find(({ id, type }) => id === 1 && type === 'result')?.type, 'result');
+  await send({ type: 'call', id: 9, method: 'dispose' });
+});
+
+test('the worker host holds a staged native load until the facade acknowledges the handle', async (t) => {
+  const { replies, calls, send, load } = await hostLoad(t, { facadeFlag: true, staged: true });
+  for (let attempt = 0; !replies.some(({ type }) => type === 'remote-fetch-cancel') && attempt < 500; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 2));
+  }
+  assert.ok(replies.some(({ type }) => type === 'remote-fetch-cancel'), 'the staged load never handed out its handle');
+  const handleMessage = replies.find(({ type }) => type === 'remote-fetch-cancel');
+  assert.equal(handleMessage.id, 1);
+  assert.equal(handleMessage.operationId, 4);
+  assert.equal(handleMessage.handle.token, 1);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(calls, [], 'no native call before the ack');
+  await send({ type: 'remote-fetch-ack', id: 1 });
+  await load;
+  assert.deepEqual(calls, [STAGE]);
   assert.equal(replies.find(({ id, type }) => id === 1 && type === 'result')?.type, 'result');
   await send({ type: 'call', id: 9, method: 'dispose' });
 });

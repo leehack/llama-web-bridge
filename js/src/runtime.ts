@@ -1396,17 +1396,16 @@ export class LlamaWebGpuBridgeRuntime {
   }
 
   /**
-   * Runs one fetch-backed native load. The host thread blocks inside it, so the
-   * cancel handle is handed out first: any thread holding it can raise the
-   * shared cancel word, and the proxy thread's fetches observe it.
+   * Hands the cancel handle of the next native load to `onRemoteFetchCancelHandle`
+   * and waits for it. The host thread blocks inside a load, so any thread holding
+   * the handle can raise the shared cancel word that the load observes. A staged
+   * load stays unarmed without a handle, silently; a fetch-backed one notes it.
    */
-  async _callNativeRemoteFetchLoad(
+  async _armNativeLoadCancel(
     core: LlamaCoreModule,
-    url: string,
-    gpuLayers: number,
-    chunkBytes: number,
     options: RuntimeLoadModelOptions,
-  ): Promise<number> {
+    kind: 'fetch' | 'staged',
+  ): Promise<void> {
     const operationSignal = options.signal || null;
     const handleHolder = core as LlamaCoreModule & {
       llamadartRemoteFetchCancelHandle?: RemoteFetchCancelHandle;
@@ -1424,21 +1423,34 @@ export class LlamaWebGpuBridgeRuntime {
     }
 
     if (!handle) {
-      this._runtimeNotes.push(REMOTE_FETCH_CANCEL_UNAVAILABLE_NOTE);
+      if (kind === 'fetch') this._runtimeNotes.push(REMOTE_FETCH_CANCEL_UNAVAILABLE_NOTE);
     } else if (typeof options.onRemoteFetchCancelHandle === 'function') {
       try {
         await options.onRemoteFetchCancelHandle(handle);
-        this._runtimeNotes.push('model_fetch_backend_cancel_armed');
+        this._runtimeNotes.push(
+          kind === 'fetch' ? 'model_fetch_backend_cancel_armed' : 'model_load_cancel_armed');
       } catch (error) {
         throwIfAborted(operationSignal, REMOTE_FETCH_ABORT_MESSAGE);
         if ((error as Error | null)?.name === 'AbortError') throw error;
-        this._runtimeNotes.push(REMOTE_FETCH_CANCEL_UNAVAILABLE_NOTE);
+        if (kind === 'fetch') this._runtimeNotes.push(REMOTE_FETCH_CANCEL_UNAVAILABLE_NOTE);
       }
     }
 
     // A cancel handled while the handle was handed out must not start the load.
     throwIfAborted(operationSignal, REMOTE_FETCH_ABORT_MESSAGE);
     if (this._abortRequested) throw createAbortError(REMOTE_FETCH_ABORT_MESSAGE);
+  }
+
+  /** Runs one fetch-backed native load. */
+  async _callNativeRemoteFetchLoad(
+    core: LlamaCoreModule,
+    url: string,
+    gpuLayers: number,
+    chunkBytes: number,
+    options: RuntimeLoadModelOptions,
+  ): Promise<number> {
+    const operationSignal = options.signal || null;
+    await this._armNativeLoadCancel(core, options, 'fetch');
 
     const requestCancel = () => {
       try {
@@ -3399,6 +3411,7 @@ export class LlamaWebGpuBridgeRuntime {
       );
 
       const loadStagedModel = async (gpuLayers: number) => {
+        await this._armNativeLoadCancel(core, options, 'staged');
         this._externalModelLoad = externalReaders.length > 0;
         try {
           const rc = Number(
@@ -3429,6 +3442,10 @@ export class LlamaWebGpuBridgeRuntime {
             ),
           );
           this._publishFailedNativeLoad(core, rc);
+          if (rc === REMOTE_FETCH_CANCELLED_RC) {
+            this._runtimeNotes.push('model_load_cancelled');
+            throw createAbortError(abortMessage);
+          }
           return rc;
         } finally {
           this._externalModelLoad = false;

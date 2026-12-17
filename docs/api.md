@@ -369,7 +369,7 @@ check `externalModelReader` in the `preflightCore()` result.
 
 `true` when the bridge can cancel a fetch-backed (WasmFS) model load while its
 network requests are in flight, see
-[cancelling a fetch-backed load](#cancelling-a-fetch-backed-load). In worker
+[cancelling a model load](#cancelling-a-model-load). In worker
 mode the worker declares the same flag in its handshake; `supportsRemoteFetchAbort()`
 on an instance returns `true` until a core is loaded, then whether that core can
 cancel the load: `false` for a core older than `v0.1.99` or a single-thread core
@@ -515,8 +515,8 @@ Common `options` keys:
 | Option | Description |
 | --- | --- |
 | `progressCallback(progress)` | Receives aggregate `{ loaded, total }` events. Split models may also include shard progress metadata. `loaded` can decrease when a shard restarts from zero. |
-| `signal` | `AbortSignal` used to cancel model transfer. A fetch-backed load blocks its worker, see [cancelling a fetch-backed load](#cancelling-a-fetch-backed-load). |
-| `onRemoteFetchCancelHandle(handle)` | Called, and awaited, before each fetch-backed native load in the realm that hosts the core. See [cancelling a fetch-backed load](#cancelling-a-fetch-backed-load). The bridge-owned worker sets it itself. |
+| `signal` | `AbortSignal` used to cancel model transfer and native loading. A native load blocks its worker, see [cancelling a model load](#cancelling-a-model-load) for what it can interrupt. |
+| `onRemoteFetchCancelHandle(handle)` | Called, and awaited, before each native model load (fetch-backed or staged, including Safari probe reloads) in the realm that hosts the core. See [cancelling a model load](#cancelling-a-model-load). The bridge-owned worker sets it itself. |
 | `nCtx` | Context size. Defaults to the bridge runtime default, initially 4096. |
 | `nThreads`, `nThreadsBatch` | Per-load thread overrides, capped to the active runtime. |
 | `nGpuLayers` | GPU layer request as a signed 32-bit integer. An invalid value rejects the load with `RangeError`. Use `0` for CPU/WASM mode or a negative value to request full offload. If omitted, the runtime uses its current request, starting with the configured count or the browser default above. The GPU probe sets the effective count to `0` when WebGPU is unavailable. Otherwise Apple Safari applies its per-load cap. Both keep the stored request. An effective count of `0` or `1` selects heap staging for eligible JS-backed model loads. Uncapped full offload uses JS chunks when JS-backed staging is enabled. |
@@ -531,7 +531,7 @@ Common `options` keys:
 | `loadMtp` | Loads the model's MTP layers, which `draft-mtp` speculative decoding needs. Defaults to `false`. |
 | `speculativeRollbackTokenMax` | llama.cpp's `n_rs_seq`: rollback snapshots per sequence. A model with recurrent state, such as Qwen3.5, needs at least the draft length for `draft-*` speculative decoding. Defaults to `0`. |
 
-#### Cancelling a fetch-backed load
+#### Cancelling a model load
 
 A fetch-backed load runs one native call that blocks the thread hosting the
 core until every WasmFS request has finished. No JavaScript runs on that thread
@@ -570,6 +570,27 @@ foreground; a hidden tab can throttle timers and delay the abort of a request
 that is already in flight. No request starts after the cancel in any case.
 A core built before this release has no handle: the callback is not called, the
 load runs unarmed, and the note `model_fetch_backend_cancel_unavailable` is recorded.
+
+The same handle cancels a staged load (JS-chunk, heap or caller-source staging)
+while llama.cpp loads the model. llama.cpp's load progress callback checks the
+cancel word, and the `cancel()` request, after each tensor and, when the file is
+read without mmap, between 16 MiB reads (an mmap load checks per tensor). A
+cancelled load frees the model and rejects with an `AbortError` (native code
+`-8`, note `model_load_cancelled`; the note `model_load_cancel_armed` marks a
+load whose handle was handed out). Through a bridge-owned worker, a cancel that
+reaches only the native load (not `signal`, `cancel()` or `dispose()`) can
+reject with a plain `Error('Model load was cancelled.')` instead of an
+`AbortError`. On a single-thread core the cancel must be requested from code
+that runs while the load yields to the event loop, so these parts stay
+uninterruptible and finish before the rejection:
+
+- a CPU-only (`nGpuLayers: 0`) load on a single-thread core, and loads that read
+  the file synchronously on the page thread;
+- context creation after the weights are loaded;
+- projector, draft-model and LoRA loads.
+
+A staged load never records `model_fetch_backend_cancel_unavailable`; a core
+without a handle loads unarmed.
 
 The default Safari cap uses the major version from a standalone numeric
 `Version/` product in the Apple Safari user agent. Safari-like user agents

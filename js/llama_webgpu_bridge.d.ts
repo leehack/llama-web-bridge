@@ -75,10 +75,11 @@ export interface LoadModelOptions {
   progressCallback?: (progress: BridgeProgressEvent) => void;
   signal?: AbortSignal;
   /**
-   * Called before each fetch-backed native load, in the realm that hosts the core, and awaited. Pass the handle
-   * to a thread that stays free while the load blocks this one, which then calls
-   * `LlamaWebGpuBridge.cancelRemoteFetch(handle)`. The bridge-owned worker sets this itself. Without a core that
-   * supports it the callback is not called.
+   * Called before each native model load (fetch-backed or staged, including Safari probe reloads), in the realm
+   * that hosts the core, and awaited. Pass the handle to a thread that stays free while the load blocks this one,
+   * which then calls `LlamaWebGpuBridge.cancelRemoteFetch(handle)`. A staged load stops at the next tensor upload
+   * or read that yields to the event loop; a CPU-only single-thread load does not. The bridge-owned worker sets
+   * this itself. Without a core that supports it the callback is not called.
    */
   onRemoteFetchCancelHandle?: (handle: RemoteFetchCancelHandle) => void | Promise<void>;
   /** Signed 32-bit GPU layer count for this load. Omit to keep the runtime's current request. Zero selects CPU. A negative value requests full offload, subject to the Safari cap. */
