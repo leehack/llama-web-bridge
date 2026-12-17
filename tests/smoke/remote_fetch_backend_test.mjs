@@ -4,7 +4,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 
 import {
-  CANCEL_CASES, assertCancelScenario, assertModelRequests, parseArgs, renderAppCancelWorker, renderAppWorker,
+  CANCEL_CASES, STAGED_CANCEL_CASE, assertCancelScenario, assertModelRequests, parseArgs, renderAppCancelWorker, renderAppWorker,
   renderHarness, renderTrackedCore, repeatedLoads, withModelRangeServer,
 } from '../../scripts/smoke/remote_fetch_backend.mjs';
 import { withTempDir } from '../../scripts/smoke/support.mjs';
@@ -162,11 +162,13 @@ test('the hold server holds one response per cancel tag and reports it to the pa
   }));
 });
 
-function cancelResult(scenario, mutate = () => {}) {
-  const snapshot = { notes: ['model_fetch_backend_cancel_armed', 'model_fetch_backend_cancelled'], retirements: 0 };
+function cancelResult(scenario, mutate = () => {}, specs = CANCEL_CASES) {
+  const fetchSnapshot = { notes: ['model_fetch_backend_cancel_armed', 'model_fetch_backend_cancelled'], retirements: 0 };
+  const stagedSnapshot = { notes: ['model_load_cancel_armed', 'model_load_cancelled'], retirements: 0 };
   const tokens = [1, 2];
   const holdEvents = [];
-  const cases = CANCEL_CASES.map((spec) => {
+  const cases = specs.map((spec) => {
+    const snapshot = spec.staged ? stagedSnapshot : fetchSnapshot;
     const name = `${scenario}.${spec.name}`;
     holdEvents.push({ name, event: 'case-start' }, { name, event: 'request', method: 'GET', range: 'bytes=0-0' });
     if (!spec.early) {
@@ -184,7 +186,8 @@ function cancelResult(scenario, mutate = () => {}) {
     };
   });
   const result = {
-    ok: true, crossOriginIsolated: true, cases, holdEvents, baseline: { outcome: { name: 'ok' }, snapshot: { ...snapshot, tokens } },
+    ok: true, crossOriginIsolated: true, cases, holdEvents,
+    baseline: { outcome: { name: 'ok' }, snapshot: { ...fetchSnapshot, tokens } },
   };
   mutate(result);
   return result;
@@ -219,6 +222,32 @@ test('the cancel smoke accepts a timeline that stops at the cancel and rejects e
     for (const [label, mutate] of Object.entries(mutations)) {
       assert.throws(() => assertCancelScenario(cancelResult(scenario, mutate), entry), undefined, `${scenario}: ${label}`);
     }
+  }
+});
+
+test('the staged cancel case checks its own notes and rejects a fetch-backed arm', () => {
+  assert.equal(STAGED_CANCEL_CASE.staged, true);
+  assert.equal(STAGED_CANCEL_CASE.early, true);
+  const scenario = 'app-worker-cancel';
+  const specs = [...CANCEL_CASES, STAGED_CANCEL_CASE];
+  const entry = { scenario, cases: specs };
+  const staged = (result) => result.cases.at(-1);
+  assert.doesNotThrow(() => assertCancelScenario(cancelResult(scenario, () => {}, specs), entry));
+  const mutations = {
+    'a resolved staged load': (result) => { staged(result).outcome = { name: 'ok' }; },
+    'a failed following staged load': (result) => { staged(result).next = { name: 'Error' }; },
+    'a staged load armed through the fetch path': (result) => {
+      staged(result).after = { ...staged(result).after, notes: ['model_fetch_backend_cancel_armed', 'model_load_cancelled'] };
+    },
+    'an unarmed staged load': (result) => { staged(result).after = { ...staged(result).after, notes: ['model_load_cancelled'] }; },
+    'a staged load without a cancelled note': (result) => {
+      staged(result).after = { ...staged(result).after, notes: ['model_load_cancel_armed'] };
+    },
+    'a retired core': (result) => { staged(result).after = { ...staged(result).after, retirements: 1 }; },
+    'a held response': (result) => result.holdEvents.push({ name: `${scenario}.${STAGED_CANCEL_CASE.name}`, event: 'held' }),
+  };
+  for (const [label, mutate] of Object.entries(mutations)) {
+    assert.throws(() => assertCancelScenario(cancelResult(scenario, mutate, specs), entry), undefined, label);
   }
 });
 

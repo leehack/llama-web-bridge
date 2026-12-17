@@ -317,7 +317,12 @@ export const CANCEL_CASES = Object.freeze([
   { name: 'before-load', hold: 'none', early: true },
 ]);
 
-// Cancels fetch-backed loads at four points and checks that each rejects with an
+// A staged load blocks the app-owned worker in the same way, so its cancel also
+// goes through the handle. The cancel lands before the native call, which
+// observes it up front, and the same worker then stages the next model.
+export const STAGED_CANCEL_CASE = Object.freeze({ name: 'staged-before-load', hold: 'none', early: true, staged: true });
+
+// Cancels fetch-backed loads at four points (and a staged load in the app-owned worker) and checks that each rejects with an
 // AbortError while the native load is blocked, then that the same bridge loads
 // again. A bridge-owned worker is cancelled through `signal`. An app-owned
 // worker is blocked in the load, so it hands the cancel handle to the page,
@@ -369,8 +374,10 @@ async function runCancelScenario(settings) {
       };
       await send({ cmd: 'init', config: { ...config, disableWorker: true } }).done;
       driver = {
-        load(url, early) {
-          const call = send({ cmd: 'load', url, early, options });
+        load(url, early, staged) {
+          const call = send({
+            cmd: 'load', url, early, options: staged ? { ...options, forceRemoteFetchBackend: false } : options,
+          });
           return {
             cancel: async () => LlamaWebGpuBridge.cancelRemoteFetch((await call.handle).handle),
             settled: call.done.then(({ outcome }) => outcome),
@@ -415,7 +422,7 @@ async function runCancelScenario(settings) {
       console.log(`REMOTE_FETCH_SMOKE ${settings.scenario} ${spec.name}`);
       const before = await driver.snapshot(false);
       await control('mark', spec.name, 'case-start');
-      const run = driver.load(urlOf(spec.name, spec.hold), spec.early === true);
+      const run = driver.load(urlOf(spec.name, spec.hold), spec.early === true, spec.staged === true);
       if (!spec.early) {
         for (let attempt = 0; !(await control('status', spec.name)).held; attempt += 1) {
           if (attempt > 3000) throw new Error(`${spec.name}: the request was never held`);
@@ -429,7 +436,8 @@ async function runCancelScenario(settings) {
       await control('release', spec.name);
       await sleep(200);
       const after = await driver.snapshot(false);
-      const next = await within(driver.load(urlOf(`${spec.name}-next`), false).settled, 60000, 'the next load');
+      const next = await within(
+        driver.load(urlOf(`${spec.name}-next`), false, spec.staged === true).settled, 60000, 'the next load');
       result.cases.push({
         ...spec, outcome, before, after, next, nextSnapshot: await driver.snapshot(true),
       });
@@ -543,13 +551,22 @@ export function assertCancelScenario(result, { scenario, cases }) {
     assert.equal(entry.next.name, 'ok', `${label}: the next load failed ${JSON.stringify(entry.next)}`);
     assert.deepEqual(entry.nextSnapshot.tokens, result.baseline.snapshot.tokens, `${label}: tokens differ`);
     assert.equal(entry.after.retirements, entry.before.retirements, `${label}: a core was retired`);
-    for (const note of ['model_fs_write_abort', 'model_fetch_backend_failed', 'model_staging_js_backed']) {
+    const staged = spec.staged === true;
+    for (const note of ['model_fs_write_abort', 'model_fetch_backend_failed', ...(staged ? [] : ['model_staging_js_backed'])]) {
       assert.ok(!entry.after.notes.includes(note), `${label}: unexpected note ${note}`);
     }
-    assert.ok(entry.after.notes.includes('model_fetch_backend_cancel_armed'), `${label}: the load was not armed`);
+    const [armed, cancelled, other] = staged
+      ? ['model_load_cancel_armed', 'model_load_cancelled', 'model_fetch_backend_cancel_armed']
+      : ['model_fetch_backend_cancel_armed', 'model_fetch_backend_cancelled', 'model_load_cancel_armed'];
+    assert.ok(entry.after.notes.includes(armed), `${label}: the load was not armed`);
+    assert.ok(!entry.after.notes.includes(other), `${label}: armed through the other load path`);
     // The bridge-owned facade keeps the previous model's notes; the app-owned worker reports the failed load's.
     if (scenario === 'app-worker-cancel') {
-      assert.ok(entry.after.notes.includes('model_fetch_backend_cancelled'), `${label}: no cancelled note`);
+      assert.ok(entry.after.notes.includes(cancelled), `${label}: no cancelled note`);
+    }
+    if (staged) {
+      assert.ok(!events.some(({ event }) => event === 'held'), `${label}: a response was held`);
+      continue;
     }
     // Nothing the cancelled load did may follow the cancel mark. An early cancel
     // lands before the native call, so only the JS size probe may precede it.
@@ -584,7 +601,7 @@ async function main() {
     ...['bridge-worker-cancel', 'app-worker-cancel'].map((scenario) => ({
       scenario,
       cancel: true,
-      cases: CANCEL_CASES,
+      cases: scenario === 'app-worker-cancel' ? [...CANCEL_CASES, STAGED_CANCEL_CASE] : CANCEL_CASES,
       modelPath: MODEL_PATH,
       modelBytes: model.length,
       chunkSize: CHUNK_SIZE,

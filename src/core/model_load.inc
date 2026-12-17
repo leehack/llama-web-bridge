@@ -419,6 +419,13 @@ bool check_wasm32_gguf_tensor_size_limit(const char * model_path) {
 }
 #endif
 
+// Threaded cores read the shared cancel word atomically from the callback, with
+// no yield. A single-thread core sees a cancel only after an Asyncify yield (GPU
+// uploads, async readers), so a CPU-only load there never observes it.
+bool model_load_cancelled() {
+  return g_cancel_requested || llamadart_webgpu::remote_fetch_cancelled();
+}
+
 int32_t load_model_internal(
     const char * model_path,
     int32_t n_ctx,
@@ -482,6 +489,10 @@ int32_t load_model_internal(
   }
 #endif
 
+  mparams.progress_callback = [](float, void *) -> bool {
+    return !model_load_cancelled();
+  };
+
   if (g_test_fail_next_model_load) {
     g_test_fail_next_model_load = false;
     // Cancels in load_all_data, after load_tensors has mapped the file.
@@ -505,6 +516,11 @@ int32_t load_model_internal(
     return -2;
   }
   mparams.progress_callback = nullptr;
+  if (model_load_cancelled()) {
+    free_runtime();
+    set_error("Model load was cancelled");
+    return -8;
+  }
 
   llama_context_params cparams = llama_context_default_params();
   if (n_ctx > 0) {

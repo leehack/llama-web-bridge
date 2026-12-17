@@ -39,7 +39,16 @@ EMSCRIPTEN_KEEPALIVE int32_t llamadart_webgpu_load_model(
 
   free_runtime();
 
-  return load_model_internal(
+  llamadart_webgpu::enter_remote_fetch_load();
+  struct leave_load {
+    ~leave_load() { llamadart_webgpu::leave_remote_fetch_load(); }
+  } leave;
+  if (llamadart_webgpu::remote_fetch_cancelled()) {
+    set_error("Model load was cancelled");
+    return -8;
+  }
+
+  const int32_t rc = load_model_internal(
       model_path,
       n_ctx,
       n_threads,
@@ -60,6 +69,11 @@ EMSCRIPTEN_KEEPALIVE int32_t llamadart_webgpu_load_model(
       main_gpu,
       load_mtp != 0,
       n_rs_seq);
+  if (rc != 0 && model_load_cancelled()) {
+    set_error("Model load was cancelled");
+    return -8;
+  }
+  return rc;
 }
 
 // Test hook for the staging smoke: the next model load is cancelled after
