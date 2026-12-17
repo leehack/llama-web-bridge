@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Report caller-file loading support through `callerModelSource` and `callerModelSourceListsAndCompanions` in `preflightCore()`, using the selected core and worker capabilities.
+
 ## v0.1.105 - 2026-12-16
 
 - Run the llama.cpp WebGPU core on Chromium 134-143, which has `subgroups` but not WGSL `subgroup_id`, by using the non-subgroup shaders there instead of aborting (#440).

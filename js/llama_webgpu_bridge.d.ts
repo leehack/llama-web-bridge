@@ -673,6 +673,14 @@ export interface CorePreflightResult {
    * (JS model filesystem API version 5). Absent from a bridge before this flag.
    */
   externalModelReader?: boolean;
+  /** This bridge can load a single GGUF from a caller-held Blob, File or file handle. */
+  callerModelSource?: boolean;
+  /**
+   * This bridge accepts caller-held GGUF shard lists, projectors and draft models.
+   * Requires the core's external reader and external draft loader, and worker support in worker mode.
+   * Treat an absent field from an older bridge as unsupported.
+   */
+  callerModelSourceListsAndCompanions?: boolean;
   /**
    * The core can cancel an in-flight fetch-backed (WasmFS) model load through a shared cancel word.
    * `false` for an older or single-thread core. Absent from a bridge or worker before this flag.

@@ -28,6 +28,8 @@ const bridge = new LlamaWebGpuBridge();
 If you already have the GGUF files, pass a Blob, File, or file handle to
 `loadModelFromSource()`. Pass every shard in order for a split model.
 `loadMultimodalProjector()` and `loadDraftModel()` also accept caller files.
+Use `preflightCore()` to check `callerModelSource` for a single GGUF and
+`callerModelSourceListsAndCompanions` for shards, projectors, and drafts.
 See the [caller source API](docs/api.md#loadmodelfromsourcesource-options).
 
 The package entry point includes TypeScript declarations and exports

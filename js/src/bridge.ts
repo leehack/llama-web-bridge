@@ -2145,7 +2145,14 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
     if (this._workerProxy) {
       try {
         const result = await this._callWorker<CorePreflightResult>('preflightCore', []);
-        return { ...result, execution: 'worker' };
+        return {
+          ...result,
+          execution: 'worker',
+          callerModelSource: this._workerProxy._supportsCallerModelSource
+            && result.externalModelReader === true,
+          callerModelSourceListsAndCompanions: this._workerProxy._supportsCallerModelSourceListsAndCompanions
+            && result.callerModelSourceListsAndCompanions === true,
+        };
       } catch (error) {
         if (!this._isWorkerUnusableError(error)) throw error;
         this._disableWorkerFallback(error);

@@ -2960,9 +2960,13 @@ export class LlamaWebGpuBridgeRuntime {
   async preflightCore(): Promise<CorePreflightResult> {
     const core = await this._ensureCore();
     this._assertCoreLive(core);
+    const externalModelReader = this._coreReadsExternalModels(core);
     return {
       ...this._corePreflight!,
-      externalModelReader: this._coreReadsExternalModels(core),
+      externalModelReader,
+      callerModelSource: externalModelReader,
+      callerModelSourceListsAndCompanions: externalModelReader
+        && typeof core._llamadart_webgpu_draft_model_load_external === 'function',
       buildIdentity: this._coreBuildIdentity(core),
     };
   }

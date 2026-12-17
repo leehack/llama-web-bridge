@@ -423,6 +423,8 @@ retry that import, reload the page or use a different loader URL.
 | `loaderUrl` | The selected loader URL or specifier. `null` for `coreModuleFactory`. |
 | `wasmUrl` | The Wasm URL from the explicit override, resolved assets, or the loader's `locateFile` call. `null` if unavailable. |
 | `externalModelReader` | `true` when the core reads a model on demand (JS model filesystem API version 5), which `loadModelFromSource()` needs. Absent from a bridge before this field, and from a worker script that predates it. |
+| `callerModelSource` | `true` when the core and the selected execution path can load a single GGUF from a caller-held Blob, File, or file handle. |
+| `callerModelSourceListsAndCompanions` | `true` when the selected execution path supports caller-held GGUF shard lists, projectors, and drafts, and the core supports both the external reader and the external draft loader. A worker must advertise list and companion support and report the core check. |
 | `remoteFetchAbort` | `true` when the core can cancel a fetch-backed model load: it exports the cancel word and is threaded. `false` for an older or single-thread core. Absent from a bridge before this field, and from a worker script that predates it. |
 | `buildIdentity` | The compiled core's [build identity](build_identity.md). An unidentified build returns `''`. An older core without the export returns `null`. Older bridges and worker scripts omit the field. |
 
@@ -621,11 +623,13 @@ and remote-fetch options) and `jsBackedModelStaging` have no effect and
 would copy the whole file into the heap. `signal` and `progressCallback`
 (one event with the total byte size of all sources) work as for a URL load.
 
-Support needs `LlamaWebGpuBridge.supportsCallerModelSource` and a core that
-reports `externalModelReader` from `preflightCore()`. A core without it rejects
-with `MODEL_SOURCE_UNSUPPORTED` before the loaded model is released.
-Use bridge and worker scripts from the same release for shard lists and caller
-projectors or drafts.
+Call [`preflightCore()`](#preflightcore) and check `callerModelSource === true`
+for a single GGUF, or `callerModelSourceListsAndCompanions === true` for shard
+lists and caller projectors or drafts. An older facade can omit these fields.
+An older worker that supports single sources can still report
+`callerModelSource: true`, while the combined flag is false if the worker
+omits the external draft loader check. A core without the external reader
+rejects with `MODEL_SOURCE_UNSUPPORTED` before the loaded model is released.
 
 **Lifetime.** Keep the source valid and unchanged while the model is loaded. The
 bridge keeps a reference to your source, not a copy, and reads it again for any
