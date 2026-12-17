@@ -85,3 +85,21 @@ need neither. The retirement fragment matches a full `supports_subgroups`
 assignment that requires both features. If upstream uses a different form,
 review the patch during the pin update. Verify Chromium 141's fallback and
 Chromium 147 or later's subgroup path before removing the carry.
+
+## WebGPU buffer limit on wasm32 (#448)
+
+`0006-webgpu-clamp-max-buffer-size.patch` clamps `maxBufferSize` to `SIZE_MAX`
+before ggml-webgpu returns it from `get_max_size` as a `size_t`. Chromium 141
+reports 4,294,967,296, which wraps to 0 in the 32-bit core. Loading does not
+fall back to the CPU, but `ggml_backend_buft_alloc_buffer_n_plan` then puts
+every tensor in its own `wgpu::Buffer`, and the graph allocator opens a chunk
+per tensor. Qwen3.5-0.8B Q4_K_M created 385 storage buffers on Chromium
+141.0.7390.37 without the patch and 5 with it or with a 4,294,967,292 limit,
+which Chromium 147 and later report.
+The patch logs the effective limit once at debug level. That message is its
+marker, compiled into the wasm64 cores too, where the clamp does nothing.
+The retirement fragment is the whole `get_max_size` function returning
+`std::min<uint64_t>(...maxBufferSize, SIZE_MAX)`. Any other spelling of the
+repair keeps the carry, and the patch then fails to apply if upstream changed
+the return, so review it during the pin update. Verify Chromium 141 with a
+4 GiB `maxBufferSize` and Chromium 147 or later before removing the carry.

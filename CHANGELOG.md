@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Clamp the llama.cpp WebGPU `maxBufferSize` to the 32-bit address space in the wasm32 cores, where Chromium 141's 4 GiB limit wrapped to zero and split every tensor into its own GPU buffer (#448).
+
 ## v0.1.107 - 2026-12-17
 
 - Run stable-diffusion.cpp on the GPU on Chromium 141, where a 4 GiB `maxBufferSize` wrapped to zero in the wasm32 core and moved SDXS to the CPU backend (about 70 s instead of 0.3 s), and require WGSL `subgroup_id` before the SD core uses subgroup shaders (#443).
