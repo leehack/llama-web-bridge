@@ -61,3 +61,32 @@ twice and left the rest unwritten. The patch carries the indexing fix from
 [llama.cpp #32576](https://github.com/ggml-org/llama.cpp/pull/32576). Run the
 image-generation smoke with `--gpu --full-vae --full-vae-reference` to qualify
 this path against a native reference.
+
+## WebGPU buffer limit on wasm32 (#443)
+
+`0004-webgpu-clamp-max-buffer-size.patch` clamps `maxBufferSize` to `SIZE_MAX`
+before ggml returns it as a `size_t`. Chromium 141 reports 4,294,967,296, which
+wraps to 0 in the 32-bit core. `backend_can_allocate_op` then rejects every
+tensor and stable-diffusion.cpp runs CLIP, the UNet and the VAE on the CPU
+backend: SDXS took about 70 s per image instead of 0.3 s, with 2 shader modules
+and 25.8 dB PSNR against the native image. Chromium 147 and
+160 report 4,294,967,292 and were unaffected (verified). Retire it when upstream ggml
+clamps the limit itself.
+
+## WGSL subgroup_id (#443)
+
+`0005-webgpu-require-subgroup-id.patch` is the stable-diffusion.cpp copy of
+[llama.cpp patch 0005](../llama.cpp/README.md): ggml-webgpu used shaders with
+`@builtin(subgroup_id)` and `@builtin(num_subgroups)` whenever the adapter has
+`subgroups`, but Chromium 134-143 lack the WGSL `subgroup_id` language feature.
+It was hidden behind 0004 on Chromium 141, because the CPU fallback compiled no
+subgroup shader. The retirement fragment matches a full `supports_subgroups`
+assignment that requires both features. If upstream uses a different form,
+review the patch during the pin update. Verify Chromium 141's fallback and
+Chromium 147 or later's subgroup path before removing the carry.
+
+Qualify both patches with `scripts/smoke/sd_webgpu_compat.mjs` against the
+native SDXS image (seed 42, 1 step, 512 × 512) on Chromium 141 and on a current
+Chromium. Its `max-buffer-4g-no-subgroup-id` case overrides the adapter limit
+and hides `subgroup_id`, so each patch fails it on any Chromium. A Chromium 141
+run with both patches measured 31 shader modules, 0.29 s warm and 51 dB PSNR.

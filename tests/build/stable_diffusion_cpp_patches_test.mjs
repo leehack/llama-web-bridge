@@ -58,11 +58,12 @@ test('the series names the owner issues and pins each patch to its upstream sour
   const pin = readPin();
   const series = loadSeries();
   assert.deepEqual(series.map(({ file }) => file),
-    ['0001-gguf-tensor-offset-uint64.patch', '0002-loader-calling-thread.patch', '0003-webgpu-copy-2d-dispatch.patch']);
+    ['0001-gguf-tensor-offset-uint64.patch', '0002-loader-calling-thread.patch', '0003-webgpu-copy-2d-dispatch.patch',
+      '0004-webgpu-clamp-max-buffer-size.patch', '0005-webgpu-require-subgroup-id.patch']);
   verifyReleaseLinks();
   for (const entry of series) {
     const upstreamPath = entry.target === 'ggml-webgpu'
-      ? `leejet/ggml/blob/${pin.ggml_commit}/src/ggml-webgpu/wgsl-shaders/`
+      ? `leejet/ggml/blob/${pin.ggml_commit}/src/ggml-webgpu/`
       : `leejet/stable-diffusion.cpp/blob/${pin.upstream_commit}/`;
     assert.ok(entry.upstream.startsWith(`https://github.com/${upstreamPath}`),
       `${entry.file} must link the pinned upstream commit`);
@@ -84,7 +85,7 @@ test('patch 0002 loads tensors on the calling thread on Emscripten', () => {
 });
 
 test('the copy shader uses the same flattened index for bounds, input and output', () => {
-  const { file, wasm_marker: marker } = loadSeries().find(({ target }) => target === 'ggml-webgpu');
+  const { file, wasm_marker: marker } = loadSeries().find(({ file }) => file === '0003-webgpu-copy-2d-dispatch.patch');
   const added = readFileSync(path.join(seriesDir, file), 'utf8')
     .split('\n').filter((line) => line.startsWith('+')).map((line) => line.slice(1)).join('\n');
   assert.ok(added.includes('@builtin(num_workgroups) num_wg: vec3<u32>'));
@@ -92,6 +93,90 @@ test('the copy shader uses the same flattened index for bounds, input and output
   assert.match(added, /if \(linear_cpy_index >= params\.ne\)/);
   assert.match(added, /var i = linear_cpy_index;/);
   assert.match(added, /var j = linear_cpy_index;/);
+});
+
+const webgpuSource = 'ggml/src/ggml-webgpu/ggml-webgpu.cpp';
+const webgpuPatches = ['0004-webgpu-clamp-max-buffer-size.patch', '0005-webgpu-require-subgroup-id.patch'];
+const addedLines = (file) => readFileSync(path.join(seriesDir, file), 'utf8')
+  .split('\n').filter((line) => line.startsWith('+') && !line.startsWith('+++')).map((line) => line.slice(1)).join('\n');
+const beforeLines = (file) => readFileSync(path.join(seriesDir, file), 'utf8')
+  .split('\n@@ ').slice(1)
+  .flatMap((hunk) => hunk.split('\n').slice(1).filter((line) => /^[ -]/.test(line)).map((line) => line.slice(1)));
+
+test('patch 0004 clamps the WebGPU buffer limit to the address space', () => {
+  const [file] = webgpuPatches;
+  const entry = loadSeries().find((patch) => patch.file === file);
+  assert.equal(entry?.target, 'ggml-webgpu');
+  assert.equal(entry.tracking, 'https://github.com/leehack/llama-web-bridge/issues/443');
+  assert.ok(!('upstream_fix' in entry), 'no upstream repair is known');
+  const added = addedLines(file);
+  assert.match(added, /uint64_t max_buffer_size = dev_ctx->webgpu_global_ctx->capabilities\.limits\.maxBufferSize;/);
+  assert.match(added, /#if SIZE_MAX < UINT64_MAX\n[\s\S]*if \(max_buffer_size > static_cast<uint64_t>\(SIZE_MAX\)\) \{[\s\S]*max_buffer_size = static_cast<uint64_t>\(SIZE_MAX\);[\s\S]*#endif/);
+  assert.match(added, /return static_cast<size_t>\(max_buffer_size\);/);
+  assert.ok(added.includes(entry.wasm_marker));
+});
+
+test('patch 0005 requires the WGSL subgroup_id feature before enabling subgroups', () => {
+  const [, file] = webgpuPatches;
+  const entry = loadSeries().find((patch) => patch.file === file);
+  assert.equal(entry?.target, 'ggml-webgpu');
+  assert.equal(entry.tracking, 'https://github.com/leehack/llama-web-bridge/issues/443');
+  const added = addedLines(file);
+  assert.match(added, /HasWGSLLanguageFeature\(\s*wgpu::WGSLLanguageFeatureName::SubgroupId\)/);
+  assert.match(added, /capabilities\.supports_subgroups = has_subgroups && has_subgroup_id;/);
+  assert.ok(added.includes(entry.wasm_marker));
+});
+
+test('the WebGPU patches apply in order to one source and retire only when upstream gates both subgroup features', (t) => {
+  const entries = webgpuPatches.map((file) => loadSeries().find((patch) => patch.file === file));
+  const dir = mkdtempSync(path.join(tmpdir(), 'sd-cpp-webgpu-patches-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const upstream = path.join(dir, 'upstream');
+  const patches = path.join(dir, 'patches');
+  mkdirSync(path.dirname(path.join(upstream, webgpuSource)), { recursive: true });
+  mkdirSync(patches);
+  for (const file of webgpuPatches) writeFileSync(path.join(patches, file), readFileSync(path.join(seriesDir, file)));
+  writeFileSync(path.join(patches, 'series.json'), JSON.stringify({ patches: entries }));
+  const source = webgpuPatches.flatMap(beforeLines).join('\n') + '\n';
+  const target = path.join(upstream, webgpuSource);
+  writeFileSync(target, source);
+
+  const { applied, satisfiedPatches } = applySeries(upstream, patches);
+  assert.deepEqual(applied.map(({ file }) => file), webgpuPatches);
+  assert.deepEqual(satisfiedPatches, webgpuPatches);
+  const { text } = applied[1];
+  assert.ok(entries.every(({ wasm_marker: marker }) => text.includes(marker)));
+  assert.match(text, /return static_cast<size_t>\(max_buffer_size\);/);
+  assert.match(text, /capabilities\.supports_subgroups = has_subgroups && has_subgroup_id;/);
+  assert.ok(!applied[0].text.includes(entries[1].wasm_marker));
+
+  const assignment = '    ctx->webgpu_global_ctx->capabilities.supports_subgroups =';
+  const adapterCheck = 'ctx->webgpu_global_ctx->adapter.HasFeature(wgpu::FeatureName::Subgroups)';
+  const languageCheck = 'ctx->webgpu_global_ctx->instance.HasWGSLLanguageFeature(wgpu::WGSLLanguageFeatureName::SubgroupId)';
+  const gatedAssignment = `${assignment}\n        ${adapterCheck} &&\n        ${languageCheck};\n`;
+  for (const unrelated of [
+    `    const bool has_subgroup_id =\n        ${languageCheck};\n`,
+    `    const bool both =\n        ${adapterCheck} &&\n        ${languageCheck};\n`,
+    gatedAssignment.trimEnd().replace(/^/gm, '// ') + '\n',
+  ]) {
+    writeFileSync(target, source + unrelated);
+    assert.deepEqual(applySeries(upstream, patches).applied.map(({ file }) => file), webgpuPatches, unrelated);
+  }
+
+  const upstreamFix = entries[1].upstream_fix;
+  assert.ok(upstreamFix.startsWith(`\n${assignment}\n`));
+  assert.ok(upstreamFix.includes(adapterCheck));
+  assert.ok(upstreamFix.includes(languageCheck));
+
+  const fixed = source.replace(`${assignment}\n        ${adapterCheck};\n`, gatedAssignment);
+  assert.notEqual(fixed, source);
+  writeFileSync(target, fixed);
+  const retired = applySeries(upstream, patches);
+  assert.deepEqual(retired.applied.map(({ file }) => file), [webgpuPatches[0]]);
+  assert.deepEqual(retired.skipped, []);
+  assert.deepEqual(retired.satisfiedPatches, webgpuPatches);
+  assert.ok(retired.applied[0].text.includes(gatedAssignment));
+  assert.ok(!retired.applied[0].text.includes(entries[1].wasm_marker));
 });
 
 test('the patch tool stages WebGPU shader changes for the embedder without rewriting the upstream file', (t) => {
