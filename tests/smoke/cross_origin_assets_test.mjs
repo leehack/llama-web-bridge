@@ -98,6 +98,7 @@ test('the threaded acceptance checks the requested topology and one Wasm load', 
   const worker = result({ notes: ['worker_start:blob', 'pthread_start:blob'] });
   const workers = Array(7).fill('blob:http://example.test/worker');
   verifyScenario('isolated-threaded', 'wasm32', worker, workers, 1);
+  verifyScenario('isolated-threaded', 'wasm32', worker, workers, 1, 'firefox');
   assert.throws(() => verifyScenario('isolated-threaded', 'wasm32', worker, workers, 2), /Wasm requests/);
   assert.throws(() => verifyScenario('isolated-threaded', 'wasm32', worker, ['http://app.test/worker', ...workers], 1));
 });
@@ -124,7 +125,7 @@ test('Firefox CSP checks cap pthread attempts even when some violations are unre
     violations: Array(7).fill({ directive: 'worker-src', blocked: 'blob' }),
     error: { name: 'BlobWorkerBlockedError', code: 'BLOB_WORKER_BLOCKED', reason: 'csp', target: 'pthread', typed: true, elapsedMs: 50 },
   };
-  const workers = ['http://cdn.test/worker.js', ...Array(8).fill('blob:http://app.test/pthread')];
+  const workers = ['blob:http://app.test/bridge', ...Array(8).fill('blob:http://app.test/pthread')];
   verifyScenario('csp-threaded-worker', 'wasm64', blocked, workers, 2, 'firefox');
   assert.throws(() => verifyScenario('csp-threaded-worker', 'wasm64',
     blocked, [...workers, workers.at(-1)], 2, 'firefox'), /unexpected blob worker/);
@@ -149,13 +150,21 @@ test('a worker response CSP reports csp in Chromium and unavailable in Firefox',
   assert.match(docs, /one CSP violation per pool worker/);
 });
 
-test('Firefox keeps the direct bridge worker attempt and page fallback for CDN-only assets', () => {
-  const fallback = result({ single: true, direct: true });
+test('Firefox uses the CDN blob worker when the core assets resolve the same way', () => {
+  const worker = result({ single: true, notes: ['worker_start:blob'] });
+  const fallback = result({ single: true, direct: true, notes: ['worker_start_blocked:csp'] });
   fallback.metadata['llamadart.webgpu.worker_fallback_reason'] = 'Bridge worker crashed';
   fallback.fallbackMs = 100;
-  verifyScenario('csp-st', 'wasm32', fallback, ['http://cdn.test/attempt'], 1, 'firefox');
-  verifyScenario('relative-st', 'wasm32', fallback, ['http://cdn.test/attempt'], 1, 'firefox');
-  assert.throws(() => verifyScenario('csp-st', 'wasm32', fallback, ['blob:http://app.test/unexpected'], 1, 'firefox'),
-    /worker URL origins/);
-  assert.throws(() => verifyScenario('csp-st', 'wasm32', fallback, [], 1, 'chromium'), /CSP violations/);
+  const blob = ['blob:http://app.test/worker'];
+  verifyScenario('plain-st-default-worker', 'wasm32', worker, blob, 1, 'firefox');
+  assert.throws(() => verifyScenario('plain-st-default-worker', 'wasm32', fallback, blob, 1, 'firefox'), /main-thread/);
+
+  fallback.violations = [{ directive: 'worker-src', blocked: 'blob' }];
+  verifyScenario('csp-st', 'wasm32', fallback, blob, 1, 'firefox');
+  fallback.violations = [];
+  fallback.metadata['llamadart.webgpu.runtime_notes'] = 'core_single_thread';
+  for (const name of ['relative-st', 'relative-wasm-st', 'split-relative-core-st']) {
+    verifyScenario(name, 'wasm32', fallback, ['http://cdn.test/attempt'], 1, 'firefox');
+    assert.throws(() => verifyScenario(name, 'wasm32', fallback, blob, 1, 'firefox'), /worker URL origins/);
+  }
 });

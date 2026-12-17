@@ -25,9 +25,13 @@ const scenarios = {
   'csp-st-direct': { single: true, direct: true, csp: 'self', workers: 0 },
   'plain-st': { single: true, bridgeModuleWorker: true, workers: 1 },
   'plain-st-default-worker': { single: true, workers: 1 },
-  'relative-st': { single: true, relativeCore: true, workers: 1 },
+  'stock-st': { single: true, stockCore: true, workers: 1 },
+  'relative-st': { single: true, relativeCore: true, legacyFirefoxRoute: true, workers: 1 },
+  'relative-wasm-st': { single: true, relativeWasm: true, legacyFirefoxRoute: true, workers: 1 },
+  'split-relative-core-st': { single: true, relativeCore: true, pageBridge: true, legacyFirefoxRoute: true, workers: 1 },
+  'missing-worker-st': { single: true, missingWorker: true, fallback: 'script' },
   'error-then-ready': { single: true, isolated: true, errorThenReady: true, fallback: 'script' },
-  'csp-st': { single: true, csp: 'self', workers: 0, violations: 1, fallback: 'csp' },
+  'csp-st': { single: true, csp: 'self', workers: 0, firefoxWorkers: 1, violations: 1, fallback: 'csp' },
   'isolated-threaded': {},
   'isolated-threaded-direct': { direct: true },
   'bundled-loader': { direct: true, bundledLoader: true },
@@ -67,20 +71,23 @@ export function coreFileStem(memoryMode, single) {
 export function renderHarness(name, assetOrigin, memoryMode) {
   const scenario = scenarios[name];
   const core = coreFileStem(memoryMode, scenario.single);
-  const bridgeOrigin = scenario.workerResponseCsp ? '' : assetOrigin;
+  const bridgeOrigin = scenario.workerResponseCsp || scenario.pageBridge ? '' : assetOrigin;
   const bridgeUrl = `${bridgeOrigin}/llama_webgpu_bridge.js`;
   const coreFile = scenario.bundledLoader ? 'bundled-loader.js' : `${scenario.oldCore ? 'old/' : ''}${core}.js`;
   const coreUrl = `${scenario.relativeCore ? '.' : assetOrigin}/${coreFile}`;
-  const wasmUrl = `${assetOrigin}/${scenario.failedWasm ? 'missing.wasm?token=smoke-fixture' : `${core}.wasm`}`;
+  const wasmUrl = `${scenario.relativeWasm ? '' : assetOrigin}/${scenario.failedWasm ? 'missing.wasm?token=smoke-fixture' : `${core}.wasm`}`;
   return `
 const { LlamaWebGpuBridge, BlobWorkerBlockedError, CoreAssetError } = await import(${JSON.stringify(bridgeUrl)});
 const config = ${JSON.stringify({
     disableWorker: scenario.direct === true,
     allowSingleThreadCore: scenario.single === true,
-    coreModuleUrl: coreUrl,
-    wasmUrl,
-    ...(memoryMode === 'wasm64' ? { preferMemory64: true, coreModuleUrlMem64: coreUrl, wasmUrlMem64: wasmUrl } : {}),
+    ...(!scenario.stockCore ? {
+      coreModuleUrl: coreUrl, wasmUrl,
+      ...(memoryMode === 'wasm64' ? { preferMemory64: true, coreModuleUrlMem64: coreUrl, wasmUrlMem64: wasmUrl } : {}),
+    } : { preferMemory64: memoryMode === 'wasm64' }),
     ...(scenario.bridgeModuleWorker ? { workerUrl: bridgeUrl } : {}),
+    ...(scenario.pageBridge ? { workerUrl: `${assetOrigin}/llama_webgpu_bridge_worker.js` } : {}),
+    ...(scenario.missingWorker ? { workerUrl: `${assetOrigin}/missing_worker.js` } : {}),
     ...(scenario.errorThenReady ? { workerUrl: `${assetOrigin}/error-then-ready.js` } : {}),
     coreInitTimeoutMs: 10_000,
     workerInitTimeoutMs: 3_000,
@@ -161,7 +168,7 @@ try {
 
 export function verifyScenario(name, memoryMode, result, workers, wasmRequests, browser = 'chromium') {
   const scenario = scenarios[name];
-  const firefoxFallback = browser === 'firefox' && !scenario.direct && !scenario.sameOrigin && !scenario.workerResponseCsp;
+  const firefoxFallback = browser === 'firefox' && scenario.legacyFirefoxRoute;
   const fallback = firefoxFallback || Boolean(scenario.fallback);
   const direct = scenario.direct || fallback;
   const blobWorkers = workers.filter((url) => url.startsWith('blob:')).length;
@@ -170,19 +177,20 @@ export function verifyScenario(name, memoryMode, result, workers, wasmRequests, 
   assert.equal(result.isolated, isolated, 'page isolation');
   assert.equal(result.sharedMemory, isolated ? 'function' : 'undefined', 'SharedArrayBuffer');
   if (scenario.workers !== undefined) {
-    assert.equal(workers.length, firefoxFallback ? 1 : scenario.workers, 'worker count');
+    const expectedWorkers = browser === 'firefox' ? scenario.firefoxWorkers ?? scenario.workers : scenario.workers;
+    assert.equal(workers.length, expectedWorkers, 'worker count');
   }
   const violations = result.violations.length;
   assert.ok(result.violations.every(({ directive, blocked }) => directive === 'worker-src' && blocked === 'blob'),
     'unexpected CSP violation');
   if (scenario.blocked === 'csp' && !scenario.workerResponseCsp) {
-    const bridgeViolations = browser === 'chromium' && !scenario.direct ? 1 : 0;
     const attemptedPools = memoryMode === 'wasm64' ? 2 : 1;
+    const bridgeViolations = scenario.direct ? 0 : 1;
     assert.ok(violations >= bridgeViolations + 1 && violations <= bridgeViolations + attemptedPools * POOL_SIZE,
       'worker-src CSP violations');
     assert.equal(urlWorkers, firefoxFallback ? 1 : 0, 'direct bridge worker attempts');
     // Some blocked workers appear in Firefox's worker events without a DOM violation.
-    const blobWorkerLimit = browser === 'firefox' ? attemptedPools * POOL_SIZE : 0;
+    const blobWorkerLimit = browser === 'firefox' ? bridgeViolations + attemptedPools * POOL_SIZE : 0;
     assert.ok(blobWorkers <= blobWorkerLimit, 'unexpected blob worker during CSP rejection');
   } else {
     assert.equal(violations, firefoxFallback ? 0 : scenario.violations ?? 0, 'worker-src CSP violations');
@@ -351,7 +359,10 @@ self.onmessage = (event) => {
       }
     };
     const chromiumOnly = ['old-core', 'error-then-ready', 'failed-wasm'];
-    const browserScenarios = Object.keys(scenarios).filter((name) => options.browser !== 'firefox' || !chromiumOnly.includes(name));
+    const firefoxOnly = ['relative-wasm-st', 'split-relative-core-st'];
+    const browserScenarios = Object.keys(scenarios).filter((name) => options.browser === 'firefox'
+      ? !chromiumOnly.includes(name)
+      : !firefoxOnly.includes(name));
     const cases = options.case ? [options.case] : browserScenarios;
     await withServer(assetDir, async (url) => {
       const assetOrigin = new URL(url).origin;
@@ -363,7 +374,10 @@ self.onmessage = (event) => {
           : await chromium.launch({ args: webGpuLaunchArgs(process.platform, { sharedArrayBuffer: !single }) });
         try {
           for (const name of selected) {
-            if (scenarios[name].sameOrigin || scenarios[name].workerResponseCsp) await stageAssets(pageDir);
+            const scenario = scenarios[name];
+            if (scenario.sameOrigin || scenario.workerResponseCsp || scenario.pageBridge || scenario.relativeWasm) {
+              await stageAssets(pageDir);
+            }
             await runScenario(browser, pageDir, assetOrigin, name, options, {
               get: (file) => requests.get(file), record: recordRequest,
             });

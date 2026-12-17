@@ -14,6 +14,7 @@ import {
   SingleThreadCoreError,
 } from './internal/isolation.ts';
 import { MODEL_UNLOADED_AFTER_CORE_ABORT, ModelUnloadedError } from './internal/core_guard.ts';
+import { resolveCoreLoaderUrl } from './internal/core_loader.ts';
 import {
   CORE_PREFLIGHT_UNSUPPORTED,
   PREFLIGHT_DIAGNOSTIC_TIMEOUT_MS,
@@ -23,12 +24,13 @@ import {
   isCoreAssetErrorPayload,
   resolveCoreInitTimeoutMs,
 } from './internal/core_preflight.ts';
+import { normalizeAbsoluteUrl } from './internal/model_source.ts';
 import { ModelStagingError, isModelStagingErrorCode, jsBackedStagingMode } from './internal/model_staging.ts';
 import { cancelRemoteFetchHandle, isRemoteFetchCancelHandle } from './internal/remote_fetch.ts';
 import { TextToSpeechStreamingUnsupportedError } from './internal/text_to_speech.ts';
 import type { LlamaWebGpuBridgeConfig, RemoteFetchCancelHandle, TextToSpeechOptions } from './llama_webgpu_bridge.d.ts';
 import {
-  BLOB_WORKER_BLOCKED, BlobWorkerBlockedError, blobStartBlockReason, markBlobStartBlocked, watchBlobWorkerCsp,
+  BLOB_WORKER_BLOCKED, BlobWorkerBlockedError, blobStartBlockReason, isCrossOriginScriptUrl, markBlobStartBlocked, watchBlobWorkerCsp,
 } from './internal/worker_start.ts';
 import type { WorkerStartMode } from './internal/worker_start.ts';
 import { bridgeWorkerModeParam } from './worker_protocol.ts';
@@ -47,7 +49,7 @@ function createBridgeWorkerSource(moduleUrl: string): string {
   return `import * as workerModule from ${JSON.stringify(moduleUrl)};\nif (workerModule && typeof workerModule.enableBridgeWorkerHost === 'function') { workerModule.enableBridgeWorkerHost(); }\n`;
 }
 
-function resolveWorkerEntryUrl(moduleUrl: unknown): string | null {
+function parseWorkerUrl(moduleUrl: unknown): URL | null {
   if (typeof moduleUrl !== 'string' || moduleUrl.length === 0) {
     return null;
   }
@@ -56,38 +58,26 @@ function resolveWorkerEntryUrl(moduleUrl: unknown): string | null {
     const base = (typeof window !== 'undefined' && window.location?.href)
       ? window.location.href
       : undefined;
-    const url = new URL(moduleUrl, base);
-    const path = url.pathname || '';
-    const usesDedicatedWorkerEntry = path.endsWith('_worker.js');
-    if (!usesDedicatedWorkerEntry) {
-      url.searchParams.set(bridgeWorkerModeParam, '1');
-    }
-    return url.toString();
+    return new URL(moduleUrl, base);
   } catch (_) {
     return null;
   }
 }
 
-function deriveBridgeModuleUrlFromWorkerEntry(moduleUrl: unknown): string | null {
-  if (typeof moduleUrl !== 'string' || moduleUrl.length === 0) {
-    return null;
-  }
+function canStartCrossOriginBlobWorker(config: LlamaWebGpuBridgeConfig): boolean {
+  const { coreModuleUrl, coreModuleUrlMem64, wasmUrl, wasmUrlMem64, preferMemory64 } = config;
+  const usesMemory64 = hasMemory64Candidate(preferMemory64 !== false, coreModuleUrlMem64);
 
+  // A worker import may redirect to a different directory, and a blob
+  // worker has no relative fetch base.
   try {
-    const base = (typeof window !== 'undefined' && window.location?.href)
-      ? window.location.href
-      : undefined;
-    const url = new URL(moduleUrl, base);
-    const path = url.pathname || '';
-    if (!path.endsWith('_worker.js')) {
-      return null;
+    if ([wasmUrl, usesMemory64 && wasmUrlMem64].some((url) => url && new URL(url).href !== normalizeAbsoluteUrl(url))) {
+      return false;
     }
-
-    url.pathname = path.replace(/_worker\.js$/, '.js');
-    url.searchParams.delete(bridgeWorkerModeParam);
-    return url.toString();
+    const loaders = [coreModuleUrl ?? '', ...(usesMemory64 ? [coreModuleUrlMem64] : [])];
+    return loaders.every((url) => new URL(url).href === resolveCoreLoaderUrl(url));
   } catch (_) {
-    return null;
+    return false;
   }
 }
 
@@ -138,25 +128,34 @@ export class BridgeWorkerProxy {
 
     let workerInitError: unknown = null;
     const moduleCandidates = [moduleUrl];
-    const bridgeModuleFallback = deriveBridgeModuleUrlFromWorkerEntry(moduleUrl);
-    if (bridgeModuleFallback && bridgeModuleFallback !== moduleUrl) {
-      moduleCandidates.push(bridgeModuleFallback);
+    const entry = parseWorkerUrl(moduleUrl);
+    if (entry?.pathname.endsWith('_worker.js')) {
+      entry.pathname = entry.pathname.replace(/_worker\.js$/, '.js');
+      entry.searchParams.delete(bridgeWorkerModeParam);
+      moduleCandidates.push(entry.href);
     }
     const workerUrls = new Set(moduleCandidates);
     const redact = createCoreAssetUrlRedactor();
     for (const url of workerUrls) redact.remember(url);
 
-    for (const candidate of moduleCandidates) {
+    for (const [index, candidate] of moduleCandidates.entries()) {
       if (this._worker) {
         break;
       }
 
-      const directWorkerUrl = resolveWorkerEntryUrl(candidate);
-      if (!directWorkerUrl) {
+      const url = parseWorkerUrl(candidate);
+      if (!url) {
         continue;
       }
+      const startWithBlob = isCrossOriginScriptUrl(url.href) && canStartCrossOriginBlobWorker(this._config);
+      if (!startWithBlob && !url.pathname.endsWith('_worker.js')) url.searchParams.set(bridgeWorkerModeParam, '1');
+      const directWorkerUrl = url.href;
       workerUrls.add(directWorkerUrl);
       redact.remember(directWorkerUrl);
+      if (startWithBlob) {
+        moduleCandidates[index] = directWorkerUrl;
+        continue;
+      }
 
       try {
         this._worker = new Worker(directWorkerUrl, { type: 'module' });
