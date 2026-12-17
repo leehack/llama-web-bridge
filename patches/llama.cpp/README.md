@@ -31,8 +31,10 @@ node scripts/build/llama_cpp_patches.mjs verify "$LLAMA_CPP_DIR" "$OUT_DIR"/llam
 ```
 
 When a tested upstream repair lands, optionally set `upstream_fix` to a
-distinctive source fragment from that repair. Builds skip the carry and its
-marker only if the untouched source for that entry contains the fragment.
+literal source fragment that identifies the repair. Builds skip the carry and
+its marker only if the untouched source for that entry contains the exact
+fragment. A fragment can span multiple lines with `\n` and must include enough
+context to identify the repaired behavior.
 Use the original affected model and backend to verify that the new upstream
 works without the carry before removing it. The release candidate already
 records the bridge source commit containing the series and the exact
@@ -79,6 +81,7 @@ allocation or validates the dimensions before allocating in `img_tool::resize`.
 browser has both the adapter `subgroups` feature and the WGSL `subgroup_id`
 language feature. Chromium 134-143 have only the former, and the core aborted
 while parsing shaders that use `@builtin(subgroup_id)`. The fallback shaders
-need neither. Retire it when upstream checks
-`wgpu::WGSLLanguageFeatureName::SubgroupId`; `upstream_fix` then skips the
-carry.
+need neither. The retirement fragment matches a full `supports_subgroups`
+assignment that requires both features. If upstream uses a different form,
+review the patch during the pin update. Verify Chromium 141's fallback and
+Chromium 147 or later's subgroup path before removing the carry.
