@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Run stable-diffusion.cpp on the GPU on Chromium 141, where a 4 GiB `maxBufferSize` wrapped to zero in the wasm32 core and moved SDXS to the CPU backend (about 70 s instead of 0.3 s), and require WGSL `subgroup_id` before the SD core uses subgroup shaders (#443).
 - Keep applying the WebGPU subgroup compatibility patch when llama.cpp checks for WGSL `subgroup_id` elsewhere without gating `supports_subgroups` (#444).
 
 ## v0.1.106 - 2026-12-16

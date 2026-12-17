@@ -48,7 +48,7 @@ generates and matches its native reference.
   --timeout-ms MS         per browser step (default: 600000)`;
 
 // The files of llamadart's image validation profiles.
-const PINNED = {
+export const PINNED = {
   sdxs: {
     url: 'https://huggingface.co/concedo/sdxs-512-tinySDdistilled-GGUF/resolve/3144d898d61492f8382ffcabec055733fc5b2a0e/sdxs-512-tinySDdistilled_Q8_0.gguf',
     sha256: '409ab23582ee074c6b9d5395784fc0741b0599fb9d138686c69087c71678eb6a',

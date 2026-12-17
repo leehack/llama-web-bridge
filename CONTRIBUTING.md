@@ -489,6 +489,26 @@ node scripts/smoke/subgroup_id.mjs \
 
 Pass `--browser-executable` to run a Chromium 134-143 build.
 
+### Stable Diffusion WebGPU without `subgroup_id` or with a 4 GiB buffer limit
+
+For changes to the SD core's carried WebGPU patches, generate the SDXS image
+(seed 42, 1 step, 512x512) in two cases and compare it with the native Metal
+image: as the browser reports its adapter, and with `maxBufferSize` raised to
+4,294,967,296 and `subgroup_id` hidden, as Chromium 141 reports them. A case
+fails on device errors, on 2 shader modules (the CPU fallback), on a missing
+or unexpected subgroup shader, and below 40 dB PSNR. It needs a `shader-f16`
+adapter, so it is a local check:
+
+```bash
+node scripts/smoke/sd_webgpu_compat.mjs \
+  --dist-dir "$OUT_DIR" \
+  --sdxs-reference /path/to/sdxs_metal.ppm \
+  --artifacts-dir /tmp/llama-web-bridge-sd-compat-smoke
+```
+
+Pass `--browser-executable` to run Chromium 141 and a current Chromium, and
+`--sdxs-model` to skip the pinned download.
+
 ### npm bundler packaging
 
 Use a dist with all four cores, the SD core, and the state-smoke model

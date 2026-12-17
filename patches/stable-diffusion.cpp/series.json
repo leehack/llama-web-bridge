@@ -21,6 +21,21 @@
       "upstream": "https://github.com/leejet/ggml/blob/eeda9ec48fc84a3df0bb9dcc19ae9053075a2539/src/ggml-webgpu/wgsl-shaders/cpy.wgsl#L53-L71",
       "wasm_marker": "let linear_cpy_index = gid.x + num_wg.x * WG_SIZE * gid.y;",
       "upstream_fix": "let idx = gid.x + num_wg.x * WG_SIZE * gid.y;"
+    },
+    {
+      "file": "0004-webgpu-clamp-max-buffer-size.patch",
+      "target": "ggml-webgpu",
+      "tracking": "https://github.com/leehack/llama-web-bridge/issues/443",
+      "upstream": "https://github.com/leejet/ggml/blob/eeda9ec48fc84a3df0bb9dcc19ae9053075a2539/src/ggml-webgpu/ggml-webgpu.cpp#L4350-L4354",
+      "wasm_marker": "clamping WebGPU maxBufferSize"
+    },
+    {
+      "file": "0005-webgpu-require-subgroup-id.patch",
+      "target": "ggml-webgpu",
+      "tracking": "https://github.com/leehack/llama-web-bridge/issues/443",
+      "upstream": "https://github.com/leejet/ggml/blob/eeda9ec48fc84a3df0bb9dcc19ae9053075a2539/src/ggml-webgpu/ggml-webgpu.cpp#L4573-L4574",
+      "wasm_marker": "disabling subgroups because WGSL subgroup_id is unavailable",
+      "upstream_fix": "\n    ctx->webgpu_global_ctx->capabilities.supports_subgroups =\n        ctx->webgpu_global_ctx->adapter.HasFeature(wgpu::FeatureName::Subgroups) &&\n        ctx->webgpu_global_ctx->instance.HasWGSLLanguageFeature(wgpu::WGSLLanguageFeatureName::SubgroupId);\n"
     }
   ]
 }
