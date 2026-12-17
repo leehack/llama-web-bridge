@@ -354,11 +354,55 @@ test('prefetch, size and range reads go through OPFS in the worker', async () =>
   await bridge.dispose();
 });
 
+test('Chromium image prefetch uses BYOB and preserves the OPFS bytes', async () => {
+  navigator.userAgent = 'Mozilla/5.0 AppleWebKit/537.36 Chrome/141.0.0.0 Safari/537.36';
+  const modes = [];
+  setGlobal('fetch', async () => {
+    const response = new Response(MODEL_BYTES);
+    const getReader = response.body.getReader.bind(response.body);
+    response.body.getReader = (options) => {
+      modes.push(options?.mode ?? 'default');
+      return getReader(options);
+    };
+    return response;
+  });
+  const bridge = newBridge();
+  try {
+    assert.deepEqual(await bridge.prefetchImageModel(MODEL), { url: MODEL, bytes: 1000, downloaded: true });
+    assert.deepEqual(modes, ['byob']);
+    assert.deepEqual(await bridge.readImageModelRange(MODEL, 0, MODEL_BYTES.length), MODEL_BYTES);
+  } finally {
+    await bridge.dispose();
+  }
+});
+
+test('Chromium image prefetch cancels the response body when an OPFS write fails', async () => {
+  navigator.userAgent = 'Chrome/141.0.0.0';
+  let cancellations = 0;
+  const body = new ReadableStream({
+    type: 'bytes',
+    start(controller) { controller.enqueue(MODEL_BYTES.slice()); },
+    cancel() { cancellations += 1; },
+  });
+  setGlobal('fetch', async () => new Response(body));
+  state.opfsWriteFailure = () => { throw new DOMException('out of space', 'QuotaExceededError'); };
+  const bridge = newBridge();
+  try {
+    const error = await rejection(bridge.prefetchImageModel(MODEL));
+    assert.equal(error.code, 'DOWNLOAD_FAILED');
+    assert.match(error.message, /OPFS model storage ran out of space/);
+    assert.equal(cancellations, 1);
+  } finally {
+    await bridge.dispose();
+  }
+});
+
 for (const [label, failWrite] of [
   ['a quota exception', () => { throw new DOMException('browser-private diagnostic', 'QuotaExceededError'); }],
   ['Chromium’s wrapped no-space write result', () => 4294967288],
 ]) {
   test(`prefetch reports ${label} and allows a clean retry`, async () => {
+    navigator.userAgent = 'Chrome/141.0.0.0';
     const bridge = newBridge();
     state.opfsWriteFailure = failWrite;
     try {

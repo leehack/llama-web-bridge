@@ -7,6 +7,7 @@ import type { ExternalModelReader } from './internal/external_model_reader.ts';
 import { probeImageGenerationCapabilities, storageUnsupportedReasons } from './internal/image_capabilities.ts';
 import { ImageGenerationError, unsupportedError } from './internal/image_errors.ts';
 import { basenameFromUrl } from './internal/model_source.ts';
+import { type ModelStreamReader, tryModelByobReader } from './internal/model_stream_reader.ts';
 import { createOpfsModelDownload, openOpfsModel, opfsModelSize } from './internal/opfs_model_store.ts';
 import { createPthreadWorkerStart, PTHREAD_WORKER_HOOK } from './internal/worker_start.ts';
 import { serializeImageError } from './image_worker_protocol.ts';
@@ -236,11 +237,12 @@ export function createImageWorkerHost(post: Post): (message: ImageWorkerRequest)
       void response.body.cancel().catch(() => {});
       throw new ImageGenerationError('DOWNLOAD_FAILED', 'OPFS could not store the image model; another download of it may be running.');
     }
-    const reader = response.body.getReader();
+    let reader: ModelStreamReader | undefined;
     let position = 0;
     let lastProgress = 0;
     const progress = () => post({ type: 'event', id, payload: { url, loaded: position, total } });
     try {
+      reader = tryModelByobReader(response.body) ?? response.body.getReader();
       for (;;) {
         const { done, value } = await reader.read();
         if (done) break;
@@ -265,7 +267,7 @@ export function createImageWorkerHost(post: Post): (message: ImageWorkerRequest)
       }
       return { url, bytes: position, downloaded: true };
     } catch (error) {
-      void reader.cancel().catch(() => {});
+      void reader?.cancel().catch(() => {});
       throwIfAborted(signal, 'Image model download was cancelled.');
       if (error instanceof ImageGenerationError) throw error;
       throw new ImageGenerationError('DOWNLOAD_FAILED', `The image model download failed: ${serializeImageError(error).message}`);
