@@ -304,8 +304,13 @@ completion, synthesis, and decision calls have their own recovery rules.
 A switch to the main thread logs a `falling back to main thread` warning and
 sets `llamadart.webgpu.execution` to `main-thread` and
 `llamadart.webgpu.worker_fallback_reason` in `getModelMetadata()`.
-Firefox falls back to the page thread when a CDN bridge worker fails to start.
-With cross-origin isolation, a supported CDN pthread core can still run there.
+CDN bridge workers start from a same-origin module `blob:` when core loader
+URLs and any Wasm URL overrides are absolute. Use the default asset URLs or an
+`assetBaseUrl` to resolve them together. The bridge keeps the direct worker
+attempt with relative core URLs or when only `workerUrl` is set, without
+core URLs or an `assetBaseUrl`. Firefox falls back to the page if that attempt
+fails, or if the browser blocks the blob worker or its import. With
+cross-origin isolation, a supported CDN pthread core can still run on the page.
 
 ### Custom core factory
 

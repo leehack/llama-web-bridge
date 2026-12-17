@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Start CDN-hosted bridge workers in Firefox through a same-origin module blob when core asset URLs can be preserved (#275).
+
 ## v0.1.108 - 2026-12-17
 
 - Clamp the llama.cpp WebGPU `maxBufferSize` to the 32-bit address space in the wasm32 cores, where Chromium 141's 4 GiB limit wrapped to zero and split every tensor into its own GPU buffer (#448).

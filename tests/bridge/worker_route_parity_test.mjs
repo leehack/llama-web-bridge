@@ -1,4 +1,3 @@
-// Characterization of main's bridge-worker start route. Passes on main; must keep passing.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { BridgeWorkerProxy } from '../../js/src/worker_proxy.ts';
@@ -46,6 +45,7 @@ function stub(t, { engine, blobThrows = false }) {
 
 const CDN_ENTRY = 'https://cdn.test/v/llama_webgpu_bridge_worker.js';
 const CDN_BUNDLE = 'https://cdn.test/v/llama_webgpu_bridge.js';
+const absoluteCore = { coreModuleUrl: 'https://cdn.test/v/core.js', wasmUrl: 'https://cdn.test/v/core.wasm' };
 const routes = [
   // [workerUrl, engine, expected Worker attempts in order, expected blob wrapper imports]
   ['./assets/llama_webgpu_bridge_worker.js', 'chromium', ['https://app.test/page/assets/llama_webgpu_bridge_worker.js'], []],
@@ -83,10 +83,35 @@ for (const [workerUrl, engine, attempts, imports] of routes) {
 
 test('worker route: every blob attempt refused rethrows the last error and revokes its URLs', async (t) => {
   const state = stub(t, { engine: 'chromium', blobThrows: true });
-  assert.throws(() => new BridgeWorkerProxy({ moduleUrl: CDN_ENTRY, config: {} }), (error) => error instanceof TypeError && error.message === 'blob workers refused');
-  assert.deepEqual(state.attempts.map((a) => a.url), [CDN_ENTRY, `${CDN_BUNDLE}?${MODE}`, 'blob:https://app.test/1', 'blob:https://app.test/2']);
+  assert.throws(() => new BridgeWorkerProxy({ moduleUrl: CDN_ENTRY, config: absoluteCore }), (error) => error instanceof TypeError && error.message === 'blob workers refused');
+  assert.deepEqual(state.attempts.map((a) => a.url), ['blob:https://app.test/1', 'blob:https://app.test/2']);
   assert.deepEqual(await Promise.all(state.blobs.map((b) => b.text())), [CDN_ENTRY, CDN_BUNDLE].map(wrapper));
   assert.deepEqual(state.revoked, ['blob:https://app.test/1', 'blob:https://app.test/2']);
+});
+
+for (const engine of ['chromium', 'firefox']) {
+  test(`CDN script starts directly in a blob worker on ${engine}`, async (t) => {
+    const state = stub(t, { engine });
+    const url = `${CDN_BUNDLE}?sig=one%20two&other=~#part`;
+    const proxy = new BridgeWorkerProxy({ moduleUrl: url.slice('https:'.length), config: absoluteCore });
+    t.after(() => { proxy._clearReadyTimeout(); proxy._endCspWatch(); });
+
+    assert.deepEqual(state.attempts, [{ url: 'blob:https://app.test/1', options: { type: 'module' } }]);
+    assert.equal(await state.blobs[0].text(), wrapper(url));
+    const [init] = state.workers[0].posted;
+    assert.deepEqual(init.config, { ...absoluteCore, workerStart: 'blob' });
+    assert.ok(init.coreWorkerUrls.includes(url));
+  });
+}
+
+test('a scheme-prefixed Wasm URL can still depend on the page URL', (t) => {
+  const state = stub(t, { engine: 'firefox' });
+  const config = { ...absoluteCore, wasmUrl: 'https:core.wasm' };
+  const proxy = new BridgeWorkerProxy({ moduleUrl: CDN_ENTRY, config });
+  t.after(() => proxy._clearReadyTimeout());
+
+  assert.deepEqual(state.attempts.map(({ url }) => url), [CDN_ENTRY]);
+  assert.deepEqual(state.workers[0].posted[0].config, { ...config, workerStart: 'direct' });
 });
 
 // Every URL option reaches the worker exactly as the caller wrote it, in every start mode.

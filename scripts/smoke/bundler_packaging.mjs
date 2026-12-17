@@ -91,8 +91,7 @@ export function verifyScenario(scenario, result, requests, errors) {
   assert.equal(result.execution, scenario.execution, 'bridge execution');
   assert.equal(result.threads, scenario.isolated ? '4' : '1', 'model thread count');
   assert.equal(result.memory, scenario.memory, 'core memory mode');
-  if (scenario.fallback) assert.match(result.fallback ?? '', /^Bridge worker crashed$/);
-  else assert.equal(result.fallback, undefined, 'unexpected worker fallback');
+  assert.equal(result.fallback, undefined, 'unexpected worker fallback');
   const notes = (result.notes ?? '').split(';');
   assert.equal(notes.find((note) => note.startsWith('worker_start:')), scenario.workerStart && `worker_start:${scenario.workerStart}`);
   assert.equal(notes.find((note) => note.startsWith('pthread_start:')), scenario.pthreadStart && `pthread_start:${scenario.pthreadStart}`);
@@ -261,11 +260,10 @@ async function staticServer(root, requests, options) {
 async function exercise(browser, requests, server, modelUrl, timeout, name, config = {}) {
   const {
     isolated = true, memory = 'wasm64', options = {}, expectedBase = server.origin,
-    hashed = false, crossOriginWorker = false, crossOriginCore = false, browserName,
+    hashed = false, crossOriginWorker = false, crossOriginCore = false,
     documentBase, importUrl, workerPath,
   } = config;
-  const fallback = crossOriginWorker && browserName === 'firefox';
-  const execution = options.disableWorker || fallback ? 'main-thread' : 'worker';
+  const execution = options.disableWorker ? 'main-thread' : 'worker';
   const workerStart = execution === 'worker' ? (crossOriginWorker ? 'blob' : 'direct') : undefined;
   const pthreadStart = isolated ? (crossOriginCore ? 'blob' : 'direct') : undefined;
   const workerUrl = options.workerUrl ?? (workerPath ? `${server.origin}${workerPath}` : `${expectedBase}/${WORKER}`);
@@ -287,7 +285,7 @@ async function exercise(browser, requests, server, modelUrl, timeout, name, conf
     for (const { status, url } of observed) if (status >= 400) errors.push(`${status} ${url}`);
     if (importUrl) assert.ok(observed.some(({ url }) => url === importUrl), 'expected a cross-origin module import');
     verifyScenario({
-      isolated, memory, execution, expectedBase, hashed, pthreadStart, workerStart, workerUrl, coreUrl, wasmUrl, fallback,
+      isolated, memory, execution, expectedBase, hashed, pthreadStart, workerStart, workerUrl, coreUrl, wasmUrl,
     }, result, observed, errors);
     console.log(`PASS ${name} (${execution}, ${result.threads} threads, ${Math.round(performance.now() - started)} ms)`);
   } catch (error) {
@@ -478,8 +476,7 @@ async function main() {
       }, async (cdn) => {
         const cdnBase = `${cdn.origin}${CDN_PATH}`;
         const modelUrl = `${cdn.origin}/model.gguf`;
-        const testCase = (server, name, config) => exercise(browser, requests, server, modelUrl, args.timeoutMs, name,
-          { ...config, browserName: args.browser });
+        const testCase = (server, name, config) => exercise(browser, requests, server, modelUrl, args.timeoutMs, name, config);
         if (!args.suite || args.suite === 'vite') await runVite(app, installed, requests, testCase);
         if (!args.suite || args.suite === 'webpack') {
           await runWebpack(app, installed, cdnBase, requests, testCase,
