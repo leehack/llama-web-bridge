@@ -143,11 +143,16 @@ function assertResult(result, {
   loaderUrl = loader, wasmUrl = wasm, fallbackReason = null,
 } = {}) {
   // The mock cores export no JS model filesystem, so none reads models on demand.
-  const { externalModelReader, remoteFetchAbort, buildIdentity, ...reported } = result;
+  const {
+    externalModelReader, callerModelSource, callerModelSourceListsAndCompanions,
+    remoteFetchAbort, buildIdentity, ...reported
+  } = result;
   if (mode === 'direct') {
     assert.equal(buildIdentity, null);
     assert.equal(externalModelReader, false);
   }
+  assert.equal(callerModelSource, false);
+  assert.equal(callerModelSourceListsAndCompanions, false);
   assert.equal(remoteFetchAbort, false, 'the mock cores export no remote fetch cancel');
   assert.deepEqual(reported, {
     variant, threading, execution: mode === 'direct' ? 'main-thread' : 'worker',
@@ -156,6 +161,32 @@ function assertResult(result, {
 }
 
 for (const mode of ['direct', 'worker']) {
+  for (const { readerVersion, draftLoader, single, listsAndCompanions } of [
+    { readerVersion: 5, draftLoader: true, single: true, listsAndCompanions: true },
+    { readerVersion: 5, draftLoader: false, single: true, listsAndCompanions: false },
+    { readerVersion: 4, draftLoader: true, single: false, listsAndCompanions: false },
+  ]) {
+    test(`${mode}: caller source preflight with reader v${readerVersion} and draft loader ${draftLoader}`, async (t) => {
+      withImports(t, { [loader]: () => {
+        const core = makeCore();
+        const ccall = core.ccall.bind(core);
+        core._llamadart_webgpu_js_model_fs_api_version = () => {};
+        core._llamadart_webgpu_js_model_fs_open_external = () => {};
+        core.llamadartJsModelFsBindExternal = () => {};
+        if (draftLoader) core._llamadart_webgpu_draft_model_load_external = () => {};
+        core.ccall = (name, ...args) => name === 'llamadart_webgpu_js_model_fs_api_version'
+          ? readerVersion : ccall(name, ...args);
+        return core;
+      } });
+      await withBridge(mode, config32, async (bridge) => {
+        const result = await bridge.preflightCore();
+        assert.equal(result.externalModelReader, single);
+        assert.equal(result.callerModelSource, single);
+        assert.equal(result.callerModelSourceListsAndCompanions, listsAndCompanions);
+      });
+    });
+  }
+
   test(`preflight reports core build identity in the ${mode} runtime`, async (t) => {
     for (const identity of ['fixture-build', '', undefined]) {
       const coreUrl = `${loader}?identity=${encodeURIComponent(String(identity))}`;
@@ -482,6 +513,49 @@ test('legacy workers reject before dispatch and keep the worker proxy', async ()
     }
   });
 });
+
+for (const { name, ready, coreReport, single } of [
+  {
+    name: 'no caller-source flags',
+    ready: {},
+    coreReport: { externalModelReader: true, callerModelSourceListsAndCompanions: true },
+    single: false,
+  },
+  {
+    name: 'single-source support only',
+    ready: { supportsCallerModelSource: true },
+    coreReport: { externalModelReader: true, callerModelSourceListsAndCompanions: true },
+    single: true,
+  },
+  {
+    name: 'a preflight reply without the draft-loader check',
+    ready: { supportsCallerModelSource: true, supportsCallerModelSourceListsAndCompanions: true },
+    coreReport: { externalModelReader: true },
+    single: true,
+  },
+]) {
+  test(`worker: caller source preflight with ${name}`, async () => {
+    await withStubWorkerEnvironment(async ({ workers }) => {
+      const bridge = createRealWorkerBridge();
+      const driver = workerDriver(bridge._workerProxy, workers[0]);
+      workers[0].postMessage = (message) => {
+        if (message.method === 'preflightCore') driver.reply(message.id, coreReport);
+        if (message.method === 'dispose') driver.reply(message.id, undefined);
+      };
+      try {
+        const result = bridge.preflightCore();
+        driver.ready({ supportsCorePreflight: true, ...ready });
+        const report = await result;
+        assert.equal(report.execution, 'worker');
+        assert.equal(report.externalModelReader, true);
+        assert.equal(report.callerModelSource, single);
+        assert.equal(report.callerModelSourceListsAndCompanions, false);
+      } finally {
+        await bridge.dispose();
+      }
+    });
+  });
+}
 
 for (const startup of ['crash', 'init timeout']) {
   test(`worker ${startup} falls back to direct preflight`, async (t) => {
