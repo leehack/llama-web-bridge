@@ -20,6 +20,7 @@ class FakeSyncHandle {
     return bytes.byteLength;
   }
   write(buffer, { at }) {
+    if (state.opfsWriteFailure) return state.opfsWriteFailure();
     if (at + buffer.byteLength > this.file.bytes.byteLength) {
       const grown = new Uint8Array(at + buffer.byteLength);
       grown.set(this.file.bytes);
@@ -351,6 +352,56 @@ test('prefetch, size and range reads go through OPFS in the worker', async () =>
   assert.equal(state.coreImports, 0);
   assert.equal(state.locks.held.size, 0);
   await bridge.dispose();
+});
+
+for (const [label, failWrite] of [
+  ['a quota exception', () => { throw new DOMException('browser-private diagnostic', 'QuotaExceededError'); }],
+  ['Chromium’s wrapped no-space write result', () => 4294967288],
+]) {
+  test(`prefetch reports ${label} and allows a clean retry`, async () => {
+    const bridge = newBridge();
+    state.opfsWriteFailure = failWrite;
+    try {
+      const error = await rejection(bridge.prefetchImageModel(MODEL));
+      assert.equal(error.code, 'DOWNLOAD_FAILED');
+      assert.match(error.message, /OPFS model storage ran out of space/);
+      assert.match(error.message, /Free site storage or retry in a regular browser profile/);
+      assert.doesNotMatch(error.message, /browser-private diagnostic/);
+      assert.equal(await bridge.imageModelSize(MODEL), null);
+      const cache = state.root.entries.get('llamadart-model-cache-v1');
+      assert.equal(cache.entries.get('files').entries.size, 0);
+      assert.equal(state.locks.held.size, 0);
+
+      state.opfsWriteFailure = null;
+      assert.deepEqual(await bridge.prefetchImageModel(MODEL), { url: MODEL, bytes: 1000, downloaded: true });
+    } finally {
+      await bridge.dispose();
+    }
+  });
+}
+
+test('prefetch rejects other invalid OPFS write results without attributing them to storage space', async () => {
+  const bridge = newBridge();
+  state.opfsWriteFailure = () => MODEL_BYTES.byteLength + 1;
+  try {
+    const error = await rejection(bridge.prefetchImageModel(MODEL));
+    assert.equal(error.code, 'DOWNLOAD_FAILED');
+    assert.match(error.message, /OPFS model storage could not accept the download/);
+  } finally {
+    await bridge.dispose();
+  }
+});
+
+test('prefetch preserves the generic OPFS error when write throws a non-quota exception', async () => {
+  const bridge = newBridge();
+  state.opfsWriteFailure = () => { throw new DOMException('browser-private diagnostic', 'InvalidStateError'); };
+  try {
+    const error = await rejection(bridge.prefetchImageModel(MODEL));
+    assert.equal(error.code, 'DOWNLOAD_FAILED');
+    assert.equal(error.message, 'The image model download failed: OPFS model storage could not accept the download.');
+  } finally {
+    await bridge.dispose();
+  }
 });
 
 test('load mounts the OPFS files, generates, cancels between steps and unloads', async () => {

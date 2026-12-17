@@ -185,7 +185,11 @@ export async function evictOpfsModel(cacheName: string, cacheKey: string): Promi
 }
 
 export class OpfsWriteError extends Error {
-  constructor() { super('OPFS model storage could not accept the download.'); }
+  constructor(outOfSpace = false) {
+    super(outOfSpace
+      ? 'OPFS model storage ran out of space. Free site storage or retry in a regular browser profile if using private browsing.'
+      : 'OPFS model storage could not accept the download.');
+  }
 }
 
 export interface OpfsModelDownload {
@@ -248,14 +252,18 @@ export async function createOpfsModelDownload(
     },
     writeChunk(chunk, position) {
       if (!sync) throw new OpfsWriteError();
+      const bytes = chunk as Uint8Array<ArrayBuffer>;
+      let count: number;
       try {
-        const bytes = chunk as Uint8Array<ArrayBuffer>;
-        const count = sync.write(bytes, { at: position });
-        if (count <= 0 || !Number.isInteger(count) || count > bytes.byteLength) throw new OpfsWriteError();
-        return count;
-      } catch (_) {
-        throw new OpfsWriteError();
+        count = sync.write(bytes, { at: position });
+      } catch (error) {
+        throw new OpfsWriteError(error instanceof DOMException && error.name === 'QuotaExceededError');
       }
+      if (count <= 0 || !Number.isInteger(count) || count > bytes.byteLength) {
+        // Chromium 141 can expose the private storage delegate's FILE_ERROR_NO_SPACE (-8) as uint32.
+        throw new OpfsWriteError(count === 0xfffffff8);
+      }
+      return count;
     },
     reset() {
       try { sync!.truncate(0); } catch (_) { throw new OpfsWriteError(); }
