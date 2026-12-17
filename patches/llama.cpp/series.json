@@ -34,7 +34,7 @@
       "tracking": "https://github.com/leehack/llama-web-bridge/issues/440",
       "upstream": "https://github.com/ggml-org/llama.cpp/blob/1579b02545274244eb159d204218d8dfab37baf0/ggml/src/ggml-webgpu/ggml-webgpu.cpp#L4914-L4915",
       "wasm_marker": "disabling subgroups because WGSL subgroup_id is unavailable",
-      "upstream_fix": "wgpu::WGSLLanguageFeatureName::SubgroupId"
+      "upstream_fix": "\n    ctx->webgpu_global_ctx->capabilities.supports_subgroups =\n        ctx->webgpu_global_ctx->adapter.HasFeature(wgpu::FeatureName::Subgroups) &&\n        ctx->webgpu_global_ctx->instance.HasWGSLLanguageFeature(wgpu::WGSLLanguageFeatureName::SubgroupId);\n"
     }
   ]
 }

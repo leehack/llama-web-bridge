@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep applying the WebGPU subgroup compatibility patch when llama.cpp checks for WGSL `subgroup_id` elsewhere without gating `supports_subgroups` (#444).
+
 ## v0.1.106 - 2026-12-16
 
 - Report caller-file loading support through `callerModelSource` and `callerModelSourceListsAndCompanions` in `preflightCore()`, using the selected core and worker capabilities.

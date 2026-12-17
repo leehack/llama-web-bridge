@@ -370,7 +370,6 @@ test('the carried subgroup_id patch applies after the upload patch and gates sub
   const files = ['0001-webgpu-weight-upload-batching.patch', '0005-webgpu-require-subgroup-id.patch'];
   const entries = files.map((file) => loadSeries(patchDir).find((patch) => patch.file === file));
   assert.equal(entries[1]?.target, 'ggml-webgpu');
-  assert.equal(entries[1].upstream_fix, 'wgpu::WGSLLanguageFeatureName::SubgroupId');
   verifyReleaseLinks(patchDir);
 
   const upstream = mkdtempSync(path.join(tmpdir(), 'llama-cpp-subgroup-upstream-'));
@@ -395,8 +394,34 @@ test('the carried subgroup_id patch applies after the upload patch and gates sub
   assert.match(text, /WGSLLanguageFeatureName::Packed4x8IntegerDotProduct/);
   assert.ok(text.includes(entries[1].wasm_marker));
 
-  writeFileSync(target, source + '// wgpu::WGSLLanguageFeatureName::SubgroupId\n');
-  assert.deepEqual(applySeries(upstream, patches).applied.map(({ file }) => file), [files[0]]);
+  const assignment = '    ctx->webgpu_global_ctx->capabilities.supports_subgroups =';
+  const adapterCheck = 'ctx->webgpu_global_ctx->adapter.HasFeature(wgpu::FeatureName::Subgroups)';
+  const languageCheck = 'ctx->webgpu_global_ctx->instance.HasWGSLLanguageFeature(wgpu::WGSLLanguageFeatureName::SubgroupId)';
+  const gatedAssignment = `${assignment}\n        ${adapterCheck} &&\n        ${languageCheck};\n`;
+  for (const unrelated of [
+    `    const bool has_subgroup_id =\n        ${languageCheck};\n`,
+    `    const bool both =\n        ${adapterCheck} &&\n        ${languageCheck};\n`,
+    gatedAssignment.trimEnd().replace(/^/gm, '// ') + '\n',
+  ]) {
+    writeFileSync(target, source + unrelated);
+    assert.deepEqual(applySeries(upstream, patches).applied.map(({ file }) => file), files, unrelated);
+  }
+
+  const upstreamFix = entries[1].upstream_fix;
+  assert.ok(upstreamFix.startsWith(`\n${assignment}\n`));
+  assert.ok(upstreamFix.includes(adapterCheck));
+  assert.ok(upstreamFix.includes(languageCheck));
+
+  const upstreamAssignment = `${assignment}\n        ${adapterCheck};\n`;
+  const fixed = source.replace(upstreamAssignment, gatedAssignment);
+  assert.notEqual(fixed, source);
+  writeFileSync(target, fixed);
+  const retired = applySeries(upstream, patches);
+  assert.deepEqual(retired.applied.map(({ file }) => file), [files[0]]);
+  assert.deepEqual(retired.skipped, []);
+  assert.deepEqual(retired.satisfiedPatches, files);
+  assert.ok(retired.applied[0].text.includes(gatedAssignment));
+  assert.ok(!retired.applied[0].text.includes(entries[1].wasm_marker));
 });
 
 test('a replaced llama.cpp source keeps its compile options and stays out of unity builds', () => {
