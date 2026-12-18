@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.1.110 - 2026-12-18
 
 - Harden the carried stable-diffusion.cpp WebGPU buffer-limit patch against 32-bit `size_t` wraps: `maxBufferSize` is clamped to a multiple of 4 so `alloc_buffer`'s round-up cannot wrap to 0, and `maxStorageBufferBindingSize` is clamped where memset and batched tensor uploads store it (#463).
 - Harden the carried llama.cpp WebGPU buffer-limit patch against 32-bit `size_t` wraps: `maxBufferSize` is clamped to a multiple of 4 so `alloc_buffer`'s round-up cannot wrap to 0, and `maxStorageBufferBindingSize` is clamped where memset and batched tensor uploads store it (#452).
