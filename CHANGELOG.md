@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Retry transient Chromium 141 OPFS writes during image model prefetch when the browser reports enough quota for the chunk. Keep the out-of-space diagnostic when quota is insufficient or the retries fail (#456).
+
 ## v0.1.109 - 2026-12-17
 
 - Cancel a staged native model load while llama.cpp is loading weights (#353). The load used to ignore `signal`, `cancel()` and the cancel handle until the native call returned. It now checks the cancel state in llama.cpp's load progress callback and before context creation, frees the model and rejects with `AbortError` (native code `-8`, notes `model_load_cancel_armed` and `model_load_cancelled`). `onRemoteFetchCancelHandle` is now called before every native load, including staged and Safari probe reloads. Cancellation reaches the core only where the load yields to the event loop, so a CPU-only single-thread load, synchronous page-thread reads and context creation stay uninterruptible. Raise the minified text bundle size guard to 275 KiB.

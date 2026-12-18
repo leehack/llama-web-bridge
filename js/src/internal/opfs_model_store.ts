@@ -184,11 +184,16 @@ export async function evictOpfsModel(cacheName: string, cacheKey: string): Promi
   }
 }
 
+type OpfsWriteFailure = 'write-failed' | 'quota-exceeded' | 'wrapped-no-space';
+
 export class OpfsWriteError extends Error {
-  constructor(outOfSpace = false) {
-    super(outOfSpace
+  declare readonly reason: OpfsWriteFailure;
+
+  constructor(reason: OpfsWriteFailure = 'write-failed') {
+    super(reason !== 'write-failed'
       ? 'OPFS model storage ran out of space. Free site storage or retry in a regular browser profile if using private browsing.'
       : 'OPFS model storage could not accept the download.');
+    this.reason = reason;
   }
 }
 
@@ -257,11 +262,12 @@ export async function createOpfsModelDownload(
       try {
         count = sync.write(bytes, { at: position });
       } catch (error) {
-        throw new OpfsWriteError(error instanceof DOMException && error.name === 'QuotaExceededError');
+        throw new OpfsWriteError(error instanceof DOMException && error.name === 'QuotaExceededError'
+          ? 'quota-exceeded' : 'write-failed');
       }
       if (count <= 0 || !Number.isInteger(count) || count > bytes.byteLength) {
         // Chromium 141 can expose the private storage delegate's FILE_ERROR_NO_SPACE (-8) as uint32.
-        throw new OpfsWriteError(count === 0xfffffff8);
+        throw new OpfsWriteError(count === 0xfffffff8 ? 'wrapped-no-space' : 'write-failed');
       }
       return count;
     },
