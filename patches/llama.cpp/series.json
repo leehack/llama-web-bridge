@@ -42,7 +42,7 @@
       "tracking": "https://github.com/leehack/llama-web-bridge/issues/448",
       "upstream": "https://github.com/ggml-org/llama.cpp/blob/1579b02545274244eb159d204218d8dfab37baf0/ggml/src/ggml-webgpu/ggml-webgpu.cpp#L4692-L4696",
       "wasm_marker": "WebGPU buffer size limit",
-      "upstream_fix": "static size_t ggml_backend_webgpu_buffer_type_get_max_size(ggml_backend_buffer_type_t buft) {\n    ggml_backend_webgpu_device_context * dev_ctx =\n        static_cast<ggml_backend_webgpu_device_context *>(buft->device->context);\n    return std::min<uint64_t>(dev_ctx->webgpu_global_ctx->capabilities.limits.maxBufferSize, SIZE_MAX);\n}\n"
+      "upstream_fix": "static size_t ggml_backend_webgpu_buffer_type_get_max_size(ggml_backend_buffer_type_t buft) {\n    ggml_backend_webgpu_device_context * dev_ctx =\n        static_cast<ggml_backend_webgpu_device_context *>(buft->device->context);\n    return std::min<uint64_t>(dev_ctx->webgpu_global_ctx->capabilities.limits.maxBufferSize, SIZE_MAX & ~static_cast<size_t>(3));\n}\n"
     }
   ]
 }

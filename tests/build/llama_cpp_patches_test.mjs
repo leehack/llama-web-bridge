@@ -440,9 +440,12 @@ test('the carried buffer limit patch clamps maxBufferSize on every core and appl
 
   const added = readFileSync(path.join(patchDir, files[2]), 'utf8')
     .split('\n').filter((line) => line.startsWith('+') && !line.startsWith('+++')).map((line) => line.slice(1)).join('\n');
+  assert.match(added, /static inline size_t ggml_webgpu_limit_to_size_t\(uint64_t limit\) \{\n    const size_t max_size = SIZE_MAX & ~static_cast<size_t>\(WEBGPU_STORAGE_BUF_BINDING_MULT - 1\);\n    return limit > static_cast<uint64_t>\(max_size\) \? max_size : static_cast<size_t>\(limit\);\n\}/);
   assert.match(added, /const uint64_t reported = dev_ctx->webgpu_global_ctx->capabilities\.limits\.maxBufferSize;/);
-  assert.match(added, /const size_t\s+limit\s+= reported > static_cast<uint64_t>\(SIZE_MAX\) \? SIZE_MAX : static_cast<size_t>\(reported\);/);
+  assert.match(added, /const size_t\s+limit\s+= ggml_webgpu_limit_to_size_t\(reported\);/);
   assert.match(added, /\n    return limit;/);
+  assert.match(added, /const size_t max_bind_size = ggml_webgpu_limit_to_size_t\(ctx->capabilities\.limits\.maxStorageBufferBindingSize\);/);
+  assert.match(added, /const size_t max_binding_size = ggml_webgpu_limit_to_size_t\(ctx->capabilities\.limits\.maxStorageBufferBindingSize\);/);
   assert.ok(added.includes(entry.wasm_marker));
   assert.doesNotMatch(added, /^\s*#\s*(?:if|ifdef|ifndef|elif|else)\b/m,
     'the marker must be compiled into the wasm64 core, where SIZE_MAX does not truncate, as well');
@@ -467,12 +470,15 @@ test('the carried buffer limit patch clamps maxBufferSize on every core and appl
   assert.ok(text.includes(entry.wasm_marker));
   assert.ok(text.includes('HasWGSLLanguageFeature'), 'the subgroup patch keeps its edit');
   assert.ok(!text.includes('return dev_ctx->webgpu_global_ctx->capabilities.limits.maxBufferSize;'));
+  assert.doesNotMatch(text, /size_t\s+max_bind(?:ing)?_size\s+= ctx->capabilities\.limits\.maxStorageBufferBindingSize;/,
+    'a 2^32 maxStorageBufferBindingSize must not be stored in a 32-bit size_t unclamped');
+  assert.equal(text.match(/ggml_webgpu_limit_to_size_t\(/g).length, 4);
 
   const signature = 'static size_t ggml_backend_webgpu_buffer_type_get_max_size(ggml_backend_buffer_type_t buft) {\n'
     + '    ggml_backend_webgpu_device_context * dev_ctx =\n'
     + '        static_cast<ggml_backend_webgpu_device_context *>(buft->device->context);\n';
   const unfixedReturn = '    return dev_ctx->webgpu_global_ctx->capabilities.limits.maxBufferSize;\n';
-  const clamped = '    return std::min<uint64_t>(dev_ctx->webgpu_global_ctx->capabilities.limits.maxBufferSize, SIZE_MAX);\n';
+  const clamped = '    return std::min<uint64_t>(dev_ctx->webgpu_global_ctx->capabilities.limits.maxBufferSize, SIZE_MAX & ~static_cast<size_t>(3));\n';
   assert.equal(entry.upstream_fix, `${signature}${clamped}}\n`);
   assert.ok(source.includes(`${signature}${unfixedReturn}}\n`));
 

@@ -88,18 +88,27 @@ Chromium 147 or later's subgroup path before removing the carry.
 
 ## WebGPU buffer limit on wasm32 (#448)
 
-`0006-webgpu-clamp-max-buffer-size.patch` clamps `maxBufferSize` to `SIZE_MAX`
-before ggml-webgpu returns it from `get_max_size` as a `size_t`. Chromium 141
-reports 4,294,967,296, which wraps to 0 in the 32-bit core. Loading does not
-fall back to the CPU, but `ggml_backend_buft_alloc_buffer_n_plan` then puts
-every tensor in its own `wgpu::Buffer`, and the graph allocator opens a chunk
-per tensor. Qwen3.5-0.8B Q4_K_M created 385 storage buffers on Chromium
-141.0.7390.37 without the patch and 5 with it or with a 4,294,967,292 limit,
-which Chromium 147 and later report.
+`0006-webgpu-clamp-max-buffer-size.patch` clamps `maxBufferSize` to
+`SIZE_MAX & ~3` before ggml-webgpu returns it from `get_max_size` as a
+`size_t`. The multiple of 4 keeps `alloc_buffer`'s round-up to a multiple of 4
+from wrapping a request of 4,294,967,293 bytes or more to 0 on wasm32. It
+clamps `maxStorageBufferBindingSize` the same way where `buffer_memset` and
+`buffer_set_tensor_n` store it in a `size_t`, since 2^32 would wrap to 0
+there too (#452).
+
+Chromium 141 reports a `maxBufferSize` of 4,294,967,296, which wraps to 0 in
+the 32-bit core. Loading does not fall back to the CPU, but
+`ggml_backend_buft_alloc_buffer_n_plan` then puts every tensor in its own
+`wgpu::Buffer`, and the graph allocator opens a chunk per tensor.
+Qwen3.5-0.8B Q4_K_M created 385 storage buffers on Chromium 141.0.7390.37
+without the patch and 5 with it or with a 4,294,967,292 limit, which Chromium
+147 and later report.
 The patch logs the effective limit once at debug level. That message is its
 marker, compiled into the wasm64 cores too, where the clamp does nothing.
 The retirement fragment is the whole `get_max_size` function returning
-`std::min<uint64_t>(...maxBufferSize, SIZE_MAX)`. Any other spelling of the
-repair keeps the carry, and the patch then fails to apply if upstream changed
-the return, so review it during the pin update. Verify Chromium 141 with a
-4 GiB `maxBufferSize` and Chromium 147 or later before removing the carry.
+`std::min<uint64_t>(...maxBufferSize, SIZE_MAX & ~static_cast<size_t>(3))`,
+because retiring the carry also drops the binding-size clamps. Any other
+spelling of the repair keeps the carry, and the patch then fails to apply if
+upstream changed the return, so review it during the pin update. Verify
+Chromium 141 with a 4 GiB `maxBufferSize` and Chromium 147 or later before
+removing the carry.
