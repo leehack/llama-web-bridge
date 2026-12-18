@@ -110,9 +110,14 @@ test('patch 0004 clamps the WebGPU buffer limit to the address space', () => {
   assert.equal(entry.tracking, 'https://github.com/leehack/llama-web-bridge/issues/443');
   assert.ok(!('upstream_fix' in entry), 'no upstream repair is known');
   const added = addedLines(file);
-  assert.match(added, /uint64_t max_buffer_size = dev_ctx->webgpu_global_ctx->capabilities\.limits\.maxBufferSize;/);
-  assert.match(added, /#if SIZE_MAX < UINT64_MAX\n[\s\S]*if \(max_buffer_size > static_cast<uint64_t>\(SIZE_MAX\)\) \{[\s\S]*max_buffer_size = static_cast<uint64_t>\(SIZE_MAX\);[\s\S]*#endif/);
-  assert.match(added, /return static_cast<size_t>\(max_buffer_size\);/);
+  assert.match(added, /static inline size_t ggml_webgpu_limit_to_size_t\(uint64_t limit\) \{\n    const size_t max_size = SIZE_MAX & ~static_cast<size_t>\(WEBGPU_STORAGE_BUF_BINDING_MULT - 1\);\n    return limit > static_cast<uint64_t>\(max_size\) \? max_size : static_cast<size_t>\(limit\);\n\}/);
+  assert.match(added, /const uint64_t reported = dev_ctx->webgpu_global_ctx->capabilities\.limits\.maxBufferSize;/);
+  assert.match(added, /const size_t\s+limit\s+= ggml_webgpu_limit_to_size_t\(reported\);/);
+  assert.match(added, /\n    return limit;/);
+  assert.doesNotMatch(added, /^\s*#\s*(?:if|ifdef|ifndef|elif|else)\b/m,
+    'the clamp and its marker must be compiled into every core, not only where SIZE_MAX truncates');
+  assert.match(added, /const size_t max_bind_size = ggml_webgpu_limit_to_size_t\(ctx->capabilities\.limits\.maxStorageBufferBindingSize\);/);
+  assert.match(added, /const size_t max_binding_size = ggml_webgpu_limit_to_size_t\(ctx->capabilities\.limits\.maxStorageBufferBindingSize\);/);
   assert.ok(added.includes(entry.wasm_marker));
 });
 
@@ -146,7 +151,10 @@ test('the WebGPU patches apply in order to one source and retire only when upstr
   assert.deepEqual(satisfiedPatches, webgpuPatches);
   const { text } = applied[1];
   assert.ok(entries.every(({ wasm_marker: marker }) => text.includes(marker)));
-  assert.match(text, /return static_cast<size_t>\(max_buffer_size\);/);
+  assert.match(text, /\n    return limit;/);
+  assert.doesNotMatch(text, /size_t\s+max_bind(?:ing)?_size\s+= ctx->capabilities\.limits\.maxStorageBufferBindingSize;/,
+    'a 2^32 maxStorageBufferBindingSize must not be stored in a 32-bit size_t unclamped');
+  assert.equal(text.match(/ggml_webgpu_limit_to_size_t\(/g).length, 4);
   assert.match(text, /capabilities\.supports_subgroups = has_subgroups && has_subgroup_id;/);
   assert.ok(!applied[0].text.includes(entries[1].wasm_marker));
 

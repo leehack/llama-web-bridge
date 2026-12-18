@@ -1,26 +1,55 @@
 diff --git a/ggml/src/ggml-webgpu/ggml-webgpu.cpp b/ggml/src/ggml-webgpu/ggml-webgpu.cpp
-index e1bf6d0..6df9150 100644
+index e1bf6d0..1fc51e0 100644
 --- a/ggml/src/ggml-webgpu/ggml-webgpu.cpp
 +++ b/ggml/src/ggml-webgpu/ggml-webgpu.cpp
-@@ -4350,7 +4350,20 @@ static size_t ggml_backend_webgpu_buffer_type_get_alignment(ggml_backend_buffer_
+@@ -94,6 +94,12 @@ static inline uint32_t ggml_webgpu_u32_from_f32(float value) {
+ #define WEBGPU_SET_ROWS_ERROR_BUF_SIZE_BYTES     4
+ #define WEBGPU_STORAGE_BUF_BINDING_MULT          4    // a storage buffer binding size must be a multiple of 4
+ 
++// A 32-bit size_t wraps a limit of 2^32 to 0, and rounding a size above SIZE_MAX & ~3 up to a multiple of 4 wraps to 0.
++static inline size_t ggml_webgpu_limit_to_size_t(uint64_t limit) {
++    const size_t max_size = SIZE_MAX & ~static_cast<size_t>(WEBGPU_STORAGE_BUF_BINDING_MULT - 1);
++    return limit > static_cast<uint64_t>(max_size) ? max_size : static_cast<size_t>(limit);
++}
++
+ /* End Constants */
+ 
+ // This is a "fake" base pointer, since WebGPU buffers do not have pointers to
+@@ -682,7 +688,7 @@ static void ggml_backend_webgpu_buffer_memset(webgpu_global_context & ctx,
+                                               size_t                  size) {
+     std::lock_guard<std::recursive_mutex> lock(ctx->mutex);
+ 
+-    const size_t max_bind_size = ctx->capabilities.limits.maxStorageBufferBindingSize;
++    const size_t max_bind_size = ggml_webgpu_limit_to_size_t(ctx->capabilities.limits.maxStorageBufferBindingSize);
+     const size_t max_wg_size   = ctx->capabilities.limits.maxComputeInvocationsPerWorkgroup;
+ 
+     while (size > 0) {
+@@ -4025,7 +4031,7 @@ static void ggml_backend_webgpu_buffer_set_tensor_n(ggml_backend_buffer_t
+                                                                 << ", " << (const void *) data << ", " << offsets
+                                                                 << ", " << sizes << ", " << n_tensors << ")");
+ 
+-    const size_t max_binding_size = ctx->capabilities.limits.maxStorageBufferBindingSize;
++    const size_t max_binding_size = ggml_webgpu_limit_to_size_t(ctx->capabilities.limits.maxStorageBufferBindingSize);
+     const size_t max_wg_per_dim   = ctx->capabilities.limits.maxComputeWorkgroupsPerDimension;
+ 
+     std::lock_guard<std::recursive_mutex> lock(ctx->mutex);
+@@ -4350,7 +4356,18 @@ static size_t ggml_backend_webgpu_buffer_type_get_alignment(ggml_backend_buffer_
  static size_t ggml_backend_webgpu_buffer_type_get_max_size(ggml_backend_buffer_type_t buft) {
      ggml_backend_webgpu_device_context * dev_ctx =
          static_cast<ggml_backend_webgpu_device_context *>(buft->device->context);
 -    return dev_ctx->webgpu_global_ctx->capabilities.limits.maxBufferSize;
-+    uint64_t max_buffer_size = dev_ctx->webgpu_global_ctx->capabilities.limits.maxBufferSize;
-+#if SIZE_MAX < UINT64_MAX
-+    // Chromium 141 reports 2^32, which wraps to 0 as a 32-bit size_t and rejects every tensor.
-+    if (max_buffer_size > static_cast<uint64_t>(SIZE_MAX)) {
++    const uint64_t reported = dev_ctx->webgpu_global_ctx->capabilities.limits.maxBufferSize;
++    const size_t   limit    = ggml_webgpu_limit_to_size_t(reported);
++    if (static_cast<uint64_t>(limit) != reported) {
++        // Chromium 141 reports 2^32, which wraps to 0 as a 32-bit size_t and rejects every tensor.
 +        static const bool logged = [&] {
-+            GGML_LOG_DEBUG("%s: clamping WebGPU maxBufferSize %llu to the address space\n", __func__,
-+                           static_cast<unsigned long long>(max_buffer_size));
++            GGML_LOG_DEBUG("%s: clamping WebGPU maxBufferSize %llu to %zu\n", __func__,
++                           static_cast<unsigned long long>(reported), limit);
 +            return true;
 +        }();
 +        (void) logged;
-+        max_buffer_size = static_cast<uint64_t>(SIZE_MAX);
 +    }
-+#endif
-+    return static_cast<size_t>(max_buffer_size);
++    return limit;
  }
  
  static size_t ggml_backend_webgpu_buffer_type_get_alloc_size(ggml_backend_buffer_type_t buft,

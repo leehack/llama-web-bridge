@@ -64,14 +64,21 @@ this path against a native reference.
 
 ## WebGPU buffer limit on wasm32 (#443)
 
-`0004-webgpu-clamp-max-buffer-size.patch` clamps `maxBufferSize` to `SIZE_MAX`
-before ggml returns it as a `size_t`. Chromium 141 reports 4,294,967,296, which
+`0004-webgpu-clamp-max-buffer-size.patch` clamps `maxBufferSize` to
+`SIZE_MAX & ~3` before ggml returns it as a `size_t`. The multiple of 4 keeps
+`alloc_buffer`'s round-up to a multiple of 4 from wrapping a request of
+4,294,967,293 bytes or more to 0 on wasm32. It clamps
+`maxStorageBufferBindingSize` the same way where `buffer_memset` and
+`buffer_set_tensor_n` store it in a `size_t` (#463).
+
+Chromium 141 reports 4,294,967,296, which
 wraps to 0 in the 32-bit core. `backend_can_allocate_op` then rejects every
 tensor and stable-diffusion.cpp runs CLIP, the UNet and the VAE on the CPU
 backend: SDXS took about 70 s per image instead of 0.3 s, with 2 shader modules
 and 25.8 dB PSNR against the native image. Chromium 147 and
-160 report 4,294,967,292 and were unaffected (verified). Retire it when upstream ggml
-clamps the limit itself.
+160 report 4,294,967,292 and were unaffected (verified). Retire it only once
+upstream ggml also clamps `maxStorageBufferBindingSize` where it is stored in a
+`size_t`, because retiring the carry drops those clamps too.
 
 ## WGSL subgroup_id (#443)
 

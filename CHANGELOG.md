@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Harden the carried stable-diffusion.cpp WebGPU buffer-limit patch against 32-bit `size_t` wraps: `maxBufferSize` is clamped to a multiple of 4 so `alloc_buffer`'s round-up cannot wrap to 0, and `maxStorageBufferBindingSize` is clamped where memset and batched tensor uploads store it (#463).
 - Harden the carried llama.cpp WebGPU buffer-limit patch against 32-bit `size_t` wraps: `maxBufferSize` is clamped to a multiple of 4 so `alloc_buffer`'s round-up cannot wrap to 0, and `maxStorageBufferBindingSize` is clamped where memset and batched tensor uploads store it (#452).
 - Retry transient Chromium 141 OPFS writes during image model prefetch when the browser reports enough quota for the chunk. Keep the out-of-space diagnostic when quota is insufficient or the retries fail (#456).
 
