@@ -8,7 +8,7 @@ import { probeImageGenerationCapabilities, storageUnsupportedReasons } from './i
 import { ImageGenerationError, unsupportedError } from './internal/image_errors.ts';
 import { basenameFromUrl } from './internal/model_source.ts';
 import { type ModelStreamReader, tryModelByobReader } from './internal/model_stream_reader.ts';
-import { createOpfsModelDownload, openOpfsModel, opfsModelSize } from './internal/opfs_model_store.ts';
+import { createOpfsModelDownload, openOpfsModel, opfsModelSize, OpfsWriteError } from './internal/opfs_model_store.ts';
 import { createPthreadWorkerStart, PTHREAD_WORKER_HOOK } from './internal/worker_start.ts';
 import { serializeImageError } from './image_worker_protocol.ts';
 import type {
@@ -32,6 +32,19 @@ const MOUNT_PATH = '/sdmodels';
 const READ_AHEAD_BYTES = 16 * 1024 * 1024;
 const PROGRESS_POLL_MS = 50;
 const DOWNLOAD_PROGRESS_MS = 100;
+const OPFS_WRITE_RETRIES = 2;
+const OPFS_RETRY_BACKOFF_MS = 25;
+
+async function hasOpfsWriteQuota(bytes: number): Promise<boolean> {
+  try {
+    const { quota, usage } = await navigator.storage.estimate?.() ?? {};
+    return typeof quota === 'number' && Number.isFinite(quota)
+      && typeof usage === 'number' && Number.isFinite(usage) && usage >= 0
+      && quota - usage >= bytes;
+  } catch (_) {
+    return false;
+  }
+}
 
 type CcallType = 'number' | 'string' | null;
 
@@ -247,8 +260,19 @@ export function createImageWorkerHost(post: Post): (message: ImageWorkerRequest)
         const { done, value } = await reader.read();
         if (done) break;
         let written = 0;
+        let retries = 0;
         while (written < value.byteLength) {
-          written += download.writeChunk(value.subarray(written), position + written);
+          const chunk = value.subarray(written);
+          try {
+            written += download.writeChunk(chunk, position + written);
+            retries = 0;
+          } catch (error) {
+            if (!(error instanceof OpfsWriteError) || error.reason !== 'wrapped-no-space'
+                || retries >= OPFS_WRITE_RETRIES || !await hasOpfsWriteQuota(chunk.byteLength)) throw error;
+            retries += 1;
+            await new Promise((resolve) => setTimeout(resolve, OPFS_RETRY_BACKOFF_MS * retries));
+            throwIfAborted(signal, 'Image model download was cancelled.');
+          }
         }
         position += value.byteLength;
         if (performance.now() - lastProgress >= DOWNLOAD_PROGRESS_MS) {

@@ -20,14 +20,16 @@ class FakeSyncHandle {
     return bytes.byteLength;
   }
   write(buffer, { at }) {
-    if (state.opfsWriteFailure) return state.opfsWriteFailure();
-    if (at + buffer.byteLength > this.file.bytes.byteLength) {
-      const grown = new Uint8Array(at + buffer.byteLength);
+    const count = state.opfsWriteResult?.(buffer, at) ?? buffer.byteLength;
+    if (!Number.isInteger(count) || count <= 0 || count > buffer.byteLength) return count;
+    const end = at + count;
+    if (end > this.file.bytes.byteLength) {
+      const grown = new Uint8Array(end);
       grown.set(this.file.bytes);
       this.file.bytes = grown;
     }
-    this.file.bytes.set(buffer, at);
-    return buffer.byteLength;
+    this.file.bytes.set(buffer.subarray(0, count), at);
+    return count;
   }
   truncate(size) { this.file.bytes = this.file.bytes.slice(0, size); }
   getSize() { return this.file.bytes.byteLength; }
@@ -385,7 +387,7 @@ test('Chromium image prefetch cancels the response body when an OPFS write fails
     cancel() { cancellations += 1; },
   });
   setGlobal('fetch', async () => new Response(body));
-  state.opfsWriteFailure = () => { throw new DOMException('out of space', 'QuotaExceededError'); };
+  state.opfsWriteResult = () => { throw new DOMException('out of space', 'QuotaExceededError'); };
   const bridge = newBridge();
   try {
     const error = await rejection(bridge.prefetchImageModel(MODEL));
@@ -397,16 +399,97 @@ test('Chromium image prefetch cancels the response body when an OPFS write fails
   }
 });
 
-for (const [label, failWrite] of [
-  ['a quota exception', () => { throw new DOMException('browser-private diagnostic', 'QuotaExceededError'); }],
-  ['Chromium’s wrapped no-space write result', () => 4294967288],
+test('prefetch retries Chromium’s wrapped no-space result at the same offset after a partial write', async () => {
+  navigator.userAgent = 'Chrome/141.0.0.0';
+  navigator.storage.estimate = async () => ({ quota: 10_000, usage: 400 });
+  const writes = [];
+  state.opfsWriteResult = (buffer, at) => {
+    writes.push([at, buffer.byteLength]);
+    if (writes.length === 1) return 400;
+    if (writes.length <= 3) return 0xfffffff8;
+  };
+  const bridge = newBridge();
+  try {
+    assert.deepEqual(await bridge.prefetchImageModel(MODEL), { url: MODEL, bytes: 1000, downloaded: true });
+    assert.deepEqual(writes, [[0, 1000], [400, 600], [400, 600], [400, 600]]);
+    assert.deepEqual(await bridge.readImageModelRange(MODEL, 0, MODEL_BYTES.length), MODEL_BYTES);
+    assert.equal(state.fetches.length, 1);
+  } finally {
+    await bridge.dispose();
+  }
+});
+
+const ampleQuota = async () => ({ quota: 10_000, usage: 0 });
+
+test('prefetch resets the retry budget after a successful short write', async () => {
+  navigator.userAgent = 'Chrome/141.0.0.0';
+  navigator.storage.estimate = ampleQuota;
+  const results = [400, 0xfffffff8, 0xfffffff8, 300, 0xfffffff8, 300];
+  const writes = [];
+  state.opfsWriteResult = (buffer, at) => {
+    writes.push([at, buffer.byteLength]);
+    return results[writes.length - 1];
+  };
+  const bridge = newBridge();
+  try {
+    assert.deepEqual(await bridge.prefetchImageModel(MODEL), { url: MODEL, bytes: 1000, downloaded: true });
+    assert.deepEqual(writes, [[0, 1000], [400, 600], [400, 600], [400, 600], [700, 300], [700, 300]]);
+    assert.deepEqual(await bridge.readImageModelRange(MODEL, 0, MODEL_BYTES.length), MODEL_BYTES);
+  } finally {
+    await bridge.dispose();
+  }
+});
+
+test('prefetch aborts before retrying a wrapped no-space result', async () => {
+  const controller = new AbortController();
+  let workerSignal;
+  setGlobal('fetch', async (_url, { signal }) => {
+    workerSignal = signal;
+    return new Response(MODEL_BYTES);
+  });
+  navigator.storage.estimate = async () => {
+    const aborted = new Promise((resolve) => workerSignal.addEventListener('abort', resolve, { once: true }));
+    controller.abort();
+    await aborted;
+    return ampleQuota();
+  };
+  let attempts = 0;
+  state.opfsWriteResult = () => {
+    if (++attempts === 1) return 0xfffffff8;
+  };
+  const bridge = newBridge();
+  try {
+    const error = await rejection(bridge.prefetchImageModel(MODEL, { signal: controller.signal }));
+    assert.equal(error.name, 'AbortError');
+    assert.equal(attempts, 1);
+    assert.equal(state.locks.held.size, 0);
+    assert.equal(await bridge.imageModelSize(MODEL), null);
+  } finally {
+    await bridge.dispose();
+  }
+});
+
+const failQuota = () => { throw new DOMException('browser-private diagnostic', 'QuotaExceededError'); };
+const wrappedNoSpace = () => 0xfffffff8;
+for (const [label, estimate, failWrite, failedAttempts] of [
+  ['a quota exception', ampleQuota, failQuota, 1],
+  ['a wrapped no-space result with insufficient quota', async () => ({ quota: 10_000, usage: 9_001 }), wrappedNoSpace, 1],
+  ['a wrapped no-space result without a quota estimate', undefined, wrappedNoSpace, 1],
+  ['a wrapped no-space result when the quota estimate rejects', async () => { throw new Error('unavailable'); }, wrappedNoSpace, 1],
+  ['a wrapped no-space result that persists through the retry limit', ampleQuota, wrappedNoSpace, 3],
 ]) {
   test(`prefetch reports ${label} and allows a clean retry`, async () => {
     navigator.userAgent = 'Chrome/141.0.0.0';
+    navigator.storage.estimate = estimate;
     const bridge = newBridge();
-    state.opfsWriteFailure = failWrite;
+    let attempts = 0;
+    state.opfsWriteResult = () => {
+      attempts += 1;
+      if (attempts <= failedAttempts) return failWrite();
+    };
     try {
       const error = await rejection(bridge.prefetchImageModel(MODEL));
+      assert.equal(attempts, failedAttempts);
       assert.equal(error.code, 'DOWNLOAD_FAILED');
       assert.match(error.message, /OPFS model storage ran out of space/);
       assert.match(error.message, /Free site storage or retry in a regular browser profile/);
@@ -416,7 +499,6 @@ for (const [label, failWrite] of [
       assert.equal(cache.entries.get('files').entries.size, 0);
       assert.equal(state.locks.held.size, 0);
 
-      state.opfsWriteFailure = null;
       assert.deepEqual(await bridge.prefetchImageModel(MODEL), { url: MODEL, bytes: 1000, downloaded: true });
     } finally {
       await bridge.dispose();
@@ -425,10 +507,15 @@ for (const [label, failWrite] of [
 }
 
 test('prefetch rejects other invalid OPFS write results without attributing them to storage space', async () => {
+  navigator.storage.estimate = ampleQuota;
   const bridge = newBridge();
-  state.opfsWriteFailure = () => MODEL_BYTES.byteLength + 1;
+  let attempts = 0;
+  state.opfsWriteResult = () => {
+    if (++attempts === 1) return 0xfffffff7;
+  };
   try {
     const error = await rejection(bridge.prefetchImageModel(MODEL));
+    assert.equal(attempts, 1);
     assert.equal(error.code, 'DOWNLOAD_FAILED');
     assert.match(error.message, /OPFS model storage could not accept the download/);
   } finally {
@@ -438,7 +525,7 @@ test('prefetch rejects other invalid OPFS write results without attributing them
 
 test('prefetch preserves the generic OPFS error when write throws a non-quota exception', async () => {
   const bridge = newBridge();
-  state.opfsWriteFailure = () => { throw new DOMException('browser-private diagnostic', 'InvalidStateError'); };
+  state.opfsWriteResult = () => { throw new DOMException('browser-private diagnostic', 'InvalidStateError'); };
   try {
     const error = await rejection(bridge.prefetchImageModel(MODEL));
     assert.equal(error.code, 'DOWNLOAD_FAILED');

@@ -2176,6 +2176,13 @@ leaves nothing stored. A failed request, a truncated body or a second
 download of the same URL in progress rejects with `DOWNLOAD_FAILED`. Needs
 only a Worker and OPFS.
 
+Chromium 141 can report a transient no-space write result (`0xfffffff8`) in
+private browsing. When the browser estimates enough quota for the chunk,
+prefetch retries the same write at most twice with a short delay. If the
+estimate is unavailable or too low, both retries fail, or the browser throws
+`QuotaExceededError`, prefetch reports `DOWNLOAD_FAILED` with an
+out-of-space diagnostic.
+
 ### `imageModelSize(url)` and `readImageModelRange(url, offset, length)`
 
 `imageModelSize()` resolves to the stored size or null. `readImageModelRange()`
