@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.1.111 - 2026-12-18
+
 - Build the llama.cpp WebGPU cores with v1.2.0, including Wuffs image decoding (#467).
 - The Wasm image decoder accepts BMP, GIF, JPEG, Netpbm (PNM), PNG, and TGA. The switch from stb_image to Wuffs removes PSD, Radiance HDR, and Softimage PIC decoding from the core (#467).
 
