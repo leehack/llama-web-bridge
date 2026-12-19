@@ -251,19 +251,21 @@ export const INDIRECT_AUDITS = [
   },
   {
     id: 'std-function-calls', kind: 'call_indirect', family: true, index: 'load@24(load@0(L))',
-    in: ['std::__2::function<*', 'llm_graph_context::build_rs*', 'emscripten::ProxyingQueue::runWithCtx*'],
+    index64: 'load@48(load@0(L))',
+    in: ['std::__2::function<*', 'std::__2::__function::__value_func<*>::operator()(*', 'llm_graph_context::build_rs*', 'emscripten::ProxyingQueue::runWithCtx*'],
     targets: ['std::__2::__function::__func<*>::operator()(*'],
     reason: 'Calling a std::function runs operator() of the __func wrapper stored in it (vtable slot 6); every wrapper of a matching signature is checked for async reach.',
   },
   {
     id: 'std-function-copies', kind: 'call_indirect', family: true,
     index: ['load@8(load@0(L))', 'load@12(load@0(L))', 'load@16(load@0(L))'],
+    index64: ['load@16(load@0(L))', 'load@24(load@0(L))', 'load@24(load@8(L))', 'load@32(load@0(L))'],
     in: ['*std::__2::__function::__value_func*', '*nlohmann::json_abi_v3_12_0::*'],
     targets: [
       'std::__2::__function::__func<*>::__clone() const', 'std::__2::__function::__func<*>::__clone(std::__2::__function::__base<*>*) const',
       'std::__2::__function::__func<*>::destroy()*',
     ],
-    reason: 'Copying, moving or swapping a std::function calls __clone or destroy on its __func wrapper (vtable slots 2 to 4), never operator(): a wrapper whose call signature matches __clone() is not a target.',
+    reason: 'Copying, moving or swapping a std::function calls __clone or destroy on its __func wrapper (vtable slots 2 to 4); the memory64 swap also loads a wrapper vtable from the second word. A wrapper whose call signature matches __clone() is not a target.',
   },
   {
     id: 'error-category-message', absentOk: true, kind: 'call_indirect', sig: '(param i32 i32 i32)', index: 'load@24(load@0(L))',

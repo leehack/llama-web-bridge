@@ -260,9 +260,12 @@ A new audit needs the call's possible targets and the reason the list is
 complete, and every `call_indirect` audit constrains the table-index shape,
 so on wasm32 it cannot claim a different call in the same function (`--shapes`
 lists what each audit claims; sites several audits claim get the union of their
-targets). On the memory64 cores the verifier ignores the index shape and
-compares signatures by parameter and result count, because vtable and struct
-offsets differ; they rest on the wasm32 check of the same source.
+targets). On the memory64 cores the verifier checks an audit's `index64`
+shapes when present. The `std::function` audits use the widened vtable slots
+to distinguish copies from invocations, including out-of-line calls.
+Audits without `index64` rely on the wasm32 index check because vtable and
+struct offsets differ.
+The memory64 signature comparison uses parameter and result counts.
 Declare a target pattern that matches nothing only through a `NEVER_CALLED`
 guard. Give a guard `allowedCallers` only for callers reviewed to install no
 callback, and name each in the guard. When a reason depends on one function
