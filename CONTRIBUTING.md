@@ -658,13 +658,42 @@ For speculative decoding changes, run greedy completions with and without each
 strategy through direct and worker runtimes on both memory modes. The `tiny`
 group runs the n-gram strategies and `draft-simple` on the state-persistence
 model. On CPU wasm32, it checks that shared draft buffers fit and that an
-oversized target still fails. A separate browser pass sets llama.cpp's
+oversized target still fails. It also uses a four-head draft to force the
+shared compute pool to outgrow the wasm32 heap, then checks that the same
+target and runtime still produce the baseline text and token count. The
+direct runtime verifies that the failed growth freed the original pool.
+A separate browser pass sets llama.cpp's
 `LLAMA_SHARE_COMPUTE_BUFFERS=0` in a temporary loader for the same Wasm binary
 and checks that the draft allocation fails and the target can still generate.
 Both checks exercise the direct and worker runtimes.
 `--group all` adds real-weight groups for every strategy, read from
-`--models-dir` at the paths in the script's `FILES` table. The EAGLE3 and DFlash
-drafts and the n-gram cache have no download URL, so place them there first:
+`--models-dir` at the paths in the script's `FILES` table. Place the n-gram
+cache there and use the following snapshots to regenerate the F16 draft
+fixtures with the llama.cpp v1.2.0 converter. Keep the snapshot directory
+names shown below since the converter writes model metadata.
+
+| Draft snapshot | Target tokenizer snapshot |
+| --- | --- |
+| [SGLang-EAGLE3-Qwen3-0.6B-SpecForge](https://huggingface.co/GavinLucky/SGLang-EAGLE3-Qwen3-0.6B-SpecForge/tree/5fe9c43a50078119bfa38e5f30969475be314315) | [Qwen3-0.6B](https://huggingface.co/Qwen/Qwen3-0.6B/tree/c1899de289a04d12100db370d81485cdf75e47ca) |
+| [Qwen3.5-0.8B-DFlash](https://huggingface.co/Moonlight556/Qwen3.5-0.8B-DFlash/tree/0c2dde05fc9f75dfd259b4eb0028bf04fed3abd5) | [Qwen3.5-0.8B](https://huggingface.co/Qwen/Qwen3.5-0.8B/tree/2fc06364715b967f1860aea9cf38778875588b17) |
+
+Download `config.json` and `model.safetensors` for each draft and
+`config.json`, `tokenizer.json`, `tokenizer_config.json`, `merges.txt` and
+`vocab.json` for each target. With the converter dependencies installed and
+the snapshots in the current directory, run:
+
+```bash
+models_dir=~/.cache/llama-web-bridge/speculative-smoke-models
+mkdir -p "$models_dir/eagle3" "$models_dir/dflash"
+python "$LLAMA_CPP_DIR/convert_hf_to_gguf.py" SGLang-EAGLE3-Qwen3-0.6B-SpecForge \
+  --target-model-dir Qwen3-0.6B --outtype f16 \
+  --outfile "$models_dir/eagle3/SGLang-EAGLE3-Qwen3-0.6B-SpecForge-F16.gguf"
+python "$LLAMA_CPP_DIR/convert_hf_to_gguf.py" Qwen3.5-0.8B-DFlash \
+  --target-model-dir Qwen3.5-0.8B --outtype f16 \
+  --outfile "$models_dir/dflash/Qwen3.5-0.8B-DFlash-Moonlight556-F16.gguf"
+```
+
+The smoke checks the SHA-256 of each GGUF before loading it.
 
 ```bash
 node scripts/smoke/speculative.mjs \
