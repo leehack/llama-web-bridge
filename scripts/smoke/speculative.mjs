@@ -33,8 +33,8 @@ runtimes of the wasm32 and wasm64 cores, runs a greedy completion without
 speculative decoding, then the same completion with each strategy. Every
 speculative output must equal the baseline text and token count, report
 speculative usage, and draft tokens where the group expects them. Rejected
-requests, and a draft context too large for the wasm32 core, must leave the
-runtime usable.`;
+requests must leave the runtime usable. The tiny group checks shared draft
+buffers and wasm32 recovery when separate draft buffers do not fit.`;
 
 export const MEMORY_MODES = Object.freeze(['wasm32', 'wasm64']);
 export const RUNTIME_MODES = Object.freeze(['direct', 'worker']);
@@ -43,6 +43,7 @@ export const DEFAULT_MODELS_DIR = '~/.cache/llama-web-bridge/speculative-smoke-m
 const NGRAM_PROMPT = 'Count: one, two, three, four, five. Again: one, two, three, four, five. Again:';
 const DRAFT_PROMPT = 'Explain in a few sentences why the sky is blue.\n\nAnswer:';
 const N_PREDICT = 48;
+const UNSHARED_CORE = 'llama_webgpu_core_unshared.js';
 // Small n-gram sizes: llama.cpp's defaults (12/48, and a 24-token match for
 // ngram-mod) draft nothing on a prompt this short.
 const NGRAM_SIZES = Object.freeze({ ngramSizeN: 3, ngramSizeM: 8 });
@@ -128,20 +129,14 @@ export const GROUPS = Object.freeze({
       { label: 'malformed n-gram cache', strategies: ['ngram-cache'], cache: 'malformed', error: 'n-gram cache is malformed' },
       { label: 'draft-mtp without MTP layers', strategies: ['draft-mtp'], error: "draft-mtp needs the model's MTP head" },
     ],
-    // On the CPU, with these load options the draft context's compute buffers
-    // need more than the target leaves of the wasm32 core's 4 GiB, but fit the
-    // memory64 core; on WebGPU they live outside the heap. A failed draft
-    // context must free what it allocated, keep the target usable and let the
-    // model load again. A target context that cannot fit at all
-    // (oversizedNCtx) must reject its load the same way.
-    draftContextOverflow: {
+    // llama.cpp v1.2.0 shares the parent and draft compute buffers. The CPU
+    // allocation control disables sharing so it still hits the wasm32 limit.
+    draftContextPressure: {
       loadOptions: { nCtx: 98304, nBatch: 2048, nUbatch: 2048, flashAttention: 0 },
       strategies: ['draft-simple'],
       draft: 'smoke_model',
       attempts: 3,
-      cpuErrors: {
-        wasm32: "Failed to create the speculative draft context: failed to allocate compute pp buffers. It does not fit in the wasm32 core's 4 GiB of memory: load the model with a smaller nBatch and nUbatch, or use the memory64 core",
-      },
+      wasm32UnsharedError: "Failed to create the speculative draft context: failed to allocate compute pp buffers. It does not fit in the wasm32 core's 4 GiB of memory: load the model with a smaller nBatch and nUbatch, or use the memory64 core",
       gpuError: 'It does not fit in memory: load the model with a smaller nBatch and nUbatch',
       oversizedNCtx: 196608,
       oversizedError: 'llama_init_from_model failed',
@@ -247,13 +242,23 @@ export function groupFiles(group) {
   return [...keys];
 }
 
-export function renderHarness(groups, nCtx, memoryModes, runtimeModes, gpuLayers = 0) {
+export function withUnsharedDraftBuffers(loader) {
+  // sched_shared_parent() reads this upstream opt-out through getenv().
+  // The control runs the same Wasm with a separate, temporary JS loader.
+  const environment = /\bvar\s+ENV\s*=\s*\{\s*\}\s*;/g;
+  ensure([...loader.matchAll(environment)].length === 1,
+    'the unshared draft control needs exactly one Emscripten ENV declaration');
+  return loader.replace(environment, 'var ENV = { LLAMA_SHARE_COMPUTE_BUFFERS: "0" };');
+}
+
+export function renderHarness(groups, nCtx, memoryModes, runtimeModes, gpuLayers = 0, unsharedDraftBuffers = false) {
   const config = JSON.stringify({
     groups,
     prompts: { ngram: NGRAM_PROMPT, draft: DRAFT_PROMPT },
     nPredict: N_PREDICT,
     nCtx,
     gpuLayers,
+    unsharedCore: unsharedDraftBuffers ? '/' + UNSHARED_CORE : null,
     memoryModes,
     runtimeModes,
   });
@@ -314,6 +319,8 @@ export function renderHarness(groups, nCtx, memoryModes, runtimeModes, gpuLayers
       const bridge = new LlamaWebGpuBridge({
         disableWorker: runtimeMode === 'direct',
         preferMemory64: useMemory64,
+        coreModuleUrl: config.unsharedCore ?? undefined,
+        wasmUrl: config.unsharedCore ? '/llama_webgpu_core.wasm' : undefined,
         coreModuleUrlMem64: useMemory64 ? '/llama_webgpu_core_mem64.js' : undefined,
         wasmUrlMem64: useMemory64 ? '/llama_webgpu_core_mem64.wasm' : undefined,
       });
@@ -323,7 +330,7 @@ export function renderHarness(groups, nCtx, memoryModes, runtimeModes, gpuLayers
       };
       const runs = [];
       const rejections = [];
-      let overflowResult = null;
+      let pressureResult = null;
       const loadOptions = {
         nCtx: config.nCtx,
         nThreads: 2,
@@ -413,63 +420,71 @@ export function renderHarness(groups, nCtx, memoryModes, runtimeModes, gpuLayers
             rejection.label + ': expected ' + JSON.stringify(rejection.error) + ', got ' + JSON.stringify(error));
           rejections.push({ label: rejection.label, error });
         }
-        const overflow = group.draftContextOverflow;
-        if (overflow) {
-          const label = 'draft context overflow';
+        const pressure = group.draftContextPressure;
+        if (pressure) {
+          const label = config.unsharedCore ? 'unshared draft context' : 'shared draft context';
           const onGpu = config.gpuLayers > 0;
-          const expected = onGpu ? null : overflow.cpuErrors[memoryMode] || null;
-          const speculativeDecoding = { strategies: overflow.strategies };
+          const expected = config.unsharedCore ? pressure.wasm32UnsharedError : null;
+          const speculativeDecoding = { strategies: pressure.strategies };
           // The direct runtime's core is reachable, so its heap shows what a
           // failed draft context leaks.
           const measuresLeak = expected !== null && runtimeMode === 'direct';
           const core = measuresLeak && bridge._runtime ? bridge._runtime._core : null;
           check(!measuresLeak || (core && typeof core.ccall === 'function'), label + ': the direct core is not reachable for the leak check');
           const headroom = () => (core ? Number(core.ccall('llamadart_webgpu_heap_headroom_bytes', 'number', [], [])) : null);
-          if (expected !== null) {
-            let error = null;
+          let targetError = null;
+          if (!config.unsharedCore && !onGpu && memoryMode === 'wasm32') {
             try {
-              await bridge.loadModelFromUrl('/' + group.target, { ...loadOptions, ...overflow.loadOptions, nCtx: overflow.oversizedNCtx });
+              await bridge.loadModelFromUrl('/' + group.target, { ...loadOptions, ...pressure.loadOptions, nCtx: pressure.oversizedNCtx });
             } catch (caught) {
-              error = errorText(caught);
+              targetError = errorText(caught);
             }
-            check(error !== null && error.includes(overflow.oversizedError),
-              label + ': a target context that cannot fit: expected ' + JSON.stringify(overflow.oversizedError) + ', got ' + JSON.stringify(error));
+            check(targetError !== null && targetError.includes(pressure.oversizedError),
+              label + ': a target context that cannot fit: expected ' + JSON.stringify(pressure.oversizedError) + ', got ' + JSON.stringify(targetError));
           }
-          await bridge.loadModelFromUrl('/' + group.target, { ...loadOptions, ...overflow.loadOptions });
+          await bridge.loadModelFromUrl('/' + group.target, { ...loadOptions, ...pressure.loadOptions });
           const baseline = await complete(bridge, config.prompts.draft, null);
-          await bridge.loadDraftModel('/' + overflow.draft, { useCache: false });
+          await bridge.loadDraftModel('/' + pressure.draft, { useCache: false });
+          const activeRuntime = () => runtimeMode === 'direct' ? bridge._runtime?._core : bridge._workerProxy;
+          const loadedRuntime = activeRuntime();
           const before = headroom();
-          const errors = [];
-          for (let attempt = 0; attempt < overflow.attempts; attempt += 1) {
+          const attempts = [];
+          for (let attempt = 0; attempt < pressure.attempts; attempt += 1) {
             let error = null;
-            let text = null;
+            let completion = null;
             try {
-              text = (await complete(bridge, config.prompts.draft, speculativeDecoding)).text;
+              completion = await complete(bridge, config.prompts.draft, speculativeDecoding);
             } catch (caught) {
               error = errorText(caught);
             }
-            errors.push(error);
+            const acceptedDraftTokens = completion?.usage?.speculative?.acceptedDraftTokens ?? null;
+            attempts.push({ error, acceptedDraftTokens });
             if (expected) {
               check(error !== null && error.includes(expected),
                 label + ': expected ' + JSON.stringify(expected) + ', got ' + JSON.stringify(error));
             } else if (onGpu && error !== null) {
-              check(error.includes(overflow.gpuError),
-                label + ': expected success or ' + JSON.stringify(overflow.gpuError) + ', got ' + JSON.stringify(error));
+              check(error.includes(pressure.gpuError),
+                label + ': expected success or ' + JSON.stringify(pressure.gpuError) + ', got ' + JSON.stringify(error));
             } else {
-              check(error === null && text === baseline.text, label + ': the draft context failed or changed the output: ' + JSON.stringify(error));
+              check(error === null && completion?.text === baseline.text,
+                label + ': the draft context failed or changed the output: ' + JSON.stringify(error));
+              check(completion?.usage?.completionTokens === baseline.usage?.completionTokens && acceptedDraftTokens > 0,
+                label + ': the draft did not preserve the completion token count and contribute accepted tokens');
             }
           }
+          check(loadedRuntime != null && activeRuntime() === loadedRuntime,
+            label + ': the bridge replaced the runtime during the draft attempts');
           const leakedBytes = before === null ? null : before - headroom();
           check(leakedBytes === null || leakedBytes < 1024 * 1024,
-            label + ': ' + overflow.attempts + ' draft contexts leaked ' + leakedBytes + ' bytes');
+            label + ': ' + pressure.attempts + ' draft contexts leaked ' + leakedBytes + ' bytes');
           check((await complete(bridge, config.prompts.draft, null)).text === baseline.text,
             label + ': the target changed its output after the draft contexts');
           await bridge.loadModelFromUrl('/' + group.target, loadOptions);
-          await bridge.loadDraftModel('/' + overflow.draft, { useCache: false });
+          await bridge.loadDraftModel('/' + pressure.draft, { useCache: false });
           const recovered = await complete(bridge, config.prompts.draft, speculativeDecoding);
           check(recovered.text === (baselines.draft || recovered).text,
             label + ': speculative decoding after the model reload differs from the baseline');
-          overflowResult = { errors, leakedBytes };
+          pressureResult = { attempts, leakedBytes, targetError };
         }
         const after = await complete(bridge, config.prompts.draft, null);
         check(after.text === (baselines.draft || after).text, 'the runtime changed its output after the speculative runs');
@@ -482,14 +497,14 @@ export function renderHarness(groups, nCtx, memoryModes, runtimeModes, gpuLayers
           failures,
           runs,
           rejections,
-          overflow: overflowResult,
+          draftContextPressure: pressureResult,
           backend,
           execution: metadata['llamadart.webgpu.execution'] || null,
           coreVariant: metadata['llamadart.webgpu.core_variant'] || null,
           workerFallbackReason: metadata['llamadart.webgpu.worker_fallback_reason'] || null,
         };
       } catch (error) {
-        return { mode, group: group.name, failures: [...failures, 'threw: ' + errorText(error)], runs, rejections, overflow: overflowResult };
+        return { mode, group: group.name, failures: [...failures, 'threw: ' + errorText(error)], runs, rejections, draftContextPressure: pressureResult };
       } finally {
         await bridge.dispose();
       }
@@ -664,6 +679,8 @@ export async function main(argv = process.argv.slice(2)) {
   const memoryModes = args.memoryMode === 'all' ? MEMORY_MODES : [args.memoryMode];
   const runtimeModes = args.runtimeMode === 'all' ? RUNTIME_MODES : [args.runtimeMode];
 
+  const runUnsharedControl = groupNames.includes('tiny') && memoryModes.includes('wasm32') && args.gpuLayers === 0;
+
   const payload = await withTempDir('llama-web-bridge-speculative-smoke-', async (webRoot) => {
     await copyBridgeArtifacts(distDir, webRoot);
     if (memoryModes.includes('wasm64')) await copyMemory64Artifacts(distDir, webRoot);
@@ -681,19 +698,41 @@ export async function main(argv = process.argv.slice(2)) {
       renderHarness(groups, args.nCtx, memoryModes, runtimeModes, args.gpuLayers),
       'utf8',
     );
-    return withServer(
-      webRoot,
-      (url) => (args.gpuLayers > 0
-        ? runPollingPlaywright(url, args.timeoutMs, artifactsDir, {
+    if (runUnsharedControl) {
+      const loader = await fsp.readFile(path.join(webRoot, 'llama_webgpu_core.js'), 'utf8');
+      await fsp.writeFile(path.join(webRoot, UNSHARED_CORE), withUnsharedDraftBuffers(loader));
+      const tiny = groups.find(({ name }) => name === 'tiny');
+      await fsp.writeFile(path.join(webRoot, 'unshared-draft.html'),
+        renderHarness([tiny], args.nCtx, ['wasm32'], runtimeModes, 0, true));
+    }
+    return withServer(webRoot, async (url) => {
+      if (args.gpuLayers > 0) {
+        return runPollingPlaywright(url, args.timeoutMs, artifactsDir, {
           artifactPrefix: 'speculative-smoke',
           stageMarker: '[speculative-smoke]',
-        })
-        : runPlaywright(url, args.timeoutMs, artifactsDir, 'speculative-smoke')),
-    );
+        });
+      }
+      const result = await runPlaywright(url, args.timeoutMs, artifactsDir, 'speculative-smoke');
+      if (runUnsharedControl && result.ok) {
+        const controlUrl = new URL('/unshared-draft.html', url).href;
+        result.unsharedDraftControl = await runPlaywright(
+          controlUrl, args.timeoutMs, artifactsDir, 'speculative-smoke-unshared-draft');
+      }
+      return result;
+    });
   });
 
   writeStdout(`${pyJson(payload, { indent: 2, sortKeys: true })}\n`);
   const failures = validatePayload(payload, groupNames, memoryModes, runtimeModes);
+  if (runUnsharedControl && payload.ok) {
+    const control = payload.unsharedDraftControl;
+    if (control) {
+      failures.push(...validatePayload(control, ['tiny'], ['wasm32'], runtimeModes)
+        .map((failure) => 'unshared draft control: ' + failure));
+    } else {
+      failures.push('unshared draft control did not run');
+    }
+  }
   for (const failure of failures) process.stderr.write(`speculative browser smoke: ${failure}\n`);
   return failures.length ? 1 : 0;
 }

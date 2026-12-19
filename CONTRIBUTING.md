@@ -264,7 +264,11 @@ targets). On the memory64 cores the verifier ignores the index shape and
 compares signatures by parameter and result count, because vtable and struct
 offsets differ; they rest on the wasm32 check of the same source.
 Declare a target pattern that matches nothing only through a `NEVER_CALLED`
-guard. Do not widen a pattern to silence an error. The contract test also
+guard. Give a guard `allowedCallers` only for callers reviewed to install no
+callback, and name each in the guard. When a reason depends on one function
+having run before another (an edge summary that skips a one-time
+initializer), pin the direct calls it relies on in `REQUIRED_CALLS` and list
+the entry in `requires`. Do not widen a pattern to silence an error. The contract test also
 rejects any pattern that overlaps `FORBIDDEN_REMOVALS` (backend dispatchers,
 samplers, speculative drivers, the loader, the KV cache), whether or not it
 matches a function today.
@@ -653,7 +657,12 @@ node scripts/smoke/next_token_scores.mjs \
 For speculative decoding changes, run greedy completions with and without each
 strategy through direct and worker runtimes on both memory modes. The `tiny`
 group runs the n-gram strategies and `draft-simple` on the state-persistence
-model; `--group all` adds real-weight groups for every strategy, read from
+model. On CPU wasm32, it checks that shared draft buffers fit and that an
+oversized target still fails. A separate browser pass sets llama.cpp's
+`LLAMA_SHARE_COMPUTE_BUFFERS=0` in a temporary loader for the same Wasm binary
+and checks that the draft allocation fails and the target can still generate.
+Both checks exercise the direct and worker runtimes.
+`--group all` adds real-weight groups for every strategy, read from
 `--models-dir` at the paths in the script's `FILES` table. The EAGLE3 and DFlash
 drafts and the n-gram cache have no download URL, so place them there first:
 

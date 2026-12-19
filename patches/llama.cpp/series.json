@@ -4,35 +4,35 @@
       "file": "0001-webgpu-weight-upload-batching.patch",
       "target": "ggml-webgpu",
       "tracking": "https://github.com/leehack/llama-web-bridge/issues/344",
-      "upstream": "https://github.com/ggml-org/llama.cpp/blob/1579b02545274244eb159d204218d8dfab37baf0/ggml/src/ggml-webgpu/ggml-webgpu.cpp#L4332-L4334",
+      "upstream": "https://github.com/ggml-org/llama.cpp/blob/7b923e60af99239b876f33c192b736623ab573cf/ggml/src/ggml-webgpu/ggml-webgpu.cpp#L4358-L4360",
       "wasm_marker": "flushing batched WebGPU weight uploads"
     },
     {
       "file": "0002-chunked-model-loader-read.patch",
       "target": "llama",
       "tracking": "https://github.com/leehack/llama-web-bridge/issues/346",
-      "upstream": "https://github.com/ggml-org/llama.cpp/blob/1579b02545274244eb159d204218d8dfab37baf0/src/llama-model-loader.cpp#L1985-L2011",
+      "upstream": "https://github.com/ggml-org/llama.cpp/blob/7b923e60af99239b876f33c192b736623ab573cf/src/llama-model-loader.cpp#L1987-L2013",
       "wasm_marker": "chunked WebAssembly tensor read"
     },
     {
       "file": "0003-gguf-close-file-on-reader-exception.patch",
       "target": "ggml-base",
       "tracking": "https://github.com/leehack/llama-web-bridge/issues/369",
-      "upstream": "https://github.com/ggml-org/llama.cpp/blob/1579b02545274244eb159d204218d8dfab37baf0/ggml/src/gguf.cpp#L1013-L1024",
+      "upstream": "https://github.com/ggml-org/llama.cpp/blob/7b923e60af99239b876f33c192b736623ab573cf/ggml/src/gguf.cpp#L1013-L1024",
       "wasm_marker": "after a GGUF reader exception"
     },
     {
       "file": "0004-mtmd-defer-resize-dst-allocation.patch",
       "target": "mtmd",
       "tracking": "https://github.com/leehack/llama-web-bridge/issues/394",
-      "upstream": "https://github.com/ggml-org/llama.cpp/blob/1579b02545274244eb159d204218d8dfab37baf0/tools/mtmd/mtmd-image.cpp#L39-L93",
+      "upstream": "https://github.com/ggml-org/llama.cpp/blob/7b923e60af99239b876f33c192b736623ab573cf/tools/mtmd/mtmd-image.cpp#L39-L93",
       "wasm_marker": "rejecting out-of-range resize target"
     },
     {
       "file": "0005-webgpu-require-subgroup-id.patch",
       "target": "ggml-webgpu",
       "tracking": "https://github.com/leehack/llama-web-bridge/issues/440",
-      "upstream": "https://github.com/ggml-org/llama.cpp/blob/1579b02545274244eb159d204218d8dfab37baf0/ggml/src/ggml-webgpu/ggml-webgpu.cpp#L4914-L4915",
+      "upstream": "https://github.com/ggml-org/llama.cpp/blob/7b923e60af99239b876f33c192b736623ab573cf/ggml/src/ggml-webgpu/ggml-webgpu.cpp#L4940-L4941",
       "wasm_marker": "disabling subgroups because WGSL subgroup_id is unavailable",
       "upstream_fix": "\n    ctx->webgpu_global_ctx->capabilities.supports_subgroups =\n        ctx->webgpu_global_ctx->adapter.HasFeature(wgpu::FeatureName::Subgroups) &&\n        ctx->webgpu_global_ctx->instance.HasWGSLLanguageFeature(wgpu::WGSLLanguageFeatureName::SubgroupId);\n"
     },
@@ -40,7 +40,7 @@
       "file": "0006-webgpu-clamp-max-buffer-size.patch",
       "target": "ggml-webgpu",
       "tracking": "https://github.com/leehack/llama-web-bridge/issues/448",
-      "upstream": "https://github.com/ggml-org/llama.cpp/blob/1579b02545274244eb159d204218d8dfab37baf0/ggml/src/ggml-webgpu/ggml-webgpu.cpp#L4692-L4696",
+      "upstream": "https://github.com/ggml-org/llama.cpp/blob/7b923e60af99239b876f33c192b736623ab573cf/ggml/src/ggml-webgpu/ggml-webgpu.cpp#L4718-L4722",
       "wasm_marker": "WebGPU buffer size limit",
       "upstream_fix": "static size_t ggml_backend_webgpu_buffer_type_get_max_size(ggml_backend_buffer_type_t buft) {\n    ggml_backend_webgpu_device_context * dev_ctx =\n        static_cast<ggml_backend_webgpu_device_context *>(buft->device->context);\n    return std::min<uint64_t>(dev_ctx->webgpu_global_ctx->capabilities.limits.maxBufferSize, SIZE_MAX & ~static_cast<size_t>(3));\n}\n"
     }
