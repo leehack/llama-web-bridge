@@ -577,6 +577,10 @@ const CASES = [
     };
     assert.deepEqual(smoke.validatePayload({ ok: true, modeResults: [entry] }, ['tiny'], ['wasm32'], ['direct']), []);
     assert.deepEqual(
+      smoke.validatePayload({ ok: true, modeResults: [entry] }, ['tiny'], ['wasm32'], ['direct'], true),
+      ['tiny wasm32 direct: shared draft buffer growth case did not run'],
+    );
+    assert.deepEqual(
       smoke.validatePayload(
         { ok: true, modeResults: [{ ...entry, failures: ['ngram-mod: output differs from the baseline'] }] },
         ['tiny'],

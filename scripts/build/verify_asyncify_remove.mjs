@@ -275,7 +275,7 @@ export function analyze(module, entries, config = DEFAULT_CONFIG) {
   const sig = (type) => types.get(type) ?? type;
   // A memory64 module widens every pointer to i64 and its vtable and struct
   // offsets, so audits written against the wasm32 text compare by parameter
-  // and result count there and ignore the table-index shape.
+  // and result count there. Only an explicit index64 constrains the index there.
   const shape = (signature) => {
     const count = (group) => ((new RegExp(`\\(${group} ([^)]*)\\)`).exec(signature)?.[1] ?? '').split(' ').filter(Boolean).length);
     return `${count('param')}:${count('result')}`;
@@ -451,10 +451,13 @@ export function analyze(module, entries, config = DEFAULT_CONFIG) {
     return found;
   };
   const reportSite = (fn, kind, signature, index) => {
-    const applies = (candidate) => candidate.kind === kind
-      && (!candidate.sig || sameSignature(candidate.sig, signature))
-      && (wide || !candidate.index || [candidate.index].flat().some((pattern) => wildcardMatch(pattern, index)))
-      && matches(candidate.in, fn);
+    const applies = (candidate) => {
+      const indexPatterns = wide ? candidate.index64 : candidate.index;
+      return candidate.kind === kind
+        && (!candidate.sig || sameSignature(candidate.sig, signature))
+        && (!indexPatterns || [indexPatterns].flat().some((pattern) => wildcardMatch(pattern, index)))
+        && matches(candidate.in, fn);
+    };
     const chosen = config.audits.filter(applies);
     if (!chosen.length) {
       errors.push(`unreviewed ${kind} (${signature}) index ${index} in ${fn.name}, reached ${chain(fn.id)}`);
@@ -467,7 +470,7 @@ export function analyze(module, entries, config = DEFAULT_CONFIG) {
     const targets = chosen.flatMap((audit) => {
       unusedAudits.delete(audit.id);
       siteCounts.set(audit.id, (siteCounts.get(audit.id) ?? 0) + 1);
-      const shapeKey = `${signature} @ ${wide ? '*' : index}`;
+      const shapeKey = `${signature} @ ${wide && !audit.index64 ? '*' : index}`;
       const shapes = auditShapes.get(audit.id) ?? new Map();
       shapes.set(shapeKey, (shapes.get(shapeKey) ?? 0) + 1);
       auditShapes.set(audit.id, shapes);

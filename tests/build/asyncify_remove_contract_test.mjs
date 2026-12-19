@@ -237,10 +237,79 @@ test('std::function copy sites never take a call target', () => {
   const copies = INDIRECT_AUDITS.find(({ id }) => id === 'std-function-copies');
   assert.ok(calls.targets.every((target) => target.includes('::operator()(')));
   assert.ok(copies.targets.every((target) => !target.includes('operator()')));
-  // The memory64 cores ignore the index shape, so only disjoint `in` lists keep the two apart there.
-  for (const left of calls.in) {
-    for (const right of copies.in) assert.ok(!overlaps(left, right), `${left} overlaps ${right}`);
-  }
+  assert.ok(!copies.index.includes(calls.index));
+  assert.ok(!copies.index64.includes(calls.index64));
+});
+
+test('memory64 std::function copy audit does not claim the invocation slot', async () => {
+  const copies = INDIRECT_AUDITS.find(({ id }) => id === 'std-function-copies');
+  const caller = 'std::__2::__function::__value_func<void* ()>::__value_func()';
+  const types = 'std::__2::__function::__func<Callback, void* ()>';
+  const clone = '$"' + types + '::__clone() const"';
+  const cloneInto = '$"' + types + '::__clone(std::__2::__function::__base<void* ()>*) const"';
+  const destroy = '$"' + types + '::destroy()"';
+  const invoke = '$"' + types + '::operator()()"';
+  const verifySlot = async (offset) => {
+    const module = await parseWat([
+      '(module',
+      ' (type $0 (func))',
+      ' (type $1 (func (param i64) (result i64)))',
+      ' (type $2 (func (param i64 i64)))',
+      ' (type $3 (func (param i64)))',
+      ' (import "env" "slow" (func $slow (type $0)))',
+      ' (table $0 i64 5 5 funcref)',
+      ` (elem $0 (i64.const 1) ${clone} ${cloneInto} ${destroy} ${invoke})`,
+      ` (func ${clone} (type $1) (param $0 i64) (result i64)`,
+      '  (i64.const 0)',
+      ' )',
+      ` (func ${cloneInto} (type $2) (param $0 i64) (param $1 i64)`,
+      '  (nop)',
+      ' )',
+      ` (func ${destroy} (type $3) (param $0 i64)`,
+      '  (nop)',
+      ' )',
+      ` (func ${invoke} (type $1) (param $0 i64) (result i64)`,
+      '  (call $slow)',
+      '  (i64.const 0)',
+      ' )',
+      ` (func $"${caller}" (type $1) (param $0 i64) (result i64)`,
+      '  (call_indirect $0 (type $1)',
+      '   (local.get $0)',
+      `   (i64.load offset=${offset}`,
+      '    (i64.load',
+      '     (local.get $0)',
+      '    )',
+      '   )',
+      '  )',
+      ' )',
+      ')',
+    ]);
+    assert.equal(module.wide, true);
+    return analyze(module, [{ pattern: caller }], { ...SYNTHETIC_CONFIG, audits: [copies] }).errors;
+  };
+  assert.deepEqual(await verifySlot(16), []);
+  assert.match((await verifySlot(48)).join('\n'), /unreviewed call_indirect .* index load@48\(load@0\(L\)\)/);
+});
+
+test('memory64 verifier follows an out-of-line std::function invocation even when its signature matches destroy', async () => {
+  const caller = 'std::__2::__function::__value_func<void ()>::operator()() const';
+  const wrapper = (method) => `"std::__2::__function::__func<Callback, void ()>::${method}()"`;
+  const destroy = wrapper('destroy');
+  const destroyDeallocate = wrapper('destroy_deallocate');
+  const invoke = wrapper('operator()');
+  const lines = wat([
+    [`"${caller}"@1`, '(call_indirect $0 (type $1)', ' (local.get $0)', ' (i64.load offset=48 (i64.load (local.get $0)))', ')'],
+    [`${destroy}@1`, '(nop)'],
+    [`${destroyDeallocate}@1`, '(nop)'],
+    [`${invoke}@1`, '(call $slow)'],
+  ], [destroy, destroyDeallocate, invoke].map((name) => '$' + name)).map((line) => line.replaceAll('i32', 'i64'));
+  lines.splice(1, 0, ' (table $0 i64 4 4 funcref)');
+  const module = await parseWat(lines);
+  assert.equal(module.wide, true);
+  const ids = ['std-function-copies', 'std-function-calls', 'std-function-destroy'];
+  const audits = INDIRECT_AUDITS.filter(({ id }) => ids.includes(id)).map((audit) => ({ ...audit, absentOk: true }));
+  const { errors } = analyze(module, [{ pattern: caller }], { ...SYNTHETIC_CONFIG, audits });
+  assert.match(errors.join('\n'), /calls .*::operator\(\)\(\), which reaches an async root: .* -> slow/);
 });
 
 const callIndirectBody = (index) => ['(call_indirect $0 (type $1)', ' (i32.const 0)', ` ${index}`, ')'];

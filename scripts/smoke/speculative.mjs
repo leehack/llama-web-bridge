@@ -33,8 +33,8 @@ runtimes of the wasm32 and wasm64 cores, runs a greedy completion without
 speculative decoding, then the same completion with each strategy. Every
 speculative output must equal the baseline text and token count, report
 speculative usage, and draft tokens where the group expects them. Rejected
-requests must leave the runtime usable. The tiny group checks shared draft
-buffers and wasm32 recovery when separate draft buffers do not fit.`;
+requests must leave the runtime usable. The tiny group checks wasm32 recovery
+after shared buffer growth fails and when separate draft buffers do not fit.`;
 
 export const MEMORY_MODES = Object.freeze(['wasm32', 'wasm64']);
 export const RUNTIME_MODES = Object.freeze(['direct', 'worker']);
@@ -44,6 +44,7 @@ const NGRAM_PROMPT = 'Count: one, two, three, four, five. Again: one, two, three
 const DRAFT_PROMPT = 'Explain in a few sentences why the sky is blue.\n\nAnswer:';
 const N_PREDICT = 48;
 const UNSHARED_CORE = 'llama_webgpu_core_unshared.js';
+const GROWTH_DRAFT = 'larger_draft';
 // Small n-gram sizes: llama.cpp's defaults (12/48, and a 24-token match for
 // ngram-mod) draft nothing on a prompt this short.
 const NGRAM_SIZES = Object.freeze({ ngramSizeN: 3, ngramSizeM: 8 });
@@ -77,7 +78,7 @@ export const FILES = Object.freeze({
   eagle3_qwen3_0_6b: {
     path: 'eagle3/SGLang-EAGLE3-Qwen3-0.6B-SpecForge-F16.gguf',
     url: null,
-    sha256: '1aa5c21b7386b5f9d9503c34607d2d59ef2cd062d9d4ec92573a478d7d881cda',
+    sha256: '24c1eb0a0e9902f74ae4d3446d84a624973b4f1c5cbc1512009651813b2212c2',
   },
   qwen3_5_0_8b: {
     path: 'qwen3.5-0.8b/Qwen3.5-0.8B-Q4_K_M.gguf',
@@ -92,7 +93,7 @@ export const FILES = Object.freeze({
   dflash_qwen3_5_0_8b: {
     path: 'dflash/Qwen3.5-0.8B-DFlash-Moonlight556-F16.gguf',
     url: null,
-    sha256: 'b345ff5ace804a11fa8175b57c4b3b23f03059d70f26970225b735fe041d236f',
+    sha256: '1993a376fcaabc2d0d234cbaa895a9bec91cc20914bce3523874cfb4161e2676',
   },
   dspark_qwen3_5_0_8b: {
     path: 'dspark/Qwen3.5-0.8B-DSpark.gguf',
@@ -251,6 +252,28 @@ export function withUnsharedDraftBuffers(loader) {
   return loader.replace(environment, 'var ENV = { LLAMA_SHARE_COMPUTE_BUFFERS: "0" };');
 }
 
+function makeGrowthDraft(model) {
+  const draft = Buffer.from(model);
+  ensure(draft.subarray(0, 4).toString() === 'GGUF', 'the shared growth draft needs the tiny GGUF fixture');
+  // Four narrower heads increase the attention workspace without changing tensor shapes.
+  for (const [key, before, after] of [
+    ['llama.attention.head_count', 2, 4],
+    ['llama.attention.head_count_kv', 2, 4],
+    ['llama.rope.dimension_count', 4, 2],
+  ]) {
+    const record = Buffer.alloc(8 + key.length + 8);
+    record.writeBigUInt64LE(BigInt(key.length));
+    record.write(key, 8);
+    record.writeUInt32LE(4, 8 + key.length);
+    record.writeUInt32LE(before, 12 + key.length);
+    const index = draft.indexOf(record);
+    ensure(index >= 24 && draft.indexOf(record, index + 1) === -1,
+      'the shared growth draft fixture needs exactly one original ' + key + ' field');
+    draft.writeUInt32LE(after, index + 12 + key.length);
+  }
+  return draft;
+}
+
 export function renderHarness(groups, nCtx, memoryModes, runtimeModes, gpuLayers = 0, unsharedDraftBuffers = false) {
   const config = JSON.stringify({
     groups,
@@ -258,6 +281,7 @@ export function renderHarness(groups, nCtx, memoryModes, runtimeModes, gpuLayers
     nPredict: N_PREDICT,
     nCtx,
     gpuLayers,
+    growthDraft: GROWTH_DRAFT,
     unsharedCore: unsharedDraftBuffers ? '/' + UNSHARED_CORE : null,
     memoryModes,
     runtimeModes,
@@ -425,15 +449,14 @@ export function renderHarness(groups, nCtx, memoryModes, runtimeModes, gpuLayers
           const label = config.unsharedCore ? 'unshared draft context' : 'shared draft context';
           const onGpu = config.gpuLayers > 0;
           const expected = config.unsharedCore ? pressure.wasm32UnsharedError : null;
+          const testSharedGrowth = !config.unsharedCore && !onGpu && memoryMode === 'wasm32';
           const speculativeDecoding = { strategies: pressure.strategies };
-          // The direct runtime's core is reachable, so its heap shows what a
-          // failed draft context leaks.
-          const measuresLeak = expected !== null && runtimeMode === 'direct';
-          const core = measuresLeak && bridge._runtime ? bridge._runtime._core : null;
-          check(!measuresLeak || (core && typeof core.ccall === 'function'), label + ': the direct core is not reachable for the leak check');
+          const measuresHeap = runtimeMode === 'direct' && (expected !== null || testSharedGrowth);
+          const core = measuresHeap ? bridge._runtime?._core : null;
+          check(!measuresHeap || typeof core?.ccall === 'function', label + ': the direct core is not reachable for the heap check');
           const headroom = () => (core ? Number(core.ccall('llamadart_webgpu_heap_headroom_bytes', 'number', [], [])) : null);
           let targetError = null;
-          if (!config.unsharedCore && !onGpu && memoryMode === 'wasm32') {
+          if (testSharedGrowth) {
             try {
               await bridge.loadModelFromUrl('/' + group.target, { ...loadOptions, ...pressure.loadOptions, nCtx: pressure.oversizedNCtx });
             } catch (caught) {
@@ -447,7 +470,7 @@ export function renderHarness(groups, nCtx, memoryModes, runtimeModes, gpuLayers
           await bridge.loadDraftModel('/' + pressure.draft, { useCache: false });
           const activeRuntime = () => runtimeMode === 'direct' ? bridge._runtime?._core : bridge._workerProxy;
           const loadedRuntime = activeRuntime();
-          const before = headroom();
+          const before = expected ? headroom() : null;
           const attempts = [];
           for (let attempt = 0; attempt < pressure.attempts; attempt += 1) {
             let error = null;
@@ -479,12 +502,34 @@ export function renderHarness(groups, nCtx, memoryModes, runtimeModes, gpuLayers
             label + ': ' + pressure.attempts + ' draft contexts leaked ' + leakedBytes + ' bytes');
           check((await complete(bridge, config.prompts.draft, null)).text === baseline.text,
             label + ': the target changed its output after the draft contexts');
+          pressureResult = { attempts, leakedBytes, targetError };
+          if (testSharedGrowth) {
+            const growthLabel = 'shared draft buffer growth';
+            await bridge.loadDraftModel('/' + config.growthDraft, { useCache: false });
+            const beforeGrowth = headroom();
+            let error = null;
+            try {
+              await complete(bridge, config.prompts.draft, speculativeDecoding);
+            } catch (caught) {
+              error = errorText(caught);
+            }
+            check(error !== null && error.includes(pressure.wasm32UnsharedError),
+              growthLabel + ': expected a draft compute allocation failure, got ' + JSON.stringify(error));
+            const freedBytes = beforeGrowth === null ? null : headroom() - beforeGrowth;
+            // A failed unshared allocation leaves the original 2.25 GiB target pool allocated.
+            check(freedBytes === null || freedBytes >= 2 * 1024 ** 3,
+              growthLabel + ': the failing allocation did not free the target pool (' + freedBytes + ' bytes freed)');
+            pressureResult.sharedDraftGrowth = { error, freedBytes };
+            const afterGrowth = await complete(bridge, config.prompts.draft, null);
+            check(afterGrowth.text === baseline.text && afterGrowth.usage?.completionTokens === baseline.usage?.completionTokens,
+              growthLabel + ': the recovered target changed its output');
+            check(activeRuntime() === loadedRuntime, growthLabel + ': the bridge replaced the runtime');
+          }
           await bridge.loadModelFromUrl('/' + group.target, loadOptions);
           await bridge.loadDraftModel('/' + pressure.draft, { useCache: false });
           const recovered = await complete(bridge, config.prompts.draft, speculativeDecoding);
           check(recovered.text === (baselines.draft || recovered).text,
             label + ': speculative decoding after the model reload differs from the baseline');
-          pressureResult = { attempts, leakedBytes, targetError };
         }
         const after = await complete(bridge, config.prompts.draft, null);
         check(after.text === (baselines.draft || after).text, 'the runtime changed its output after the speculative runs');
@@ -531,7 +576,7 @@ export function renderHarness(groups, nCtx, memoryModes, runtimeModes, gpuLayers
 `;
 }
 
-export function validatePayload(payload, groupNames, memoryModes, runtimeModes) {
+export function validatePayload(payload, groupNames, memoryModes, runtimeModes, requireSharedGrowth = false) {
   if (payload.ok !== true) return [`harness failed: ${String(payload.error)}`];
   const failures = [];
   const modeResults = Array.isArray(payload.modeResults) ? payload.modeResults : [];
@@ -547,6 +592,10 @@ export function validatePayload(payload, groupNames, memoryModes, runtimeModes) 
       continue;
     }
     failures.push(...entry.failures.map((failure) => `${label}: ${failure}`));
+    if (requireSharedGrowth && entry.group === 'tiny' && entry.mode.startsWith('wasm32 ')
+      && !entry.draftContextPressure?.sharedDraftGrowth) {
+      failures.push(`${label}: shared draft buffer growth case did not run`);
+    }
     if (entry.failures.length === 0) {
       failures.push(...modeRuntimeFailures(entry.mode, entry).map((failure) => `${entry.group} ${failure}`));
     }
@@ -679,7 +728,7 @@ export async function main(argv = process.argv.slice(2)) {
   const memoryModes = args.memoryMode === 'all' ? MEMORY_MODES : [args.memoryMode];
   const runtimeModes = args.runtimeMode === 'all' ? RUNTIME_MODES : [args.runtimeMode];
 
-  const runUnsharedControl = groupNames.includes('tiny') && memoryModes.includes('wasm32') && args.gpuLayers === 0;
+  const runWasm32PressureControls = groupNames.includes('tiny') && memoryModes.includes('wasm32') && args.gpuLayers === 0;
 
   const payload = await withTempDir('llama-web-bridge-speculative-smoke-', async (webRoot) => {
     await copyBridgeArtifacts(distDir, webRoot);
@@ -692,13 +741,17 @@ export async function main(argv = process.argv.slice(2)) {
         staged.add(key);
       }
     }
+    if (runWasm32PressureControls) {
+      const tinyModel = await fsp.readFile(path.join(webRoot, 'smoke_model'));
+      await fsp.writeFile(path.join(webRoot, GROWTH_DRAFT), makeGrowthDraft(tinyModel));
+    }
     const groups = groupNames.map((name) => ({ name, ...GROUPS[name] }));
     await fsp.writeFile(
       path.join(webRoot, 'index.html'),
       renderHarness(groups, args.nCtx, memoryModes, runtimeModes, args.gpuLayers),
       'utf8',
     );
-    if (runUnsharedControl) {
+    if (runWasm32PressureControls) {
       const loader = await fsp.readFile(path.join(webRoot, 'llama_webgpu_core.js'), 'utf8');
       await fsp.writeFile(path.join(webRoot, UNSHARED_CORE), withUnsharedDraftBuffers(loader));
       const tiny = groups.find(({ name }) => name === 'tiny');
@@ -713,7 +766,7 @@ export async function main(argv = process.argv.slice(2)) {
         });
       }
       const result = await runPlaywright(url, args.timeoutMs, artifactsDir, 'speculative-smoke');
-      if (runUnsharedControl && result.ok) {
+      if (runWasm32PressureControls && result.ok) {
         const controlUrl = new URL('/unshared-draft.html', url).href;
         result.unsharedDraftControl = await runPlaywright(
           controlUrl, args.timeoutMs, artifactsDir, 'speculative-smoke-unshared-draft');
@@ -723,8 +776,8 @@ export async function main(argv = process.argv.slice(2)) {
   });
 
   writeStdout(`${pyJson(payload, { indent: 2, sortKeys: true })}\n`);
-  const failures = validatePayload(payload, groupNames, memoryModes, runtimeModes);
-  if (runUnsharedControl && payload.ok) {
+  const failures = validatePayload(payload, groupNames, memoryModes, runtimeModes, runWasm32PressureControls);
+  if (runWasm32PressureControls && payload.ok) {
     const control = payload.unsharedDraftControl;
     if (control) {
       failures.push(...validatePayload(control, ['tiny'], ['wasm32'], runtimeModes)
