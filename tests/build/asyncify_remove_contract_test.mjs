@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { FORBIDDEN_REMOVALS, RETAINED } from '../../scripts/build/asyncify_audit_config.mjs';
+import { FORBIDDEN_REMOVALS, INDIRECT_AUDITS, RETAINED } from '../../scripts/build/asyncify_audit_config.mjs';
 import {
   analyze, parseLinkLog, parseRemovePatterns, parseWat, wildcardMatch,
 } from '../../scripts/build/verify_asyncify_remove.mjs';
@@ -56,7 +56,7 @@ test('the forbidden list rejects exact names and prefixes of async-reaching code
     'llama_sampler_sample', 'llama_sampler_*', 'llama_decode', 'llama_encode', 'llama_process', 'gguf_init_from_file',
     'ggml_backend_tensor_get', 'ggml_backend_sched_*', 'llama_kv_cache*', 'llama_kv_cache_context::apply',
     'llama_memory_hybrid::init_batch', 'common_speculative_init', 'mtmd_graph_qwen2vl::build()', 'llama_model_qwen3::load_arch_tensors*',
-    'llama_context::decode*', 'emscripten_futex_wait', 'ggml_webgpu_*', 'stbi_load*', 'fread', 'read',
+    'llama_context::decode*', 'emscripten_futex_wait', 'ggml_webgpu_*', 'wuffs_base__io_buffer__compact', 'fread', 'read',
   ]) {
     assert.ok(forbiddenOverlap(pattern), `${pattern} must be rejected`);
   }
@@ -204,6 +204,43 @@ test('verifier rejects an audit that relies on a callback installer that is call
   const guard = { id: 'no-install', callees: ['install'], allowedCallers: [] };
   const errors = await verify([['install', '(nop)'], ['entry', '(call $install)']], ['entry'], { neverCalled: [guard] });
   assert.match(errors.join('\n'), /no-install: entry calls install; review the audit that relies on it/);
+});
+
+test('verifier accepts a guarded callee only from its allowed callers', async () => {
+  const guard = { id: 'internal-only', callees: ['install'], allowedCallers: ['builder*'] };
+  const functions = [['install', '(nop)'], ['builder_a', '(call $install)'], ['entry', '(call $builder_a)']];
+  assert.deepEqual(await verify(functions, ['entry'], { neverCalled: [guard] }), []);
+  const errors = await verify([...functions, ['other', '(call $install)']], ['entry'], { neverCalled: [guard] });
+  assert.match(errors.join('\n'), /internal-only: other calls install; review the audit that relies on it/);
+});
+
+test('verifier checks the call chain an edge summary relies on', async () => {
+  const required = { id: 'load-first', chain: ['load*', 'count', 'build'] };
+  const edge = { id: 'built', caller: ['entry'], callee: 'query', targets: ['read'], requires: ['load-first'] };
+  const functions = [
+    ['build', '(call $slow)'], ['count', '(call $build)'], ['load_model', '(call $count)'],
+    ['read', '(nop)'], ['query', '(call $build)', '(call $read)'], ['entry', '(call $query)'],
+  ];
+  assert.deepEqual(await verify(functions, ['entry'], { edges: [edge], requiredCalls: [required] }), []);
+  assert.match((await verify(functions, ['entry'], { requiredCalls: [required] })).join('\n'),
+    /entry removes entry, which reaches an async root: entry -> query -> build -> slow/);
+
+  const broken = functions.map(([name, ...body]) => (name === 'load_model' ? [name, '(nop)'] : [name, ...body]));
+  assert.match((await verify(broken, ['entry'], { edges: [edge], requiredCalls: [required] })).join('\n'),
+    /load-first: load\* does not call count; review what relies on it/);
+  assert.match((await verify(functions, ['entry'], { edges: [edge] })).join('\n'),
+    /edge summary built requires unknown guard load-first/);
+});
+
+test('std::function copy sites never take a call target', () => {
+  const calls = INDIRECT_AUDITS.find(({ id }) => id === 'std-function-calls');
+  const copies = INDIRECT_AUDITS.find(({ id }) => id === 'std-function-copies');
+  assert.ok(calls.targets.every((target) => target.includes('::operator()(')));
+  assert.ok(copies.targets.every((target) => !target.includes('operator()')));
+  // The memory64 cores ignore the index shape, so only disjoint `in` lists keep the two apart there.
+  for (const left of calls.in) {
+    for (const right of copies.in) assert.ok(!overlaps(left, right), `${left} overlaps ${right}`);
+  }
 });
 
 const callIndirectBody = (index) => ['(call_indirect $0 (type $1)', ' (i32.const 0)', ` ${index}`, ')'];

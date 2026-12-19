@@ -27,7 +27,7 @@ export const BOUNDARIES = [
 // Families that must keep their Asyncify instrumentation.
 export const RETAINED = [
   'common_speculative*', 'llama_model_*::load_arch_tensors*', 'mtmd_graph_*', 'llama_sampler_*', 'llm_graph_input_*',
-  'stbi_*', 'ma_*', 'pre_wgsl::*', 'gguf_*', 'llama_kv_*', 'llama_memory*', 'ggml_backend_cpu_*',
+  'wuffs_*', 'ma_*', 'pre_wgsl::*', 'gguf_*', 'llama_kv_*', 'llama_memory*', 'ggml_backend_cpu_*',
   'std::__2::__shared_weak_count::__release_weak()', '_emscripten_thread_exit', 'emscripten_futex_wait',
 ];
 
@@ -113,12 +113,18 @@ export const INDIRECT_AUDITS = [
   },
   {
     id: 'cpu-custom-op', kind: 'call_indirect', sig: '(param i32 i32 i32 i32)', index: 'L',
-    in: ['ggml_graph_compute_thread'], targets: [], requires: ['no-custom-ops'],
-    reason: 'GGML_OP_CUSTOM nodes exist only when ggml_custom_4d runs, and nothing in the module calls it.',
+    in: ['ggml_graph_compute_thread'], targets: [], requires: ['internal-custom-ops-only'],
+    reason: 'A GGML_OP_CUSTOM node calls a function pointer only when its builder passed one, and every builder in the module passes NULL (an internal op).',
+  },
+  {
+    id: 'cpu-internal-op', kind: 'call_indirect', sig: '(param i32 i32)', index: 'L',
+    in: ['ggml_graph_compute_thread'],
+    targets: ['ggml_compute_forward_internal_saxpy*', 'ggml_compute_forward_top_k_rows*'],
+    reason: 'A GGML_OP_CUSTOM node without a function pointer runs the ggml_internal_ops entry named by its userdata; both entries are CPU kernels.',
   },
   {
     id: 'cpu-map-custom-op', kind: 'call_indirect', in: ['ggml_graph_compute_thread'], index: 'load@60(L)',
-    targets: [], requires: ['no-custom-ops'],
+    targets: [], requires: ['no-map-custom-ops'],
     reason: 'GGML_OP_MAP_CUSTOM1-3 nodes exist only when ggml_map_custom1-3 runs, and nothing in the module calls them.',
   },
   {
@@ -135,10 +141,24 @@ export const INDIRECT_AUDITS = [
     reason: 'ggml_backend_supports_op asks a CPU or WebGPU device whether it runs an op; neither answer touches the GPU queue.',
   },
   {
-    id: 'moe-cache-supports-op', kind: 'call_indirect', sig: '(param i32 i32) (result i32)', index: 'L',
-    in: ['llm_graph_context::build_moe_ffn*'],
-    targets: ['ggml_backend_cpu_device_supports_op*', 'ggml_backend_webgpu_device_supports_op*'],
-    reason: 'build_moe_ffn inlines llama_moe_cache::build_lookup, whose only indirect call is ggml_backend_supports_op.',
+    id: 'moe-cache-offload-op', kind: 'call_indirect', sig: '(param i32 i32) (result i32)', index: 'L',
+    in: ['llama_moe_cache::impl::offloads*'], targets: [], requires: ['no-device-offload-op'],
+    reason: 'offloads() inlines ggml_backend_offload_op, which calls the device offload_op only when one is set; the CPU, WebGPU and meta devices leave it null.',
+  },
+  {
+    id: 'device-type', kind: 'call_indirect', sig: '(param i32) (result i32)', index: 'load@12(L)',
+    in: ['ggml_backend_dev_type'], targets: ['ggml_backend_*_device_get_type*'],
+    reason: 'Device get_type callbacks return a constant. Binaryen folds the CPU and WebGPU ones into other constant functions, so only the meta device callback keeps its name.',
+  },
+  {
+    id: 'cpu-proc-address', kind: 'call_indirect', sig: '(param i32 i32) (result i32)', index: 'L',
+    in: ['ggml_backend_reg_get_proc_address'], targets: ['ggml_backend_cpu_get_proc_address*'],
+    reason: 'Only the CPU registration installs get_proc_address; it compares the name and returns a function address.',
+  },
+  {
+    id: 'moe-cache-cpu-extra-bufts', kind: 'call_indirect', sig: '(param i32) (result i32)', index: 'L',
+    in: ['(anonymous namespace)::llama_moe_cache_is_cpu_weight*'], targets: ['ggml_backend_cpu_device_get_extra_buffers_type*'],
+    reason: 'is_cpu_weight inlines llama_moe_cache_is_cpu_extra_buft, which calls the "ggml_backend_dev_get_extra_bufts" entry of the CPU registration.',
   },
   {
     id: 'buffer-is-host', kind: 'call_indirect', sig: '(param i32) (result i32)', index: 'L',
@@ -230,12 +250,20 @@ export const INDIRECT_AUDITS = [
     reason: 'Objects built inside removed code are released through virtual destructors and shared_ptr control blocks of types that only free memory.',
   },
   {
-    id: 'std-function-calls', kind: 'call_indirect', family: true,
-    index: ['load@8(load@0(L))', 'load@12(load@0(L))', 'load@16(load@0(L))', 'load@24(load@0(L))'],
-    in: ['std::__2::function<*', '*std::__2::__function::__value_func*', 'llm_graph_context::build_rs*', 'emscripten::ProxyingQueue::runWithCtx*',
-      '*nlohmann::json_abi_v3_12_0::*'],
-    targets: ['std::__2::__function::__func<*>::*'],
-    reason: 'std::function dispatches to the __func wrapper of the lambda stored in it; every wrapper in the module is checked for async reach.',
+    id: 'std-function-calls', kind: 'call_indirect', family: true, index: 'load@24(load@0(L))',
+    in: ['std::__2::function<*', 'llm_graph_context::build_rs*', 'emscripten::ProxyingQueue::runWithCtx*'],
+    targets: ['std::__2::__function::__func<*>::operator()(*'],
+    reason: 'Calling a std::function runs operator() of the __func wrapper stored in it (vtable slot 6); every wrapper of a matching signature is checked for async reach.',
+  },
+  {
+    id: 'std-function-copies', kind: 'call_indirect', family: true,
+    index: ['load@8(load@0(L))', 'load@12(load@0(L))', 'load@16(load@0(L))'],
+    in: ['*std::__2::__function::__value_func*', '*nlohmann::json_abi_v3_12_0::*'],
+    targets: [
+      'std::__2::__function::__func<*>::__clone() const', 'std::__2::__function::__func<*>::__clone(std::__2::__function::__base<*>*) const',
+      'std::__2::__function::__func<*>::destroy()*',
+    ],
+    reason: 'Copying, moving or swapping a std::function calls __clone or destroy on its __func wrapper (vtable slots 2 to 4), never operator(): a wrapper whose call signature matches __clone() is not a target.',
   },
   {
     id: 'error-category-message', absentOk: true, kind: 'call_indirect', sig: '(param i32 i32 i32)', index: 'load@24(load@0(L))',
@@ -342,10 +370,31 @@ export const EDGE_SUMMARIES = [
     targets: ['ggml_backend_cpu_reg_get_device*'],
     reason: 'The repack buffer type asks the CPU registry, never the WebGPU one, for its device.',
   },
+  {
+    id: 'moe-cache-cpu-device', caller: ['(anonymous namespace)::llama_moe_cache_is_cpu_weight*'], callee: 'ggml_backend_dev_by_type',
+    targets: ['ggml_backend_dev_type'], requires: ['model-load-builds-registry'],
+    reason: 'ggml_backend_dev_by_type constructs the function-local backend registry on first use, which waits for the WebGPU adapter. is_cpu_weight reaches it only for an expert tensor of a loaded model, and llama_model_load_from_file_impl has called ggml_backend_reg_count() before it loads a tensor, so the registry exists and the call only reads each device type.',
+  },
 ];
 export const CLOSED_WORLD = [];
+// Direct calls a reason relies on, as a chain of caller -> callee patterns.
+export const REQUIRED_CALLS = [
+  {
+    id: 'model-load-builds-registry',
+    chain: ['llama_model_load_from_file_impl*', 'ggml_backend_reg_count', 'ggml_backend_registry::ggml_backend_registry()'],
+  },
+];
 export const NEVER_CALLED = [
-  { id: 'no-custom-ops', callees: ['ggml_custom*', 'ggml_map_custom*'], allowedCallers: [] },
+  {
+    // Builders of internal ops: each passes fun == NULL and the op name as userdata (ggml.h, "Internal ops").
+    id: 'internal-custom-ops-only', callees: ['ggml_custom_4d', 'ggml_custom_inplace'],
+    allowedCallers: [
+      'llama_moe_cache::impl::build_assign*', 'llama_moe_cache::impl::build_book*', 'llama_moe_cache::impl::init_dev*',
+      'llm_graph_context::build_moe_ffn*', 'qsa_top_k_rows*',
+    ],
+  },
+  { id: 'no-map-custom-ops', callees: ['ggml_map_custom*'], allowedCallers: [] },
+  { id: 'no-device-offload-op', callees: ['ggml_backend_*_device_offload_op*'], allowedCallers: [] },
   { id: 'no-new-handler', callees: ['std::set_new_handler*', 'std::__2::set_new_handler*'], allowedCallers: [] },
   { id: 'no-terminate-handler', callees: ['std::set_terminate*', 'std::__2::set_terminate*'], allowedCallers: [] },
   {

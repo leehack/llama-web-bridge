@@ -40,6 +40,22 @@ works without the carry before removing it. The release candidate already
 records the bridge source commit containing the series and the exact
 upstream commit it built.
 
+## llama.cpp v1.2.0
+
+All six carries apply unchanged to v1.2.0
+(`7b923e60af99239b876f33c192b736623ab573cf`). The source links in
+`series.json` point to the affected paths in that release.
+The Asyncify verifier accounts for the new upstream call paths without an additional carry.
+
+| Patch | Why it still applies |
+| --- | --- |
+| 0001 | The WebGPU tensor upload still issues one `WriteBuffer` for the aligned payload without a queue drain. |
+| 0002 | The staging buffer can shrink between tensors, but each non-host tensor still needs one full read. |
+| 0003 | The GGUF file closes only after the parser returns. |
+| 0004 | The MTMD resize allocates its destination before validating dimensions. Wuffs replaces the image decoder, and this code runs after decoding. |
+| 0005 | `supports_subgroups` still checks only the adapter feature. The retirement fragment does not match. |
+| 0006 | `get_max_size` still returns the raw limit, and memset and batched tensor uploads still narrow the binding limit to `size_t`. The retirement fragment does not match. |
+
 ## WebGPU weight uploads
 
 `0001-webgpu-weight-upload-batching.patch` splits browser WebGPU weight writes

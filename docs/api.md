@@ -828,6 +828,11 @@ With Mirostat, DRY or logit bias enabled, `penalty` must be from 0.001 to 100,
 `presencePenalty` from -100 to 100, and a positive `temp` from 0.000001 to
 1000000.
 
+The Wasm image decoder accepts BMP, GIF, JPEG, Netpbm (PNM), PNG, and TGA.
+The switch from stb_image to Wuffs in llama.cpp v1.2.0 removes PSD,
+Radiance HDR, and Softimage PIC decoding from the core. When image downscaling
+is enabled, the bridge can also convert browser-supported formats to PNG.
+
 When multimodal worker setup, restore, or completion fails with
 `ModelTransferLengthError` or a `ModelStagingError` while JS-backed staging is
 enabled or automatic, a regular `createCompletion()` rejects with the typed
@@ -1278,7 +1283,7 @@ the active runtime. An unloaded model returns all false. Probe again after
 projector load/unload; completion vision/audio support alone does not enable
 media embeddings. Pooled embedding models support text; mixed media requires
 a noncausal decoder with MEAN pooling and the extended batch API. Audio also
-requires a 16 kHz projector. The v1.1.1 source pin exposes the mixed-batch API.
+requires a 16 kHz projector. The v1.2.0 source pin exposes the mixed-batch API.
 Use this probe to check the loaded assets and models. The local BF16 CPU
 results use v0.7.0. [Qualification record](multimodal_embeddings.md)
 

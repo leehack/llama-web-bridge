@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Build the llama.cpp WebGPU cores with v1.2.0, including Wuffs image decoding (#467).
+- The Wasm image decoder accepts BMP, GIF, JPEG, Netpbm (PNM), PNG, and TGA. The switch from stb_image to Wuffs removes PSD, Radiance HDR, and Softimage PIC decoding from the core (#467).
+
 ## v0.1.110 - 2026-12-18
 
 - Harden the carried stable-diffusion.cpp WebGPU buffer-limit patch against 32-bit `size_t` wraps: `maxBufferSize` is clamped to a multiple of 4 so `alloc_buffer`'s round-up cannot wrap to 0, and `maxStorageBufferBindingSize` is clamped where memset and batched tensor uploads store it (#463).

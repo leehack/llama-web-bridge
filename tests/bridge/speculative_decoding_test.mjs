@@ -785,15 +785,22 @@ const CASES = [
       'the failure reason is captured around context creation',
     );
 
-    const overflow = smoke.GROUPS.tiny.draftContextOverflow;
-    assert.deepEqual(Object.keys(overflow.cpuErrors), ['wasm32'], 'the memory64 core fits the same draft context');
-    assert.ok(overflow.attempts > 1, 'repeated failures expose a leak');
-    const hint = overflow.cpuErrors.wasm32.split('failed to allocate compute pp buffers. ')[1];
+    const pressure = smoke.GROUPS.tiny.draftContextPressure;
+    assert.ok(pressure.attempts > 1, 'repeated failures expose a leak');
+    const hint = pressure.wasm32UnsharedError.split('failed to allocate compute pp buffers. ')[1];
     const create = functionBody('llama_context * create_draft_context(').replace(/"\s+"/g, '');
     assert.ok(hint && create.includes(`". ${hint}`), 'the smoke expects the core\'s wasm32 hint');
-    assert.ok(create.includes(`: ". ${overflow.gpuError}";`), 'the smoke accepts the core\'s generic hint on WebGPU');
-    assert.ok(functionBody('int32_t load_model_internal(').includes(`set_error("${overflow.oversizedError}");`),
+    assert.ok(create.includes(`: ". ${pressure.gpuError}";`), 'the smoke accepts the core\'s generic hint on WebGPU');
+    assert.ok(functionBody('int32_t load_model_internal(').includes(`set_error("${pressure.oversizedError}");`),
       'the smoke expects the target context error');
+  }],
+
+  ['the unshared draft control sets the upstream opt-out before Emscripten reads the environment', () => {
+    const loader = 'function factory() { var ENV = {}; return getenv(ENV); }';
+    assert.equal(smoke.withUnsharedDraftBuffers(loader),
+      'function factory() { var ENV = { LLAMA_SHARE_COMPUTE_BUFFERS: "0" }; return getenv(ENV); }');
+    assert.throws(() => smoke.withUnsharedDraftBuffers(''), /exactly one Emscripten ENV declaration/);
+    assert.throws(() => smoke.withUnsharedDraftBuffers(loader + loader), /exactly one Emscripten ENV declaration/);
   }],
 
   ['the core validates a speculative request before it changes generation state', () => {

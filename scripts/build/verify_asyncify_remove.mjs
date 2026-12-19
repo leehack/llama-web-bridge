@@ -19,7 +19,8 @@ import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
 import {
-  ASYNC_IMPORTS, BOUNDARIES, CLOSED_WORLD, ABSENT_OK, EDGE_SUMMARIES, INDIRECT_AUDITS, KNOWN_ASYNC_IMPORT_PATTERNS, NEVER_CALLED, RETAINED,
+  ASYNC_IMPORTS, BOUNDARIES, CLOSED_WORLD, ABSENT_OK, EDGE_SUMMARIES, INDIRECT_AUDITS, KNOWN_ASYNC_IMPORT_PATTERNS, NEVER_CALLED, REQUIRED_CALLS,
+  RETAINED,
 } from './asyncify_audit_config.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -253,6 +254,7 @@ export const DEFAULT_CONFIG = Object.freeze({
   edges: EDGE_SUMMARIES,
   closedWorld: CLOSED_WORLD,
   neverCalled: NEVER_CALLED,
+  requiredCalls: REQUIRED_CALLS,
   retained: RETAINED,
   absentOk: ABSENT_OK,
   knownAsyncImportPatterns: KNOWN_ASYNC_IMPORT_PATTERNS,
@@ -403,9 +405,24 @@ export function analyze(module, entries, config = DEFAULT_CONFIG) {
       errors.push(`audit ${audit.id} must constrain the table index or declare anyIndex: true`);
     }
   }
-  const guardIds = new Set(config.neverCalled.map((guard) => guard.id));
+  const requiredCalls = config.requiredCalls ?? [];
+  const guardIds = new Set([...config.neverCalled, ...requiredCalls].map((guard) => guard.id));
   for (const audit of config.audits) {
-    for (const id of audit.requires ?? []) if (!guardIds.has(id)) errors.push(`audit ${audit.id} requires unknown never-called guard ${id}`);
+    for (const id of audit.requires ?? []) if (!guardIds.has(id)) errors.push(`audit ${audit.id} requires unknown guard ${id}`);
+  }
+  for (const edge of config.edges) {
+    for (const id of edge.requires ?? []) if (!guardIds.has(id)) errors.push(`edge summary ${edge.id} requires unknown guard ${id}`);
+  }
+  // A reason may rest on "this function always calls that one first": each
+  // link of the chain must still be a direct call.
+  for (const required of requiredCalls) {
+    for (let link = 0; link + 1 < required.chain.length; link += 1) {
+      const [from, to] = [required.chain[link], required.chain[link + 1]];
+      const callers = defined.filter((fn) => wildcardMatch(from, fn.name));
+      if (!callers.some((fn) => fn.calls.some((callee) => wildcardMatch(to, callee)))) {
+        errors.push(`${required.id}: ${from} does not call ${to}; review what relies on it`);
+      }
+    }
   }
   const unusedAudits = new Set(config.audits.map((audit) => audit.id));
   const closure = new Set(removed);
