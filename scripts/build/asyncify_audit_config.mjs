@@ -297,6 +297,7 @@ export const INDIRECT_AUDITS = [
   },
   {
     id: 'std-function-destroy', kind: 'call_indirect', sig: '(param i32)', index: 'load@0(add(load@0(L)L))',
+    index64: 'load@0(add(load@0(L)L))',
     in: ['*'], targets: ['std::__2::__function::__func<*>::destroy()*', 'std::__2::__function::__func<*>::destroy_deallocate()*'],
     reason: 'A std::function destructor calls destroy on an inline target and destroy_deallocate on a heap target, selecting the vtable slot at run time. A one-parameter virtual call through a run-time offset (a pointer to member function) would share the shape; none exists in the closure today, and the verifier would still follow these targets only.',
   },

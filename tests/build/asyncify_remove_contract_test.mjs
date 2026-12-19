@@ -291,14 +291,13 @@ test('memory64 std::function copy audit does not claim the invocation slot', asy
   assert.match((await verifySlot(48)).join('\n'), /unreviewed call_indirect .* index load@48\(load@0\(L\)\)/);
 });
 
-test('memory64 verifier follows an out-of-line std::function invocation even when its signature matches destroy', async () => {
-  const caller = 'std::__2::__function::__value_func<void ()>::operator()() const';
+async function verifyMemory64VoidFunctionSlot(caller, index) {
   const wrapper = (method) => `"std::__2::__function::__func<Callback, void ()>::${method}()"`;
   const destroy = wrapper('destroy');
   const destroyDeallocate = wrapper('destroy_deallocate');
   const invoke = wrapper('operator()');
   const lines = wat([
-    [`"${caller}"@1`, '(call_indirect $0 (type $1)', ' (local.get $0)', ' (i64.load offset=48 (i64.load (local.get $0)))', ')'],
+    [`"${caller}"@1`, '(call_indirect $0 (type $1)', ' (local.get $0)', ` ${index}`, ')'],
     [`${destroy}@1`, '(nop)'],
     [`${destroyDeallocate}@1`, '(nop)'],
     [`${invoke}@1`, '(call $slow)'],
@@ -308,8 +307,27 @@ test('memory64 verifier follows an out-of-line std::function invocation even whe
   assert.equal(module.wide, true);
   const ids = ['std-function-copies', 'std-function-calls', 'std-function-destroy'];
   const audits = INDIRECT_AUDITS.filter(({ id }) => ids.includes(id)).map((audit) => ({ ...audit, absentOk: true }));
-  const { errors } = analyze(module, [{ pattern: caller }], { ...SYNTHETIC_CONFIG, audits });
+  return analyze(module, [{ pattern: caller }], { ...SYNTHETIC_CONFIG, audits }).errors;
+}
+
+const MEMORY64_VOID_INVOKE_SLOT = '(i64.load offset=48 (i64.load (local.get $0)))';
+const MEMORY64_VOID_DESTROY_SLOT = '(i64.load (i64.add (i64.load (local.get $0)) (local.get $0)))';
+const VOID_FUNCTION_OPERATOR = 'std::__2::__function::__value_func<void ()>::operator()() const';
+
+test('memory64 verifier follows an out-of-line std::function invocation even when its signature matches destroy', async () => {
+  const errors = await verifyMemory64VoidFunctionSlot(VOID_FUNCTION_OPERATOR, MEMORY64_VOID_INVOKE_SLOT);
   assert.match(errors.join('\n'), /calls .*::operator\(\)\(\), which reaches an async root: .* -> slow/);
+});
+
+test('memory64 std::function destroy audit leaves an inlined invocation outside the caller list unreviewed', async () => {
+  const caller = 'run_callback';
+  assert.deepEqual(await verifyMemory64VoidFunctionSlot(caller, MEMORY64_VOID_DESTROY_SLOT), []);
+  const errors = await verifyMemory64VoidFunctionSlot(caller, MEMORY64_VOID_INVOKE_SLOT);
+  assert.match(errors.join('\n'), /unreviewed call_indirect .* index load@48\(load@0\(L\)\) in run_callback/);
+});
+
+test('memory64 std::function invocation audit does not claim the destroy slot in an invocation caller', async () => {
+  assert.deepEqual(await verifyMemory64VoidFunctionSlot(VOID_FUNCTION_OPERATOR, MEMORY64_VOID_DESTROY_SLOT), []);
 });
 
 const callIndirectBody = (index) => ['(call_indirect $0 (type $1)', ' (i32.const 0)', ` ${index}`, ')'];
