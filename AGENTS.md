@@ -82,6 +82,7 @@ The scripts below live in `scripts/smoke/` unless a different path is shown.
 | Decision heads | `decision.mjs` with a Laya encoder, head, and reference fixture |
 | LoRA adapters | `lora_adapter.mjs` with its default base model and adapter |
 | WebGPU subgroup use or carried `ggml-webgpu` device patches | `subgroup_id.mjs` on a WebGPU host |
+| Carried `llama-context.cpp` or auto flash-attention fallback patches | `subgroup_id.mjs` (`--case auto-fa-fallback` and full run) on a WebGPU host, plus `speculative.mjs --group tiny` for context-init unwind |
 | Image generation entry or SD core | `image_generation.mjs`; add `--gpu --full-vae` and the native reference images on a host with a `shader-f16` adapter |
 
 - For pthread changes, test a BERT-class encoder in isolated Chromium on a host

@@ -771,10 +771,11 @@ const CASES = [
   ['a draft context that cannot be allocated is freed by llama.cpp and names smaller batches or memory64', () => {
     assert.match(
       cmake,
-      /if \(DEFINED LLAMADART_CONTEXT_PATCHED\)\s+set\(LLAMADART_CONTEXT_INIT_SOURCE "\$\{LLAMADART_CONTEXT_PATCHED\}"\)\s+endif\(\)\s+set_property\(SOURCE "\$\{LLAMADART_CONTEXT_INIT_SOURCE\}" DIRECTORY "\$\{LLAMA_CPP_DIR\}\/src"\s+APPEND PROPERTY COMPILE_OPTIONS "\$\{LLAMADART_WEBGPU_EXCEPTION_CATCHING_ALLOWED\}"\)/,
+      /get_target_property\(LLAMADART_CONTEXT_LLAMA_SOURCES llama SOURCES\)\s+set\(LLAMADART_CONTEXT_CARRIED_PATCH "\$\{CMAKE_CURRENT_BINARY_DIR\}\/llama\.cpp-patched\/src\/llama-context\.cpp"\)\s+if \(DEFINED LLAMADART_CONTEXT_PATCHED\)\s+set\(LLAMADART_CONTEXT_INIT_SOURCE "\$\{LLAMADART_CONTEXT_PATCHED\}"\)\s+elseif \("\$\{LLAMADART_CONTEXT_CARRIED_PATCH\}" IN_LIST LLAMADART_CONTEXT_LLAMA_SOURCES\)\s+set\(LLAMADART_CONTEXT_INIT_SOURCE "\$\{LLAMADART_CONTEXT_CARRIED_PATCH\}"\)\s+endif\(\)\s+set_property\(SOURCE "\$\{LLAMADART_CONTEXT_INIT_SOURCE\}" DIRECTORY "\$\{LLAMA_CPP_DIR\}\/src"\s+APPEND PROPERTY COMPILE_OPTIONS "\$\{LLAMADART_WEBGPU_EXCEPTION_CATCHING_ALLOWED\}"\)/,
       'llama-context.cpp, or its patched copy, is compiled with the context names allowed to catch',
     );
     assert.ok(cmake.indexOf('include(cmake/embedding_mode_reserve.cmake)') < cmake.indexOf('if (DEFINED LLAMADART_CONTEXT_PATCHED)'));
+    assert.ok(cmake.indexOf('llamadart_apply_llama_cpp_patches') < cmake.indexOf('LLAMADART_CONTEXT_CARRIED_PATCH'));
     for (const marker of [
       String.raw`"llama_context::llama_context\\([ \t\r\n]*const llama_model & model,[ \t\r\n]*llama_context_params params\\)"`,
       String.raw`"void llama_context::sched_reserve\\(\\) {"`,

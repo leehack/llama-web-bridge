@@ -484,13 +484,18 @@ The repair applies only to the affected guard and leaves the checkout untouched.
 For changes to the WebGPU backend's subgroup use or buffer limit, load the
 multimodal smoke model with full GPU offload, once with the WGSL `subgroup_id`
 language feature hidden and once as the browser reports it, through direct and
-worker runtimes. Two more cases override `maxBufferSize` to 4,294,967,296, as
-Chromium 141 reports it, and to 4,294,967,292, as later Chromium builds do. The
-first may not create more storage buffers than the second (wasm32 cores wrap
-the larger limit to 0 without carried patch `0006`, which gives every tensor its
-own buffer). `--case <name>` runs one case; `--case max-buffer-4g` alone skips
-the buffer-count comparison because its control case is absent. It needs an
-adapter with `subgroups`, so it is a local check:
+worker runtimes. The `auto-fa-fallback` case also hides `subgroup_id` so auto
+flash attention resolves to disabled, checks that the recreate log fires once,
+verifies greedy output parity against explicit `flashAttention: 0`, and
+verifies that a state saved under `flashAttention: 0` restores cleanly under
+`auto` (carried patch `0007`). Two more cases override `maxBufferSize` to
+4,294,967,296, as Chromium 141 reports it, and to 4,294,967,292, as later
+Chromium builds do. The first may not create more storage buffers than the
+second (wasm32 cores wrap the larger limit to 0 without carried patch `0006`,
+which gives every tensor its own buffer). `--case <name>` runs one case;
+`--case max-buffer-4g` alone skips the buffer-count comparison because its
+control case is absent. It needs an adapter with `subgroups`, so it is a local
+check:
 
 ```bash
 node scripts/smoke/subgroup_id.mjs \

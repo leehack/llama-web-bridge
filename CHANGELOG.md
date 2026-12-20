@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Recreate the empty KV cache with transposed V when `flashAttention` auto resolves to disabled (for example on WebGPU without `subgroup_id`), via carried llama.cpp patch `0007-auto-fa-recreate-kv-cache.patch` adapting upstream #26460. Restores state interoperability between explicit disabled and auto-fallback contexts; pre-fix auto-fallback states (`v_trans = 0`) are rejected with the generic `failed to restore kv cache` state-load error (llama.cpp logs `incompatible V transposition`) (#484).
+
 ## v0.1.113 - 2026-12-20
 
 - Recover the bridge for the next request after a worker fails after delivering text or token logprobs. The interrupted completion rejects with the original worker error. If a recovery retry fails with an untyped load error, it reports `MODEL_UNLOADED_AFTER_WORKER_FALLBACK` with the underlying cause (#481).

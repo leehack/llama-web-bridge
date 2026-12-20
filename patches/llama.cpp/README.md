@@ -128,3 +128,30 @@ spelling of the repair keeps the carry, and the patch then fails to apply if
 upstream changed the return, so review it during the pin update. Verify
 Chromium 141 with a 4 GiB `maxBufferSize` and Chromium 147 or later before
 removing the carry.
+
+## Auto flash-attention fallback KV layout (#484)
+
+`0007-auto-fa-recreate-kv-cache.patch` adapts
+[ggml-org/llama.cpp#26460](https://github.com/ggml-org/llama.cpp/pull/26460)
+(`8f3abefc738d5bd2a69160ec861281716094ece5`, mirroring
+[llamadart-native#362](https://github.com/leehack/llamadart-native/issues/362)
+/ [#363](https://github.com/leehack/llamadart-native/pull/363)) to
+`src/llama-context.cpp` alone. When `LLAMA_FLASH_ATTN_TYPE_AUTO` resolves to
+disabled during the constructor's initial `sched_reserve()` — such as on WebGPU
+without the adapter `subgroups` feature or WGSL `subgroup_id` — pinned v1.2.0
+keeps the non-transposed V cache (`v_trans = 0`) allocated before
+`resolve_fused_ops()` ran, paying per-layer V transposes and rejecting states
+saved under explicit `flashAttention: 0` (`disabled`).
+
+Because the bridge carries single-file translation-unit patches only (no
+headers), a trivially destructible `thread_local` pointer scope exposes
+`params_mem` to the constructor's initial `sched_reserve()`, which resets and
+recreates the empty memory module with `v_trans = 1` and logs
+`flash attention disabled, recreating the memory with transposed V`. State
+interoperability between `disabled` and auto-fallback contexts is restored;
+pre-fix serialized states saved by an affected auto-fallback context store
+`v_trans = 0` and are rejected on load (`failed to restore kv cache`;
+llama.cpp logs `incompatible V transposition`). The patch
+retires automatically via `upstream_fix` once upstream defines
+`bool llama_context::resolve_fused_ops(const llama_memory_context_i * mctx, uint32_t n_seqs)`.
+Verify `scripts/smoke/subgroup_id.mjs` before removing the carry.
