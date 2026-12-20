@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.1.112 - 2026-12-20
+
 - Stream sampled-token logprobs and up to 20 alternatives from raw model logits in direct and worker completions. Raise the minified bridge bundle guard to 280 KiB (#388).
 - Reject worker failures after streamed text with the original error, and allow scheduled cancellation during runs of empty-byte tokens. A cancelled stream may end in U+FFFD when cancellation interrupts a held-back UTF-8 character (#476).
 - Check available OPFS space before prefetching image models of known size and report `STORAGE_QUOTA_EXCEEDED` for preflight and write-time quota failures. The image smoke uses a temporary disk-backed Chromium profile and clears OPFS between SDXS and SD-Turbo (#425).
