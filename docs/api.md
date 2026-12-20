@@ -51,7 +51,7 @@ The same module exports these error classes for callers to import:
 | Export | Reference |
 | --- | --- |
 | `CoreAssetError` | [Core asset errors](#coreasseterror) |
-| `ModelUnloadedError` | [Native core aborts](#native-core-aborts) |
+| `ModelUnloadedError` | [Worker failures after streamed output](#worker-failures-after-streamed-output), [native core aborts](#native-core-aborts) |
 | `EmbeddingError` | [Embeddings](#embeddings) |
 | `CrossOriginIsolationError` | [Browser and asset requirements](#browser-and-asset-requirements) |
 | `SingleThreadCoreError` | [Model loading options](#loadmodelfromurlurl-options) |
@@ -124,6 +124,23 @@ active bridge runtime.
 
 Most methods require a model loaded by `loadModelFromUrl()` and reject with
 `Error` when the model or runtime capability is unavailable.
+
+### Worker failures after streamed output
+
+If a completion's worker crashes or stalls after text or token logprobs reach
+the caller, the bridge tries to reload the model on the main thread. CPU
+multimodal completions instead recover on a replacement worker. The interrupted
+completion rejects with the original worker error, even if its signal was
+aborted when the worker failed or while recovery was running. Its prompt and
+stream callbacks are never replayed.
+
+If that rebuild fails or is cancelled, the next queued request retries it once.
+A failed retry rejects with the original typed load error when available, or
+with `ModelUnloadedError` (code `MODEL_UNLOADED_AFTER_WORKER_FALLBACK`) and the
+load failure as its `cause`. A later request can retry again. Starting an
+explicit load through `loadModelFromUrl()` or `loadModelFromSource()` discards
+pending recovery for the previous model. `dispose()` releases the runtime and
+discards pending recovery.
 
 ### Native core aborts
 

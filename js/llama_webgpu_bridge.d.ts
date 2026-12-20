@@ -439,10 +439,10 @@ export class SingleThreadCoreError extends Error {
   constructor(message?: string);
 }
 
-/** Thrown by calls that need a model after a native abort unloaded it, until `loadModelFromUrl` succeeds again. */
+/** Thrown when a native abort unloaded the model or when retrying worker recovery could not rebuild it. */
 export class ModelUnloadedError extends Error {
-  readonly code: 'MODEL_UNLOADED_AFTER_CORE_ABORT';
-  constructor(message?: string);
+  readonly code: 'MODEL_UNLOADED_AFTER_CORE_ABORT' | 'MODEL_UNLOADED_AFTER_WORKER_FALLBACK';
+  constructor(message?: string, options?: { cause?: unknown; code?: 'MODEL_UNLOADED_AFTER_WORKER_FALLBACK' });
 }
 
 export interface ModelTransferLengthError extends Error {

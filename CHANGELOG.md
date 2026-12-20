@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Recover the bridge for the next request after a worker fails after delivering text or token logprobs. The interrupted completion rejects with the original worker error. If a recovery retry fails with an untyped load error, it reports `MODEL_UNLOADED_AFTER_WORKER_FALLBACK` with the underlying cause (#481).
+
 ## v0.1.112 - 2026-12-20
 
 - Stream sampled-token logprobs and up to 20 alternatives from raw model logits in direct and worker completions. Raise the minified bridge bundle guard to 280 KiB (#388).
