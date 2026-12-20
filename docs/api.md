@@ -784,6 +784,9 @@ createCompletion(prompt: string, options?: CompletionOptions): Promise<string>
 
 Runs llama.cpp generation for a loaded model and resolves to the final generated
 text. The bridge cleans up active generation state before returning or throwing.
+Once the worker has delivered text through `onToken`, a worker failure rejects
+the completion with the original error. Automatic fallback can restart the
+completion only before any text has been delivered.
 
 Common `options` keys:
 

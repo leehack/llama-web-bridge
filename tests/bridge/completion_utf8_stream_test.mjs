@@ -186,6 +186,35 @@ const CASES = [
     const { bridge } = createDirectBridge({ prompt: bytePieces(ISSUE_TEXT) });
     assert.equal(await bridge.createCompletion('prompt'), ISSUE_TEXT);
   }],
+
+  ['scheduled direct cancellation stops empty-byte generation at the first yield', async () => {
+    const { bridge, core } = createDirectBridge({ prompt: Array(32).fill(new Uint8Array()) });
+    let steps = 0;
+    let timer;
+    const ccall = core.ccall;
+    core.ccall = (name, ...args) => {
+      if (name === 'llamadart_webgpu_next_token' && ++steps === 1) {
+        timer = setTimeout(() => bridge.cancel(), 0);
+      }
+      return ccall(name, ...args);
+    };
+    const pieces = [];
+    let usage;
+    try {
+      const text = await bridge.createCompletion('prompt', {
+        nPredict: 32,
+        onToken: (piece) => pieces.push(piece),
+        onUsage: (value) => { usage = value; },
+      });
+      assert.ok(steps > 0 && steps <= 4, `decoded ${steps} of 32 empty-byte tokens`);
+      assert.deepEqual(pieces, []);
+      assert.equal(text, '');
+      assert.equal(usage.finishReason, 'cancelled');
+    } finally {
+      clearTimeout(timer);
+      await bridge.dispose();
+    }
+  }],
 ];
 
 for (const [name, run] of CASES) {

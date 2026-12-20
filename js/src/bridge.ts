@@ -2478,6 +2478,8 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
       return this._runtime!.createCompletion(prompt, options);
     }
 
+    let sawWorkerTokenEvent = false;
+    let deliveredStreamOutput = false;
     try {
       await this._restoreWorkerModelIfMissing();
       const workerOptions = { ...options };
@@ -2535,8 +2537,6 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
 
       armStallTimer();
 
-      let sawWorkerTokenEvent = false;
-
       try {
         const workerResult = await Promise.race([
           this._callWorker<string>(
@@ -2565,6 +2565,7 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
               const piece = typeof payload.pieceText === 'string'
                 ? payload.pieceText
                 : Uint8Array.from(Array.isArray(payload.piece) ? payload.piece : []);
+              deliveredStreamOutput = true;
               options.onToken(piece, String(payload.currentText || ''));
             },
           ),
@@ -2620,18 +2621,28 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
         throw error;
       }
       if (this._hasMediaParts(options)) {
-        const reason = serializeWorkerError(error);
+        const coreRetired = isCoreRetiredError(error);
+        if (deliveredStreamOutput && !coreRetired) {
+          if (this._isWorkerUnusableError(error)) {
+            this._disableWorkerFallback(error);
+            await this._waitForWorkerDisposal();
+          }
+          throw error;
+        }
 
-        if (isWarmup) {
+        if (isWarmup && !deliveredStreamOutput) {
           this._emitBridgeWarn(
-            `llamadart: multimodal warmup skipped after worker request issue (${reason}).`,
+            `llamadart: multimodal warmup skipped after worker request issue (${workerError}).`,
           );
           return '';
         }
         if (this._isNonRetryableLoadError(error)) {
           throw error;
         }
-        if (isCoreRetiredError(error)) {
+        if (coreRetired) {
+          if (deliveredStreamOutput) {
+            throw error;
+          }
           return this._rerunOnCpuAfterCoreAbort(
             error,
             () => this._createCompletionUnlocked(prompt, options),
@@ -2640,16 +2651,16 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
 
         if (this._isCpuModelMode()) {
           this._emitBridgeWarn(
-            `llamadart: CPU multimodal worker request failed (${reason}); skipping main-thread fallback.`,
+            `llamadart: CPU multimodal worker request failed (${workerError}); skipping main-thread fallback.`,
           );
           throw new Error(
-            `CPU multimodal request failed (${reason}). `
+            `CPU multimodal request failed (${workerError}). `
             + 'Reload model and retry with a smaller image.',
           );
         }
 
         this._emitBridgeWarn(
-          `llamadart: multimodal worker request failed (${reason}); falling back to main-thread runtime.`,
+          `llamadart: multimodal worker request failed (${workerError}); falling back to main-thread runtime.`,
         );
 
         this._disableWorkerFallback(error);
@@ -2664,6 +2675,9 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
 
       this._disableWorkerFallback(error);
       await this._waitForWorkerDisposal();
+      if (deliveredStreamOutput) {
+        throw error;
+      }
       await this._ensureRuntimeReadyAfterWorkerFallback(options, error);
       return this._runtime!.createCompletion(prompt, options);
     }

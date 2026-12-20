@@ -5990,16 +5990,15 @@ export class LlamaWebGpuBridgeRuntime {
 
         generated += 1;
         const deltaText = readOutputDelta(false);
-        if (deltaText.length === 0) {
-          continue;
-        }
-        firstTokenAt ??= performance.now();
+        if (deltaText.length > 0) {
+          firstTokenAt ??= performance.now();
 
-        if (typeof options.onToken === 'function') {
-          const piecePayload = emitTokenText
-            ? deltaText
-            : textEncoder.encode(deltaText);
-          options.onToken(piecePayload, shouldEmitCurrentText ? text : null);
+          if (typeof options.onToken === 'function') {
+            const piecePayload = emitTokenText
+              ? deltaText
+              : textEncoder.encode(deltaText);
+            options.onToken(piecePayload, shouldEmitCurrentText ? text : null);
+          }
         }
 
         if (yieldInterval > 0 && (generated % yieldInterval) === 0) {
