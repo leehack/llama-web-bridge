@@ -2676,6 +2676,15 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
       this._disableWorkerFallback(error);
       await this._waitForWorkerDisposal();
       if (deliveredStreamOutput) {
+        // Output already reached the caller, so do not replay. Rebuild the
+        // main-thread runtime so later calls on this bridge still work.
+        try {
+          await this._ensureRuntimeReadyAfterWorkerFallback(options, error);
+        } catch (setupError) {
+          this._emitBridgeWarn(
+            `llamadart: main-thread runtime rebuild failed after worker stream output (${serializeWorkerError(setupError)}).`,
+          );
+        }
         throw error;
       }
       await this._ensureRuntimeReadyAfterWorkerFallback(options, error);
