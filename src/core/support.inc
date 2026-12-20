@@ -360,6 +360,7 @@ void end_generation_state() {
   g_active_grammar_pauses_while_reasoning = true;
   g_generation_active = false;
   g_active_ignore_eos = false;
+  g_active_top_logprobs = -1;
   g_active_mirostat = false;
   g_active_custom_penalties = false;
   g_last_piece.clear();
@@ -445,6 +446,7 @@ void free_runtime() {
   g_next_speculative = speculative_request();
   g_next_grammar = grammar_request();
   g_next_ignore_eos = false;
+  g_next_top_logprobs = -1;
   g_next_sampling_shape = {};
   g_next_sampler_controls = {};
 
@@ -473,6 +475,7 @@ void free_runtime() {
   g_state.vocab = nullptr;
   g_state.n_ctx = 0;
   g_last_output.clear();
+  g_last_token_logprobs_json.clear();
   g_last_piece.clear();
   g_last_tokens_json = "[]";
   g_last_detokenized.clear();

@@ -94,6 +94,7 @@ export class BridgeWorkerProxy {
   declare _readyReject: (reason?: unknown) => void;
   declare _readyTimeoutHandle: ReturnType<typeof setTimeout> | null;
   declare _supportsIncrementalAudio: boolean;
+  declare _supportsTokenLogprobs: boolean;
   declare _supportsJsBackedModelStaging: boolean;
   declare _supportsCorePreflight: boolean;
   declare _supportsCallerModelSource: boolean;
@@ -116,6 +117,7 @@ export class BridgeWorkerProxy {
     this._stopCspWatch = null;
     this.startMode = 'direct';
     this._supportsIncrementalAudio = false;
+    this._supportsTokenLogprobs = false;
     this._supportsJsBackedModelStaging = false;
     this._supportsCorePreflight = false;
     this._supportsCallerModelSource = false;
@@ -205,6 +207,7 @@ export class BridgeWorkerProxy {
       const type = message.type;
       if (type === 'ready') {
         this._supportsIncrementalAudio = message.supportsIncrementalAudio === true;
+        this._supportsTokenLogprobs = message.supportsTokenLogprobs === true;
         this._supportsJsBackedModelStaging = message.supportsJsBackedModelStaging === true;
         this._supportsCorePreflight = message.supportsCorePreflight === true;
         this._supportsCallerModelSource = message.supportsCallerModelSource === true;

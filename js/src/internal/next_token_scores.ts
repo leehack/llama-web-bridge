@@ -1,7 +1,7 @@
 // Next-token scoring request and result helpers.
 
-import type { ScoredToken } from '../llama_webgpu_bridge.d.ts';
-import { isInt32 } from './typed_values.ts';
+import type { ScoredToken, TokenLogprobs } from '../llama_webgpu_bridge.d.ts';
+import { isInt32, toUint8Array } from './typed_values.ts';
 
 /**
  * Copies next-token candidate ids. Only the integer type is checked here; the
@@ -28,9 +28,26 @@ export function scoredTokensFrom(entries: unknown): ScoredToken[] {
   if (!Array.isArray(entries)) {
     return [];
   }
-  return entries.map((entry) => ({
+  return entries.map(scoredTokenFrom);
+}
+
+interface ScoredTokenPayload {
+  token?: unknown;
+  bytes?: unknown;
+  logprob?: unknown;
+}
+
+function scoredTokenFrom(entry: ScoredTokenPayload | null): ScoredToken {
+  return {
     token: Number(entry?.token),
-    bytes: Uint8Array.from(Array.isArray(entry?.bytes) ? entry.bytes : []),
+    bytes: toUint8Array(entry?.bytes) ?? new Uint8Array(),
     logprob: typeof entry?.logprob === 'number' ? entry.logprob : -Infinity,
-  }));
+  };
+}
+
+export function tokenLogprobsFrom(entry: {
+  sampled: ScoredTokenPayload;
+  top: unknown;
+}): TokenLogprobs {
+  return { sampled: scoredTokenFrom(entry.sampled), top: scoredTokensFrom(entry.top) };
 }

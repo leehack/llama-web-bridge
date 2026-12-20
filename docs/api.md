@@ -784,9 +784,9 @@ createCompletion(prompt: string, options?: CompletionOptions): Promise<string>
 
 Runs llama.cpp generation for a loaded model and resolves to the final generated
 text. The bridge cleans up active generation state before returning or throwing.
-Once the worker has delivered text through `onToken`, a worker failure rejects
-the completion with the original error. Automatic fallback can restart the
-completion only before any text has been delivered.
+Once a worker delivers text or logprobs, a worker failure rejects the completion
+with the original error. Automatic fallback can restart before either callback
+has delivered output.
 
 Common `options` keys:
 
@@ -817,6 +817,8 @@ Common `options` keys:
 | `thinkingBudget` | `{ maxTokens, startTag, endTag, forcedMessage?, pauseGrammar? }`: llama.cpp's reasoning budget. After `maxTokens` tokens inside a block opened by `startTag`, plus any that finish a UTF-8 character, the sampler forces `forcedMessage` (default empty) and `endTag`. A block the prompt leaves open counts from the start of generation, so `maxTokens: 0` forces the end at once. Each new `startTag` gets a fresh budget. A grammar constrains `startTag` like any other text, then pauses until a natural end or the forced close completes, unless `pauseGrammar` is `false`: that keeps the grammar applied inside the block, for one that takes the block and `endTag` itself (such as one written for a prompt that ends inside the block; paused, it resumes at its start and takes the reply as reasoning) and so accepts `forcedMessage` and `endTag` wherever the budget can run out; a kept grammar that rejects the forced end tag fails the generation with `Grammar rejected every candidate token`. Omitted, `null` or `true` pauses it; `false` needs the `thinkingBudgetPauseGrammar` capability. `maxTokens` is an integer from `0` to `2147483647`; the tags must be non-empty. Each tag is tokenized on its own, as native llamadart does: with a vocabulary that adds a leading space to text, such as Llama 2's SentencePiece, a tag in the prompt matches only after a space, and the forced end tag starts with one. Text-only prompts: with `parts` it rejects. |
 | `onUsage(usage)` | Called at most once, before the promise resolves or rejects with `AbortError`, if an attempt reported `CompletionUsage`. See [Completion usage](#completion-usage). |
 | `onToken(piece, currentText)` | Token callback. By default `piece` is a `Uint8Array` containing complete UTF-8 characters; see [Streamed text](#streamed-text). `currentText` is the text streamed so far. Direct runtime mode provides it by default; worker mode provides `''` unless `emitCurrentTextOnToken: true` is set. |
+| `topLogprobs` | Integer from 0 to 20. `0` reports the sampled token only. A positive value also reports up to that many highest-scoring tokens. Omit or pass `null` to disable. Requires `getCompletionCapabilities()` to report `topLogprobs: true` and rejects speculative decoding. |
+| `onTokenLogprobs(entries)` | Receives `TokenLogprobs[]` in generation order before the corresponding `onToken` text and before the completion settles. The runtime computes logprobs only when both this callback and `topLogprobs` are supplied. |
 | `signal` | `AbortSignal` for this operation. An abort before dispatch or during worker generation rejects with `AbortError`. An abort during active direct generation can resolve with partial text. |
 | `warmup` | Marks a warmup generation. Some multimodal worker setup failures return an empty string instead of failing warmup. |
 | `emitCurrentTextOnToken` | Direct runtime defaults to current text and uses `null` when set to `false`; worker mode sends current text only when this is `true` and otherwise sends `''`. |
@@ -877,6 +879,24 @@ Cores built before this behavior lack `llamadart_webgpu_last_output_bytes_json`.
 With them the bridge keeps its previous behavior: it reads the output as a C
 string, which stops at a NUL byte and can decode a split character in the first
 16 bytes as a wrong one.
+
+#### Streamed token logprobs
+
+Each `TokenLogprobs` has `sampled: ScoredToken` and `top: ScoredToken[]`.
+A `ScoredToken` holds a token ID, the raw token bytes as a `Uint8Array`, and
+the natural-log probability from the same raw distribution as `scoreNextToken()`.
+Grammar, penalties, temperature, and other sampler settings can change which
+token is sampled. The scores still describe the model distribution before those
+transforms. Non-finite results are reported as `-Infinity`. The top list can
+include the sampled token and ranks equal scores by ascending token ID.
+
+End-of-generation tokens are omitted. Empty-byte tokens are reported in order,
+and byte pieces can begin or end inside a UTF-8 character. Worker batching uses
+the token flush options and delivers pending scores even if there is no text.
+
+Check `LlamaWebGpuBridge.supportsTokenLogprobs` before passing the callback to a
+bridge of unknown version. Read `topLogprobs` from `getCompletionCapabilities()`
+to verify the loaded core and, in worker mode, the active worker script.
 
 An invalid `minP`, a `presencePenalty` that is not finite as a 32-bit float,
 an invalid `thinkingBudget`, or a malformed `grammarLazy`, `grammarTriggers` or
@@ -954,11 +974,13 @@ getCompletionCapabilities(): Promise<CompletionCapabilities>
 
 Returns `{ presencePenalty, minP, thinkingBudget, thinkingBudgetPauseGrammar,
 thinkingBudgetMultiEnd, penaltyPromptTokens, penaltyPromptTokensWithGrammar, ignoreEos,
-typicalP, topNSigma, xtc, dynatemp, mirostat, dry, logitBias,
+typicalP, topNSigma, xtc, dynatemp, mirostat, dry, logitBias, topLogprobs,
 lazyGrammar, speculativeDecoding }`. The flags indicate whether the loaded core
 applies each `createCompletion` option. `thinkingBudgetMultiEnd` covers ordered
 natural ends and the complete forced close. `lazyGrammar`
 covers `grammarLazy`, `grammarTriggers` and `grammarRoot`.
+`topLogprobs` requires both the native scoring exports and a runtime that can
+deliver the scores to the caller.
 `penaltyPromptTokensWithGrammar` separately permits the explicit grammar opt-in;
 interface presence and an asset tag do not prove it.
 `penaltyPromptTokens` also means the penalties count the prompt; without it they

@@ -243,6 +243,10 @@ export interface SpeculativeDecodingOptions {
 
 export interface CompletionOptions {
   onToken?: (piece: string | Uint8Array, currentText: string | null) => void;
+  /** Reports sampled-token logprobs and 0 to 20 alternatives from raw model logits. Omit or pass null to disable. Requires runtime support and is incompatible with speculative decoding. */
+  topLogprobs?: number | null;
+  /** Batches in generation order, delivered before their text and before completion settles. Requires `topLogprobs`. */
+  onTokenLogprobs?: (entries: TokenLogprobs[]) => void;
   /** Called at most once, with the usage of the last attempt whose generation returned, before `createCompletion` resolves or rejects with an `AbortError`. Not called when no generation returned: other rejections, a skipped multimodal warmup, or a worker failure after a cancel. */
   onUsage?: (usage: CompletionUsage) => void;
   signal?: AbortSignal;
@@ -352,6 +356,8 @@ export interface ThinkingBudgetOptions {
 
 /** Completion options the loaded core applies. Every flag is false until a model load initializes the core. */
 export interface CompletionCapabilities {
+  /** The core and active runtime support streaming `CompletionOptions.topLogprobs`. */
+  topLogprobs: boolean;
   /** `CompletionOptions.presencePenalty` is applied. */
   presencePenalty: boolean;
   /** The loaded runtime supports `CompletionOptions.ignoreEos`. */
@@ -476,6 +482,13 @@ export interface ScoredToken {
   bytes: Uint8Array;
   /** Natural-log probability; -Infinity when it is zero or a non-finite logit makes it undefined. */
   logprob: number;
+}
+
+export interface TokenLogprobs {
+  /** The sampled token before UTF-8 decoding. */
+  sampled: ScoredToken;
+  /** Alternatives in descending logprob order, with lower token IDs first on ties. */
+  top: ScoredToken[];
 }
 
 export interface NextTokenScores {
@@ -719,6 +732,8 @@ export class LlamaWebGpuBridge {
   static supportsSafariAdaptiveGpu: boolean;
   /** `true` when `createCompletion` accepts `onUsage`. Bridges before v0.1.54 lack it; through v0.1.52 their worker mode rejects a function option with a `DataCloneError`. */
   static supportsCompletionUsage: boolean;
+  /** The JavaScript bridge accepts `onTokenLogprobs`. Check `getCompletionCapabilities()` for runtime support. */
+  static supportsTokenLogprobs: boolean;
   /** This bridge supports cache queries and opt-in projector caching. */
   static supportsModelCacheQuery: boolean;
   /** This bridge honors `jsBackedModelStaging` and validates worker/core staging support. */

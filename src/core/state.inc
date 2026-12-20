@@ -21,6 +21,7 @@ bool g_backend_initialized = false;
 bool g_has_webgpu = false;
 bool g_generation_active = false;
 bool g_active_ignore_eos = false;
+int32_t g_active_top_logprobs = -1;
 bool g_active_mirostat = false;
 bool g_active_custom_penalties = false;
 bool g_cancel_requested = false;
@@ -49,6 +50,7 @@ bool g_test_fail_next_model_load = false;
 bool g_test_abort_next_model_load = false;
 bool g_test_throw_next_model_load = false;
 std::string g_last_output;
+std::string g_last_token_logprobs_json;
 std::string g_last_output_bytes_json = "[]";
 std::string g_last_piece;
 std::string g_last_tokens_json = "[]";
@@ -137,6 +139,7 @@ struct grammar_request {
 };
 grammar_request g_next_grammar;
 bool g_next_ignore_eos = false;
+int32_t g_next_top_logprobs = -1;
 
 struct sampling_shape {
   float typical_p = 1.0f;

@@ -712,6 +712,8 @@ int32_t begin_generation_impl(
   g_next_grammar = grammar_request();
   const bool ignore_eos = g_next_ignore_eos;
   g_next_ignore_eos = false;
+  const int32_t top_logprobs = g_next_top_logprobs;
+  g_next_top_logprobs = -1;
   auto controls = std::move(g_next_sampler_controls);
   g_next_sampler_controls = {};
   const sampling_shape shape = g_next_sampling_shape;
@@ -722,6 +724,7 @@ int32_t begin_generation_impl(
 
   clear_error();
   g_last_output.clear();
+  g_last_token_logprobs_json.clear();
   g_last_piece.clear();
   g_usage_prompt_tokens = 0;
   g_usage_cached_prompt_tokens = 0;
@@ -730,6 +733,15 @@ int32_t begin_generation_impl(
 
   if (!ensure_loaded()) {
     return -1;
+  }
+
+  if (top_logprobs < -1 || top_logprobs > 20) {
+    set_error("topLogprobs must be an integer from 0 to 20");
+    return -2;
+  }
+  if (top_logprobs >= 0 && speculative.active) {
+    set_error("topLogprobs cannot be combined with speculativeDecoding");
+    return -2;
   }
 
   if (g_tts_active) {
@@ -1007,6 +1019,7 @@ int32_t begin_generation_impl(
   g_active_grammar_lazy = g_active_grammar != nullptr && grammar_options.lazy;
   g_active_grammar_pauses_while_reasoning = grammar_options.pause_while_reasoning;
   g_active_ignore_eos = ignore_eos;
+  g_active_top_logprobs = top_logprobs;
   g_active_mirostat = controls.mirostat != 0;
   g_active_custom_penalties = controls.dry_multiplier > 0.0f || !controls.logit_bias.empty();
   g_generation_active = true;
@@ -1257,8 +1270,29 @@ int32_t speculative_next_token() {
   return 1;
 }
 
+bool record_token_logprobs(llama_token token, const std::string & sampled_bytes, int32_t top_k) {
+  using namespace llamadart_webgpu_detail;
+  const float * logits = llama_get_logits_ith(g_state.ctx, -1);
+  if (logits == nullptr) {
+    set_error("No logits available for token logprobs");
+    return false;
+  }
+  const int32_t n_vocab = llama_vocab_n_tokens(g_state.vocab);
+  const double log_sum = log_sum_exp(logits, n_vocab);
+  const ScoredToken sampled{token, sampled_bytes, rank_logit(logits[token]) - log_sum};
+  const auto ids = top_token_ids(logits, n_vocab, top_k);
+  std::vector<ScoredToken> top;
+  top.reserve(ids.size());
+  for (const int32_t id : ids) {
+    top.push_back({id, token_to_piece(id, true), rank_logit(logits[id]) - log_sum});
+  }
+  g_last_token_logprobs_json = serialize_token_logprobs_json(sampled, top);
+  return true;
+}
+
 int32_t next_token_impl() {
   clear_error();
+  g_last_token_logprobs_json.clear();
 
   if (!ensure_loaded()) {
     return -1;
@@ -1315,6 +1349,12 @@ int32_t next_token_impl() {
 
     g_last_piece = is_prefix_token ? "" : token_to_piece(token, true);
     if (!is_prefix_token) {
+      // Decoding the sampled token replaces the raw logits for this position.
+      if (g_active_top_logprobs >= 0 &&
+          !record_token_logprobs(token, g_last_piece, g_active_top_logprobs)) {
+        end_generation_state();
+        return -3;
+      }
       g_last_output += g_last_piece;
       g_usage_completion_tokens++;
     }

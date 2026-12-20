@@ -84,6 +84,8 @@ export interface LlamaCoreModule {
   // Present only in builds that apply presence penalty and Min-P.
   _llamadart_webgpu_completion_capabilities_json?: unknown;
   _llamadart_webgpu_set_next_ignore_eos?: unknown;
+  _llamadart_webgpu_set_next_top_logprobs?: unknown;
+  _llamadart_webgpu_last_token_logprobs_json?: unknown;
   _llamadart_webgpu_set_next_sampling_shape?: unknown;
   _llamadart_webgpu_set_next_sampler_controls?: unknown;
   _llamadart_webgpu_add_next_logit_bias?: unknown;

@@ -8,6 +8,7 @@ import type {
   LlamaWebGpuBridgeConfig,
   ModelMetadata,
   ModelStagingErrorCode,
+  TokenLogprobs,
 } from './llama_webgpu_bridge.d.ts';
 import type { BlobWorkerBlockReason } from './internal/worker_start.ts';
 import type { CoreAssetErrorPayload } from './internal/core_preflight.ts';
@@ -34,6 +35,7 @@ export interface BridgeStateSnapshot {
 export interface WorkerResponse {
   type: string;
   supportsIncrementalAudio?: boolean;
+  supportsTokenLogprobs?: boolean;
   supportsJsBackedModelStaging?: boolean;
   supportsCorePreflight?: boolean;
   supportsCallerModelSource?: boolean;
@@ -60,6 +62,10 @@ export interface WorkerResponse {
 }
 
 export type WorkerEventHandler = (message: WorkerResponse) => void;
+
+export interface WorkerTokenLogprobsPayload {
+  entries: TokenLogprobs[];
+}
 
 // A message to the worker host: `init` with the bridge config, or a `call`
 // of a bridge method by name. Its fields come from another thread, so the

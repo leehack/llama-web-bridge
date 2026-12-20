@@ -4,6 +4,7 @@ import { cancelRemoteFetchHandle, REMOTE_FETCH_CANCEL_UNAVAILABLE_NOTE } from '.
 import { createAbortError, throwIfAborted } from './internal/abort.ts';
 import { embeddingAssetVersion, embeddingCapabilitiesFrom, missingEmbeddingCapability, snapshotEmbedInput } from './internal/embedding.ts';
 import { NO_COMPLETION_CAPABILITIES, completionCapabilitiesFrom, requireCompletionCapabilities, resolveCompletionSamplingOptions } from './internal/completion_options.ts';
+import { tokenLogprobsFrom } from './internal/next_token_scores.ts';
 import {
   INVALID_GRAMMAR_ERROR_TEXT,
   PROJECTOR_LOAD_FAILED_TEXT,
@@ -88,6 +89,7 @@ import type {
   WorkerEventHandler,
   WorkerRequestError,
   WorkerResponse,
+  WorkerTokenLogprobsPayload,
 } from './worker_protocol.ts';
 import { MultimodalWorkerUnsupportedError } from './internal/multimodal.ts';
 import { keepPublicName } from './internal/public_name.ts';
@@ -290,6 +292,7 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
     LlamaWebGpuBridgeRuntime.supportsSafariAdaptiveGpu === true;
 
   static supportsCompletionUsage = true;
+  static supportsTokenLogprobs = true;
   static supportsModelCacheQuery = true;
   static supportsJsBackedModelStaging = true;
   static supportsCorePreflight = true;
@@ -2012,7 +2015,8 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
           !operation
           || this._isOperationCallbackCurrent(operation, proxy)
           || (event.event === 'usage' && proxy === this._workerProxy)
-          || (event.event === 'token' && this._streamsPastBareCancel(operation, proxy))
+          || ((event.event === 'token' || event.event === 'token-logprobs')
+            && this._streamsPastBareCancel(operation, proxy))
         ) {
           onEvent(event);
         }
@@ -2388,7 +2392,11 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
     try {
       await this._restoreWorkerModelIfMissing();
       const capabilities = await this._callWorker<CompletionCapabilities>('getCompletionCapabilities', []);
-      return completionCapabilitiesFrom(JSON.stringify(capabilities));
+      const parsed = completionCapabilitiesFrom(JSON.stringify(capabilities));
+      if (!this._workerProxy?._supportsTokenLogprobs) {
+        parsed.topLogprobs = false;
+      }
+      return parsed;
     } catch (error) {
       this._throwIfOperationCancelled(error, 'Completion capability probe was cancelled.');
       if (!this._isWorkerUnusableError(error)) {
@@ -2470,7 +2478,8 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
       }
     }
 
-    if ((sampling.ignoreEos || sampling.shape || sampling.controls || sampling.logitBias.length > 0) && this._workerProxy) {
+    if ((sampling.ignoreEos || sampling.shape || sampling.controls || sampling.logitBias.length > 0
+        || sampling.topLogprobs != null) && this._workerProxy) {
       // Multimodal setup can replace the worker. Probe the one handling generation.
       requireCompletionCapabilities(sampling, await this._getCompletionCapabilitiesUnlocked());
     }
@@ -2479,11 +2488,16 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
     }
 
     let sawWorkerTokenEvent = false;
+    let sawWorkerLogprobEvent = false;
     let deliveredStreamOutput = false;
     try {
       await this._restoreWorkerModelIfMissing();
       const workerOptions = { ...options };
       delete workerOptions.onToken;
+      delete workerOptions.onTokenLogprobs;
+      if (typeof options.onTokenLogprobs !== 'function') {
+        delete workerOptions.topLogprobs;
+      }
       delete workerOptions.onUsage;
       delete workerOptions.signal;
       delete workerOptions.__llamadartEmptyRetryAttempted;
@@ -2550,6 +2564,17 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
                 return;
               }
 
+              if (event.event === 'token-logprobs') {
+                armStallTimer();
+                sawWorkerLogprobEvent = true;
+                if (typeof options.onTokenLogprobs === 'function') {
+                  const { entries } = event.payload as WorkerTokenLogprobsPayload;
+                  deliveredStreamOutput = true;
+                  options.onTokenLogprobs(entries.map(tokenLogprobsFrom));
+                }
+                return;
+              }
+
               if (event.event !== 'token') {
                 return;
               }
@@ -2576,6 +2601,7 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
           this._hasMediaParts(options)
           && !isWarmup
           && !sawWorkerTokenEvent
+          && !sawWorkerLogprobEvent
           && !this._activeOperation?.cancelRequested
           && String(workerResult || '').trim().length == 0
         ) {

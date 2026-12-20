@@ -47,18 +47,26 @@ inline std::vector<int32_t> top_token_ids(
     const int32_t n_vocab,
     const int32_t k) {
   const int32_t count = std::max(0, std::min(k, n_vocab));
-  std::vector<int32_t> ids(static_cast<size_t>(n_vocab));
+  if (count == 0) {
+    return {};
+  }
+  const auto better = [logits](const int32_t a, const int32_t b) {
+    const double la = rank_logit(logits[a]);
+    const double lb = rank_logit(logits[b]);
+    return la > lb || (la == lb && a < b);
+  };
+  std::vector<int32_t> ids(static_cast<size_t>(count));
   std::iota(ids.begin(), ids.end(), 0);
-  std::partial_sort(
-      ids.begin(),
-      ids.begin() + count,
-      ids.end(),
-      [logits](const int32_t a, const int32_t b) {
-        const double la = rank_logit(logits[a]);
-        const double lb = rank_logit(logits[b]);
-        return la > lb || (la == lb && a < b);
-      });
-  ids.resize(static_cast<size_t>(count));
+  // The heap's root is the weakest retained token, so each better token can replace it.
+  std::make_heap(ids.begin(), ids.end(), better);
+  for (int32_t token = count; token < n_vocab; ++token) {
+    if (better(token, ids.front())) {
+      std::pop_heap(ids.begin(), ids.end(), better);
+      ids.back() = token;
+      std::push_heap(ids.begin(), ids.end(), better);
+    }
+  }
+  std::sort_heap(ids.begin(), ids.end(), better);
   return ids;
 }
 
@@ -72,6 +80,21 @@ inline std::string json_logprob(const double value) {
   return buffer;
 }
 
+inline void append_scored_token_json(std::string & json, const ScoredToken & token) {
+  json += "{\"token\":";
+  json += std::to_string(token.token);
+  json += ",\"bytes\":[";
+  for (size_t i = 0; i < token.bytes.size(); ++i) {
+    if (i > 0) {
+      json += ",";
+    }
+    json += std::to_string(static_cast<unsigned char>(token.bytes[i]));
+  }
+  json += "],\"logprob\":";
+  json += json_logprob(token.logprob);
+  json += "}";
+}
+
 inline void append_scored_tokens_json(
     std::string & json,
     const std::vector<ScoredToken> & tokens) {
@@ -80,18 +103,7 @@ inline void append_scored_tokens_json(
     if (i > 0) {
       json += ",";
     }
-    json += "{\"token\":";
-    json += std::to_string(tokens[i].token);
-    json += ",\"bytes\":[";
-    for (size_t b = 0; b < tokens[i].bytes.size(); ++b) {
-      if (b > 0) {
-        json += ",";
-      }
-      json += std::to_string(static_cast<unsigned char>(tokens[i].bytes[b]));
-    }
-    json += "],\"logprob\":";
-    json += json_logprob(tokens[i].logprob);
-    json += "}";
+    append_scored_token_json(json, tokens[i]);
   }
   json += "]";
 }
@@ -106,6 +118,17 @@ inline std::string serialize_next_token_scores_json(
   append_scored_tokens_json(json, top);
   json += ",\"promptTokens\":";
   json += std::to_string(prompt_tokens);
+  json += "}";
+  return json;
+}
+
+inline std::string serialize_token_logprobs_json(
+    const ScoredToken & sampled,
+    const std::vector<ScoredToken> & top) {
+  std::string json = "{\"sampled\":";
+  append_scored_token_json(json, sampled);
+  json += ",\"top\":";
+  append_scored_tokens_json(json, top);
   json += "}";
   return json;
 }

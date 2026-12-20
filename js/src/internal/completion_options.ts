@@ -50,6 +50,7 @@ export interface CompletionSamplingOptions {
   minP: number;
   presencePenalty: number;
   ignoreEos: boolean;
+  topLogprobs: number | null;
   thinkingBudget: ResolvedThinkingBudget | null;
   penaltyPromptTokens: boolean;
   penaltyPromptTokensWithGrammar: boolean;
@@ -125,6 +126,7 @@ function speculativeFlags(isSupported: (strategy: SpeculativeDecodingStrategy) =
 }
 
 export const NO_COMPLETION_CAPABILITIES: Readonly<CompletionCapabilities> = Object.freeze({
+  topLogprobs: false,
   presencePenalty: false,
   ignoreEos: false,
   minP: false,
@@ -582,6 +584,7 @@ export function resolveCompletionSamplingOptions(
     minP?: unknown;
     presencePenalty?: unknown;
     ignoreEos?: unknown;
+    topLogprobs?: unknown;
     thinkingBudget?: unknown;
     penaltyPromptTokens?: unknown;
     penaltyPromptTokensWithGrammar?: unknown;
@@ -605,6 +608,18 @@ export function resolveCompletionSamplingOptions(
   }
   if (ignoreEos && hasGrammar) {
     throw new Error('CompletionOptions.ignoreEos cannot be combined with a nonempty grammar.');
+  }
+  let topLogprobs: number | null = null;
+  const requestedTopLogprobs = options?.topLogprobs;
+  if (requestedTopLogprobs != null) {
+    if (typeof requestedTopLogprobs !== 'number' || !Number.isInteger(requestedTopLogprobs)
+        || requestedTopLogprobs < 0 || requestedTopLogprobs > 20) {
+      throw new RangeError(`CompletionOptions.topLogprobs must be an integer from 0 to 20; got ${String(requestedTopLogprobs)}.`);
+    }
+    topLogprobs = requestedTopLogprobs;
+  }
+  if (topLogprobs !== null && options?.speculativeDecoding != null) {
+    throw new Error('CompletionOptions.topLogprobs cannot be combined with speculativeDecoding.');
   }
   const budget = thinkingBudget(options?.thinkingBudget, hasMediaParts);
   const promptTokens = penaltyPromptTokens(options?.penaltyPromptTokens);
@@ -644,6 +659,7 @@ export function resolveCompletionSamplingOptions(
     minP: optionalNumber(options?.minP, 'minP', (value) => value >= 0 && value <= 1, ' from 0 to 1') ?? 0,
     presencePenalty,
     ignoreEos,
+    topLogprobs,
     thinkingBudget: budget,
     penaltyPromptTokens: promptTokens,
     penaltyPromptTokensWithGrammar: withGrammar,
@@ -666,6 +682,7 @@ export function completionCapabilitiesFrom(raw: string | null): CompletionCapabi
   }
   const speculative = parsed?.speculativeDecoding as Record<string, unknown> | null | undefined;
   return {
+    topLogprobs: parsed?.topLogprobs === true,
     presencePenalty: parsed?.presencePenalty === true,
     ignoreEos: parsed?.ignoreEos === true,
     minP: parsed?.minP === true,
@@ -701,6 +718,7 @@ export function requireCompletionCapabilities(
     controls && controls.dryMultiplier !== 0 && capabilities.dry !== true ? 'dryMultiplier' : null,
     logitBias.length > 0 && capabilities.logitBias !== true ? 'logitBias' : null,
     sampling.ignoreEos && !capabilities.ignoreEos ? 'ignoreEos' : null,
+    sampling.topLogprobs != null && !capabilities.topLogprobs ? 'topLogprobs' : null,
     sampling.penaltyPromptTokensWithGrammar && capabilities.penaltyPromptTokensWithGrammar !== true
       ? 'penaltyPromptTokensWithGrammar' : null,
     sampling.minP !== 0 && !capabilities.minP ? 'minP' : null,
