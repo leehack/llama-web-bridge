@@ -378,22 +378,155 @@ test('Chromium image prefetch uses BYOB and preserves the OPFS bytes', async () 
   }
 });
 
-test('Chromium image prefetch cancels the response body when an OPFS write fails', async () => {
-  navigator.userAgent = 'Chrome/141.0.0.0';
+function trackDownloadBody() {
   let cancellations = 0;
-  const body = new ReadableStream({
-    type: 'bytes',
-    start(controller) { controller.enqueue(MODEL_BYTES.slice()); },
-    cancel() { cancellations += 1; },
+  setGlobal('fetch', async () => {
+    const body = new ReadableStream({
+      type: 'bytes',
+      start(controller) { controller.enqueue(MODEL_BYTES.slice()); },
+      pull(controller) { controller.close(); },
+      cancel() { cancellations += 1; },
+    });
+    return new Response(body, { headers: { 'content-length': String(MODEL_BYTES.byteLength) } });
   });
-  setGlobal('fetch', async () => new Response(body));
-  state.opfsWriteResult = () => { throw new DOMException('out of space', 'QuotaExceededError'); };
+  return () => cancellations;
+}
+
+for (const [quota, usage, available] of [[10_000, 9_001, 999], [1_000, 1_200, 0]]) {
+  test(`prefetch rejects before writing when the estimate leaves ${available} bytes available`, async () => {
+    navigator.storage.estimate = async () => ({ quota, usage });
+    const cancellations = trackDownloadBody();
+    let writes = 0;
+    state.opfsWriteResult = () => { writes += 1; };
+    const bridge = newBridge();
+    try {
+      const error = await rejection(bridge.prefetchImageModel(MODEL));
+      assert.equal(error.code, 'STORAGE_QUOTA_EXCEEDED');
+      assert.match(error.message, /needs 1000 bytes/);
+      assert.ok(error.message.includes(`${available} bytes available`));
+      assert.match(error.message, /Free site storage or retry in a regular browser profile/);
+      assert.equal(cancellations(), 1);
+      assert.equal(writes, 0);
+      assert.equal(state.root.entries.size, 0);
+      assert.equal(state.locks.held.size, 0);
+    } finally {
+      await bridge.dispose();
+    }
+  });
+}
+
+test('prefetch accepts an exact quota fit and reuses the cached model even when the quota is full', async () => {
+  let estimates = 0;
+  navigator.storage.estimate = async () => {
+    estimates += 1;
+    return { quota: 10_000, usage: 9_000 };
+  };
+  const bridge = newBridge();
+  try {
+    assert.deepEqual(await bridge.prefetchImageModel(MODEL), { url: MODEL, bytes: 1000, downloaded: true });
+    assert.equal(estimates, 1);
+    navigator.storage.estimate = async () => {
+      estimates += 1;
+      return { quota: 10_000, usage: 10_000 };
+    };
+    assert.deepEqual(await bridge.prefetchImageModel(MODEL), { url: MODEL, bytes: 1000, downloaded: false });
+    assert.equal(estimates, 1);
+    assert.equal(state.fetches.length, 1);
+  } finally {
+    await bridge.dispose();
+  }
+});
+
+const unavailableEstimate = async () => { throw new Error('unavailable'); };
+for (const [label, estimate] of [
+  ['missing', undefined],
+  ['rejecting', unavailableEstimate],
+  ['non-finite', async () => ({ quota: 0, usage: Infinity })],
+  ['negative', async () => ({ quota: -1, usage: 0 })],
+]) {
+  test(`prefetch proceeds with a ${label} quota estimate`, async () => {
+    navigator.storage.estimate = estimate;
+    const bridge = newBridge();
+    try {
+      assert.deepEqual(await bridge.prefetchImageModel(MODEL), { url: MODEL, bytes: 1000, downloaded: true });
+    } finally {
+      await bridge.dispose();
+    }
+  });
+}
+
+for (const [label, headers] of [
+  ['missing content length', {}],
+  ['encoded content', { 'content-encoding': 'gzip', 'content-length': '200' }],
+]) {
+  test(`prefetch skips the quota estimate for ${label}`, async () => {
+    let estimates = 0;
+    navigator.storage.estimate = async () => {
+      estimates += 1;
+      return { quota: 0, usage: 0 };
+    };
+    setGlobal('fetch', async () => new Response(MODEL_BYTES, { headers }));
+    const bridge = newBridge();
+    try {
+      assert.deepEqual(await bridge.prefetchImageModel(MODEL), { url: MODEL, bytes: 1000, downloaded: true });
+      assert.equal(estimates, 0);
+    } finally {
+      await bridge.dispose();
+    }
+  });
+}
+
+test('prefetch aborts while awaiting the preflight quota estimate', async () => {
+  const controller = new AbortController();
+  const cancellations = trackDownloadBody();
+  const fetch = globalThis.fetch;
+  let workerSignal;
+  setGlobal('fetch', async (url, { signal }) => {
+    workerSignal = signal;
+    return fetch(url);
+  });
+  navigator.storage.estimate = async () => {
+    const aborted = new Promise((resolve) => workerSignal.addEventListener('abort', resolve, { once: true }));
+    controller.abort();
+    await aborted;
+    return { quota: 0, usage: 0 };
+  };
+  let writes = 0;
+  state.opfsWriteResult = () => { writes += 1; };
+  const bridge = newBridge();
+  try {
+    const error = await rejection(bridge.prefetchImageModel(MODEL, { signal: controller.signal }));
+    assert.equal(error.name, 'AbortError');
+    assert.equal(cancellations(), 1);
+    assert.equal(writes, 0);
+    assert.equal(state.root.entries.size, 0);
+    assert.equal(state.locks.held.size, 0);
+  } finally {
+    await bridge.dispose();
+  }
+});
+
+test('Chromium image prefetch cancels the response body on a write-time quota exception', async () => {
+  navigator.userAgent = 'Chrome/141.0.0.0';
+  navigator.storage.estimate = async () => ({ quota: 10_737_418_240, usage: 0 });
+  const cancellations = trackDownloadBody();
+  let attempts = 0;
+  state.opfsWriteResult = () => {
+    attempts += 1;
+    throw new DOMException('No space available for this operation', 'QuotaExceededError');
+  };
   const bridge = newBridge();
   try {
     const error = await rejection(bridge.prefetchImageModel(MODEL));
-    assert.equal(error.code, 'DOWNLOAD_FAILED');
+    assert.equal(attempts, 1);
+    assert.equal(error.code, 'STORAGE_QUOTA_EXCEEDED');
     assert.match(error.message, /OPFS model storage ran out of space/);
-    assert.equal(cancellations, 1);
+    assert.match(error.message, /Free site storage or retry in a regular browser profile/);
+    assert.doesNotMatch(error.message, /No space available for this operation/);
+    assert.equal(cancellations(), 1);
+    const cache = state.root.entries.get('llamadart-model-cache-v1');
+    assert.equal(cache.entries.get('files').entries.size, 0);
+    assert.equal(state.locks.held.size, 0);
   } finally {
     await bridge.dispose();
   }
@@ -475,14 +608,14 @@ for (const [label, estimate, failWrite, failedAttempts] of [
   ['a quota exception', ampleQuota, failQuota, 1],
   ['a wrapped no-space result with insufficient quota', async () => ({ quota: 10_000, usage: 9_001 }), wrappedNoSpace, 1],
   ['a wrapped no-space result without a quota estimate', undefined, wrappedNoSpace, 1],
-  ['a wrapped no-space result when the quota estimate rejects', async () => { throw new Error('unavailable'); }, wrappedNoSpace, 1],
+  ['a wrapped no-space result when the quota estimate rejects', unavailableEstimate, wrappedNoSpace, 1],
   ['a wrapped no-space result that persists through the retry limit', ampleQuota, wrappedNoSpace, 3],
 ]) {
   test(`prefetch reports ${label} and allows a clean retry`, async () => {
     navigator.userAgent = 'Chrome/141.0.0.0';
-    navigator.storage.estimate = estimate;
     const bridge = newBridge();
     let attempts = 0;
+    navigator.storage.estimate = estimate && (async () => attempts === 0 ? ampleQuota() : estimate());
     state.opfsWriteResult = () => {
       attempts += 1;
       if (attempts <= failedAttempts) return failWrite();
@@ -490,7 +623,7 @@ for (const [label, estimate, failWrite, failedAttempts] of [
     try {
       const error = await rejection(bridge.prefetchImageModel(MODEL));
       assert.equal(attempts, failedAttempts);
-      assert.equal(error.code, 'DOWNLOAD_FAILED');
+      assert.equal(error.code, 'STORAGE_QUOTA_EXCEEDED');
       assert.match(error.message, /OPFS model storage ran out of space/);
       assert.match(error.message, /Free site storage or retry in a regular browser profile/);
       assert.doesNotMatch(error.message, /browser-private diagnostic/);
@@ -499,6 +632,7 @@ for (const [label, estimate, failWrite, failedAttempts] of [
       assert.equal(cache.entries.get('files').entries.size, 0);
       assert.equal(state.locks.held.size, 0);
 
+      navigator.storage.estimate = ampleQuota;
       assert.deepEqual(await bridge.prefetchImageModel(MODEL), { url: MODEL, bytes: 1000, downloaded: true });
     } finally {
       await bridge.dispose();

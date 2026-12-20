@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Check available OPFS space before prefetching image models of known size and report `STORAGE_QUOTA_EXCEEDED` for preflight and write-time quota failures. The image smoke uses a temporary disk-backed Chromium profile and clears OPFS between SDXS and SD-Turbo (#425).
+
 ## v0.1.111 - 2026-12-18
 
 - Build the llama.cpp WebGPU cores with v1.2.0, including Wuffs image decoding (#467).

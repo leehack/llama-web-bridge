@@ -112,13 +112,14 @@ export function psnr(reference, pixels) {
   return mse === 0 ? Infinity : 10 * Math.log10((255 * 255) / mse);
 }
 
-async function withPage(webRoot, launchArgs, timeoutMs, run) {
-  const { chromium } = await import('playwright');
+export async function withPage(webRoot, launchArgs, timeoutMs, run, { launchPersistentContext } = {}) {
+  const launch = launchPersistentContext
+    ?? (async (profileDir, options) => (await import('playwright')).chromium.launchPersistentContext(profileDir, options));
   const requests = [];
-  return withServer(webRoot, async (url) => {
-    const browser = await chromium.launch({ args: launchArgs });
+  return withTempDir('image-smoke-profile-', (profileDir) => withServer(webRoot, async (url) => {
+    const context = await launch(profileDir, { args: launchArgs });
     try {
-      const page = await browser.newPage();
+      const page = context.pages()[0] ?? await context.newPage();
       page.setDefaultTimeout(timeoutMs);
       const consoleLines = [];
       page.on('console', (message) => consoleLines.push(`${message.type()}: ${message.text()}`));
@@ -132,9 +133,16 @@ async function withPage(webRoot, launchArgs, timeoutMs, run) {
         throw error;
       }
     } finally {
-      await browser.close();
+      await context.close();
     }
-  }, { onRequest: (req) => requests.push(req.url) });
+  }, { onRequest: (req) => requests.push(req.url) }));
+}
+
+export async function clearOriginOpfs(page) {
+  await page.evaluate(async () => {
+    const root = await navigator.storage.getDirectory();
+    for await (const name of root.keys()) await root.removeEntry(name, { recursive: true });
+  });
 }
 
 const coreRequests = (requests) => requests.filter((url) => /\/sd_webgpu_core\./.test(url));
@@ -277,6 +285,7 @@ async function gpuCases(webRoot, { timeoutMs, minPsnr, references, outDir }) {
     const first = await check('sdxs', sdxs.image, references.sdxs);
     const reloaded = await check('sdxs-reloaded', sdxs.reloaded, references.sdxs);
     ensure(first.pixels.equals(reloaded.pixels), 'a reload from OPFS reproduces the same pixels');
+    await clearOriginOpfs(page);
 
     const turbo = await page.evaluate(async ({ prompt, fullVae }) => {
       await bridge.prefetchImageModel('/models/sd_turbo.gguf');
