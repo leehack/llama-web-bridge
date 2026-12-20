@@ -13,7 +13,7 @@ const coreSource = readNativeCoreSource();
 const NO_SPECULATIVE = NO_COMPLETION_CAPABILITIES.speculativeDecoding;
 const OLD_SAMPLING_SHAPE = {
   typicalP: false, topNSigma: false, xtc: false, dynatemp: false,
-  mirostat: false, dry: false, logitBias: false,
+  mirostat: false, dry: false, logitBias: false, topLogprobs: false,
 };
 const CONTROL_CAPS = { mirostat: true, dry: true, logitBias: true };
 const SUPPORTED = {
@@ -87,6 +87,7 @@ function coreCapabilityJson() {
     ...Object.fromEntries(Object.keys({ ...SHAPE_CAPS, ...CONTROL_CAPS }).map((name) =>
       [name, body.includes(String.raw`\"${name}\":true`)])),
     ignoreEos: body.includes(String.raw`\"ignoreEos\":true`),
+    topLogprobs: body.includes(String.raw`\"topLogprobs\":true`),
     minP: true,
     thinkingBudget: true,
     thinkingBudgetPauseGrammar: true,
@@ -538,6 +539,7 @@ const CASES = [
       ...SUPPORTED,
       ...SHAPE_CAPS,
       ...CONTROL_CAPS,
+      topLogprobs: true,
       speculativeDecoding: Object.fromEntries(
         SPECULATIVE_DECODING_STRATEGIES.map((name) => [name, name.startsWith('ngram-')]),
       ),
@@ -549,6 +551,8 @@ const CASES = [
     core[`_${SHAPE_SETTER}`] = () => {};
     core._llamadart_webgpu_set_next_sampler_controls = () => {};
     core._llamadart_webgpu_add_next_logit_bias = () => {};
+    core._llamadart_webgpu_set_next_top_logprobs = () => {};
+    core._llamadart_webgpu_last_token_logprobs_json = () => {};
     assert.deepEqual(await bridge.getCompletionCapabilities(), expected);
   }],
 

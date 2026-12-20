@@ -19,7 +19,7 @@ import {
   serializeWorkerError,
   snapshotBridgeState,
 } from './worker_protocol.ts';
-import type { WorkerBridgeConfig, WorkerRequest } from './worker_protocol.ts';
+import type { WorkerBridgeConfig, WorkerRequest, WorkerTokenLogprobsPayload } from './worker_protocol.ts';
 import type {
   CompletionOptions,
   CompletionUsage,
@@ -32,6 +32,7 @@ import type {
   LoraAdapterLoadOptions,
   MultimodalProjectorLoadOptions,
   TextToSpeechOptions,
+  TokenLogprobs,
 } from './llama_webgpu_bridge.d.ts';
 import { keepPublicName } from './internal/public_name.ts';
 
@@ -122,6 +123,7 @@ export function installBridgeWorkerHost() {
         self.postMessage({
           type: 'ready',
           supportsIncrementalAudio: true,
+          supportsTokenLogprobs: true,
           supportsJsBackedModelStaging: true,
           supportsCorePreflight: true,
           supportsCallerModelSource: true,
@@ -232,6 +234,7 @@ export function installBridgeWorkerHost() {
         const shouldEmitCurrentText = options.emitCurrentTextOnToken === true;
 
         let pendingPieceText = '';
+        let pendingLogprobs: TokenLogprobs[] = [];
         let pendingPieceBytes: Uint8Array[] = [];
         let pendingPieceByteLength = 0;
         let pendingPieceCharLength = 0;
@@ -241,11 +244,20 @@ export function installBridgeWorkerHost() {
         let pendingCurrentText = '';
         let flushTimer: ReturnType<typeof setTimeout> | null = null;
 
+        const flushLogprobsPayload = () => {
+          if (pendingLogprobs.length > 0) {
+            const payload: WorkerTokenLogprobsPayload = { entries: pendingLogprobs };
+            self.postMessage({ type: 'event', id, event: 'token-logprobs', payload });
+            pendingLogprobs = [];
+          }
+        };
+
         const flushTokenTextPayload = () => {
           if (pendingPieceText.length === 0) {
             return;
           }
 
+          flushLogprobsPayload();
           self.postMessage({
             type: 'event',
             id,
@@ -271,6 +283,7 @@ export function installBridgeWorkerHost() {
             offset += chunk.byteLength;
           }
 
+          flushLogprobsPayload();
           self.postMessage({
             type: 'event',
             id,
@@ -287,6 +300,7 @@ export function installBridgeWorkerHost() {
         };
 
         const flushTokenPayload = () => {
+          flushLogprobsPayload();
           if (tokenEventEncoding === 'text') {
             flushTokenTextPayload();
             return;
@@ -304,6 +318,17 @@ export function installBridgeWorkerHost() {
             flushTokenPayload();
           }, tokenEventFlushMs);
         };
+
+        if (options.topLogprobs != null) {
+          options.onTokenLogprobs = (entries) => {
+            pendingLogprobs.push(...entries);
+            if (tokenEventFlushMs > 0) {
+              scheduleTokenFlush();
+            } else {
+              flushLogprobsPayload();
+            }
+          };
+        }
 
         options.onToken = (piece: unknown, currentText: unknown) => {
           if (tokenEventEncoding === 'text') {

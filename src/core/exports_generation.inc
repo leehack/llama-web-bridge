@@ -169,6 +169,14 @@ EMSCRIPTEN_KEEPALIVE void llamadart_webgpu_set_next_ignore_eos() {
   g_next_ignore_eos = true;
 }
 
+EMSCRIPTEN_KEEPALIVE void llamadart_webgpu_set_next_top_logprobs(int32_t top_k) {
+  g_next_top_logprobs = top_k;
+}
+
+EMSCRIPTEN_KEEPALIVE const char * llamadart_webgpu_last_token_logprobs_json() {
+  return g_last_token_logprobs_json.c_str();
+}
+
 // A separate one-shot setter keeps existing begin-generation exports compatible.
 EMSCRIPTEN_KEEPALIVE void llamadart_webgpu_set_next_sampling_shape(
     float typical_p,
@@ -281,7 +289,7 @@ EMSCRIPTEN_KEEPALIVE const char * llamadart_webgpu_completion_capabilities_json(
       "\"thinkingBudgetPauseGrammar\":true,\"thinkingBudgetMultiEnd\":true,"
       "\"penaltyPromptTokens\":true,\"penaltyPromptTokensWithGrammar\":true,\"lazyGrammar\":true,"
       "\"ignoreEos\":true,\"typicalP\":true,\"topNSigma\":true,\"xtc\":true,\"dynatemp\":true,"
-      "\"mirostat\":true,\"dry\":true,\"logitBias\":true,"
+      "\"mirostat\":true,\"dry\":true,\"logitBias\":true,\"topLogprobs\":true,"
       "\"speculativeDecoding\":{";
   bool first = true;
   for (const auto & strategy : strategies) {

@@ -44,7 +44,9 @@ prompt and for an extended one. Token bytes must decode like \`\`detokenize\`\`,
 and a greedy one-token completion must pick a top-scoring token. A cancel
 issued while idle must not abort the next score. Out-of-range
 and empty requests must reject with stable messages and leave the runtime
-usable, and the worker runtime must still own the model afterwards.`;
+usable, and the worker runtime must still own the model afterwards.
+Streaming logprobs must match the raw scores before grammar and sampling,
+arrive before token text, and recover after a cancelled completion.`;
 
 const MODEL_FILENAME = 'next-token-scores-smoke-model.gguf';
 const PROMPT = 'The quick brown fox jumps over the lazy';
@@ -192,6 +194,107 @@ export function renderHarness(nCtx, memoryModes) {
           \`greedy completion \${JSON.stringify(completion)} is not a top-scoring token\`,
         );
 
+        const capabilities = await bridge.getCompletionCapabilities();
+        check(LlamaWebGpuBridge.supportsTokenLogprobs === true && capabilities.topLogprobs === true,
+          'loaded runtime must support streaming token logprobs');
+        const forcedText = completion === '!' ? '?' : '!';
+        const streamed = [];
+        for (const count of [0, 3]) {
+          const entries = [];
+          const forced = count > 0;
+          const text = await bridge.createCompletion(config.prompt, {
+            nPredict: forced ? 4 : 1,
+            temp: 0,
+            grammar: forced ? 'root ::= ' + JSON.stringify(forcedText) : undefined,
+            topLogprobs: count,
+            tokenEventFlushMs: 20,
+            tokenEventEncoding: 'text',
+            onTokenLogprobs: (batch) => entries.push(...batch),
+            onToken: () => check(entries.length > 0, 'token text arrived before its logprobs'),
+          });
+          check(text === (forced ? forcedText : completion), \`topLogprobs \${count}: unexpected text \${JSON.stringify(text)}\`);
+          check(entries.length === 1, \`topLogprobs \${count}: expected one entry (excluding EOG), got \${entries.length}\`);
+          if (entries.length !== 1) continue;
+          const { sampled, top } = entries[0];
+          const ids = top.map((entry) => entry.token);
+          check(JSON.stringify(ids) === JSON.stringify(first.top.slice(0, count).map((entry) => entry.token)),
+            \`topLogprobs \${count}: top IDs differ from the raw distribution\`);
+          check(sampled.bytes instanceof Uint8Array && decode(sampled.bytes) === text,
+            'sampled bytes differ from streamed text');
+          const reference = await bridge.scoreNextToken(config.prompt, {
+            candidates: [sampled.token],
+            reusePromptPrefix: false,
+          });
+          compareScores(\`topLogprobs \${count} sampled\`, reference.candidates, [sampled]);
+          compareScores(\`topLogprobs \${count} alternatives\`, first.top.slice(0, count), top);
+          streamed.push({ count, text, sampled: [sampled.token, sampled.logprob], top: ids });
+        }
+
+        const abort = new AbortController();
+        let abortedTokens = 0;
+        let abortError = null;
+        try {
+          await bridge.createCompletion(config.prompt, {
+            nPredict: 32,
+            temp: 0,
+            grammar: 'root ::= ' + JSON.stringify('x '.repeat(64)),
+            topLogprobs: 0,
+            signal: abort.signal,
+            onTokenLogprobs(batch) {
+              abortedTokens += batch.length;
+              abort.abort();
+            },
+          });
+        } catch (error) {
+          abortError = error.name;
+        }
+        check(abortedTokens > 0 && abortedTokens < 32, \`abort delivered \${abortedTokens} logprob entries\`);
+        check(abortError === (runtimeMode === 'worker' ? 'AbortError' : null),
+          \`unexpected abort result \${abortError}\`);
+        let recoveredTokens = 0;
+        const recovered = await bridge.createCompletion(config.prompt, {
+          nPredict: 1,
+          temp: 0,
+          topLogprobs: 0,
+          onTokenLogprobs: (batch) => { recoveredTokens += batch.length; },
+        });
+        check(recovered === completion && recoveredTokens === 1, 'completion after abort did not recover');
+
+        for (const [options, expected] of [
+          [{ topLogprobs: -1 }, 'must be an integer from 0 to 20'],
+          [{ topLogprobs: 21 }, 'must be an integer from 0 to 20'],
+          [{ topLogprobs: 0, speculativeDecoding: { strategies: ['ngram-simple'] } }, 'cannot be combined with speculativeDecoding'],
+        ]) {
+          let error = null;
+          try {
+            await bridge.createCompletion(config.prompt, options);
+          } catch (caught) {
+            error = errorText(caught);
+          }
+          check(error?.includes(expected), \`topLogprobs: expected \${expected}, got \${error}\`);
+        }
+
+        if (runtimeMode === 'direct') {
+          // Bypass the option resolver to exercise the defense in the core ABI.
+          const core = bridge._runtime._core;
+          const setSpeculative = core.ccall('llamadart_webgpu_set_next_speculative', 'number',
+            ['string', ...Array(10).fill('number'), 'string', 'string', 'number'],
+            ['ngram-simple', 4, 1, 0, 0, 3, 3, 1, 0, 0, 0, null, null, 1]);
+          check(setSpeculative === 0, 'native speculative request was not staged');
+          core.ccall('llamadart_webgpu_set_next_top_logprobs', null, ['number'], [0]);
+          let error = null;
+          try {
+            await bridge.createCompletion(config.prompt, { nPredict: 1, temp: 0 });
+          } catch (caught) {
+            error = errorText(caught);
+          }
+          check(error?.includes('topLogprobs cannot be combined with speculativeDecoding'),
+            \`native speculative guard did not reject: \${error}\`);
+          await bridge.createCompletion(config.prompt, { nPredict: 1, temp: 0 });
+          check(core.ccall('llamadart_webgpu_last_token_logprobs_json', 'string', [], []) === '',
+            'native logprobs request leaked past the rejected generation');
+        }
+
         const errors = {};
         for (const [name, options, expected] of [
           ['out-of-vocabulary candidate', { candidates: [0x7fffffff] }, config.outOfVocabularyError],
@@ -220,6 +323,8 @@ export function renderHarness(nCtx, memoryModes) {
           top: first.top.map((entry) => [entry.token, entry.logprob]),
           promptTokens: [first.promptTokens, extended.promptTokens],
           completion,
+          streamed,
+          abortedTokens,
           execution: metadata['llamadart.webgpu.execution'] || null,
           coreVariant: metadata['llamadart.webgpu.core_variant'] || null,
           workerFallbackReason: metadata['llamadart.webgpu.worker_fallback_reason'] || null,

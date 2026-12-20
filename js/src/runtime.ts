@@ -118,7 +118,7 @@ import { ExternalReadRetry, externalReadFailure, openCachedExternalModel } from 
 import type { ExternalModelReader } from './internal/external_model_reader.ts';
 import { createOpfsModelDownload, evictOpfsModel, hasOpfsModel, OpfsWriteError } from './internal/opfs_model_store.ts';
 import type { OpfsModelDownload } from './internal/opfs_model_store.ts';
-import { nextTokenCandidateIds, scoredTokensFrom } from './internal/next_token_scores.ts';
+import { nextTokenCandidateIds, scoredTokensFrom, tokenLogprobsFrom } from './internal/next_token_scores.ts';
 import { REMOTE_FETCH_CANCEL_UNAVAILABLE_NOTE } from './internal/remote_fetch.ts';
 import {
   parseBooleanFlag,
@@ -5743,6 +5743,10 @@ export class LlamaWebGpuBridgeRuntime {
     if (typeof core._llamadart_webgpu_set_next_ignore_eos !== 'function') {
       capabilities.ignoreEos = false;
     }
+    if (typeof core._llamadart_webgpu_set_next_top_logprobs !== 'function'
+        || typeof core._llamadart_webgpu_last_token_logprobs_json !== 'function') {
+      capabilities.topLogprobs = false;
+    }
     if (typeof core._llamadart_webgpu_set_next_sampling_shape !== 'function') {
       capabilities.typicalP = false;
       capabilities.topNSigma = false;
@@ -5765,6 +5769,8 @@ export class LlamaWebGpuBridgeRuntime {
     }
     const sampling = resolveCompletionSamplingOptions(options);
     requireCompletionCapabilities(sampling, this.getCompletionCapabilities());
+    const onTokenLogprobs = options.onTokenLogprobs;
+    const streamTopLogprobs = sampling.topLogprobs != null && typeof onTokenLogprobs === 'function';
     const budget = sampling.thinkingBudget;
     const naturalEndTags = budget?.naturalEndTags;
     const input = this._coreText(
@@ -5841,6 +5847,9 @@ export class LlamaWebGpuBridgeRuntime {
       }
       for (const [token, bias] of sampling.logitBias) {
         this._core!.ccall('llamadart_webgpu_add_next_logit_bias', null, ['number', 'number'], [token, bias]);
+      }
+      if (streamTopLogprobs) {
+        this._core!.ccall('llamadart_webgpu_set_next_top_logprobs', null, ['number'], [sampling.topLogprobs]);
       }
       const beginRc = Number(
         await this._core!.ccall(
@@ -5926,6 +5935,14 @@ export class LlamaWebGpuBridgeRuntime {
         return delta;
       };
       let finishReason: CompletionFinishReason = 'length';
+      const emitPendingLogprobs = () => {
+        if (streamTopLogprobs) {
+          const raw = this._core!.ccall('llamadart_webgpu_last_token_logprobs_json', 'string', [], []);
+          if (raw) {
+            onTokenLogprobs([tokenLogprobsFrom(JSON.parse(raw))]);
+          }
+        }
+      };
 
       while (generated < nPredict) {
         if (this._abortRequested || options.signal?.aborted) {
@@ -5943,6 +5960,7 @@ export class LlamaWebGpuBridgeRuntime {
           ),
         );
         if (stepRc === 0) {
+          emitPendingLogprobs();
           finishReason = this._abortRequested || options.signal?.aborted
             ? 'cancelled'
             : 'stop';
@@ -5953,6 +5971,7 @@ export class LlamaWebGpuBridgeRuntime {
           const stepErrorText = this._coreErrorMessage('Generation step failed', stepRc);
 
           if (generated > 0 && this._isContextLimitGenerationError(stepErrorText)) {
+            emitPendingLogprobs();
             this._runtimeNotes.push('generation_stopped_context_limit');
             this._emitLogger(
               'warn',
@@ -5989,6 +6008,7 @@ export class LlamaWebGpuBridgeRuntime {
         }
 
         generated += 1;
+        emitPendingLogprobs();
         const deltaText = readOutputDelta(false);
         if (deltaText.length > 0) {
           firstTokenAt ??= performance.now();

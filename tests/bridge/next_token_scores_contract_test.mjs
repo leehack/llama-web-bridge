@@ -41,6 +41,9 @@ int main() {
   const std::vector<float> infinite = {inf, 0.0f};
   const double infinite_sum = log_sum_exp(infinite.data(), 2);
   std::cout << serialize_next_token_scores_json(candidates, top, 7) << "\n"
+            << serialize_token_logprobs_json(candidates[1], {candidates[0], candidates[2]}) << "\n"
+            << serialize_token_logprobs_json(candidates[2], {}) << "\n"
+            << top_token_ids(logits.data(), n, 1)[0] << " "
             << top_token_ids(logits.data(), n, 0).size() << " "
             << top_token_ids(logits.data(), n, 99).size() << " "
             << json_logprob(log_sum_exp(dead.data(), 2)) << " "
@@ -64,7 +67,8 @@ try {
     executablePath,
   ], { stdio: 'inherit' });
 
-  const [json, counts] = execFileSync(executablePath, { encoding: 'utf8' }).trim().split('\n');
+  const [json, recorded, sampledOnly, counts] =
+    execFileSync(executablePath, { encoding: 'utf8' }).trim().split('\n');
   const scores = JSON.parse(json);
   const logSum = Math.log(2 * Math.exp(2) + Math.exp(1));
 
@@ -80,10 +84,15 @@ try {
   assert.ok(Math.abs(total - 1) < 1e-12, `finite probabilities sum to 1, got ${total}`);
 
   assert.equal(scores.promptTokens, 7);
+  assert.deepEqual(JSON.parse(recorded), {
+    sampled: scores.candidates[1],
+    top: [scores.candidates[0], scores.candidates[2]],
+  });
+  assert.deepEqual(JSON.parse(sampledOnly), { sampled: scores.candidates[2], top: [] });
   assert.equal(
     counts,
-    '0 5 null null null',
-    'topK clamps to the vocabulary; all-dead and infinite logits give null',
+    '0 0 5 null null null',
+    'topK keeps the lower id at the cutoff and clamps; non-finite results serialize as null',
   );
 } finally {
   rmSync(temporaryDir, { recursive: true, force: true });
