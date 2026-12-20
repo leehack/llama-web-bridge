@@ -51,6 +51,7 @@ export type ImageGenerationErrorCode =
   | 'MODEL_LOAD_FAILED'
   | 'GENERATION_FAILED'
   | 'DOWNLOAD_FAILED'
+  | 'STORAGE_QUOTA_EXCEEDED'
   | 'BUSY'
   | 'WORKER_FAILED'
   | 'DISPOSED';

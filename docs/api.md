@@ -2181,12 +2181,19 @@ leaves nothing stored. A failed request, a truncated body or a second
 download of the same URL in progress rejects with `DOWNLOAD_FAILED`. Needs
 only a Worker and OPFS.
 
-Chromium 141 can report a transient no-space write result (`0xfffffff8`) in
-private browsing. When the browser estimates enough quota for the chunk,
-prefetch retries the same write at most twice with a short delay. If the
-estimate is unavailable or too low, both retries fail, or the browser throws
-`QuotaExceededError`, prefetch reports `DOWNLOAD_FAILED` with an
-out-of-space diagnostic.
+With a known `Content-Length` and identity encoding, prefetch calls
+`navigator.storage.estimate()` before creating the OPFS download. If the
+estimated remaining space is smaller than the file, prefetch cancels the
+response body and rejects with `STORAGE_QUOTA_EXCEEDED`. If the estimate is
+unavailable, the download proceeds.
+
+A write-time `QuotaExceededError` rejects immediately with
+`STORAGE_QUOTA_EXCEEDED`. Chromium 141 can also return a transient no-space
+write result (`0xfffffff8`). When the estimate covers the chunk, prefetch
+retries that write at most twice with a short delay. An unavailable or
+insufficient estimate or exhausted retries produces the same error code.
+Chromium reports a static quota of usage plus 10 GiB in private browsing,
+so a lower enforced limit can surface only at write time.
 
 ### `imageModelSize(url)` and `readImageModelRange(url, offset, length)`
 
@@ -2239,9 +2246,9 @@ is still starting; pending calls and later calls, including
 Every refusal above is an `ImageGenerationError` with a `code`
 (`UNSUPPORTED`, `MODEL_NOT_PREFETCHED`, `MODEL_ALREADY_LOADED`,
 `NO_MODEL_LOADED`, `MODEL_LOAD_FAILED`, `GENERATION_FAILED`,
-`DOWNLOAD_FAILED`, `BUSY`, `WORKER_FAILED`, `DISPOSED`) and, for
-`UNSUPPORTED`, `unsupportedReasons`. `WORKER_FAILED` means the worker or its
-core failed: the bridge terminates that worker, and the next call starts a
-fresh one, so the model must be loaded again. Invalid arguments reject with
-`TypeError` or `RangeError` before anything reaches the worker; cancellation
-is an `AbortError`.
+`DOWNLOAD_FAILED`, `STORAGE_QUOTA_EXCEEDED`, `BUSY`, `WORKER_FAILED`,
+`DISPOSED`) and, for `UNSUPPORTED`, `unsupportedReasons`.
+`WORKER_FAILED` means the worker or its core failed: the bridge terminates
+that worker, and the next call starts a fresh one, so the model must be
+loaded again. Invalid arguments reject with `TypeError` or `RangeError`
+before anything reaches the worker; cancellation is an `AbortError`.

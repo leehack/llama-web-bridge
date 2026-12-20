@@ -35,15 +35,22 @@ const DOWNLOAD_PROGRESS_MS = 100;
 const OPFS_WRITE_RETRIES = 2;
 const OPFS_RETRY_BACKOFF_MS = 25;
 
-async function hasOpfsWriteQuota(bytes: number): Promise<boolean> {
+async function estimateOpfsAvailableBytes(): Promise<number | null> {
   try {
     const { quota, usage } = await navigator.storage.estimate?.() ?? {};
-    return typeof quota === 'number' && Number.isFinite(quota)
-      && typeof usage === 'number' && Number.isFinite(usage) && usage >= 0
-      && quota - usage >= bytes;
+    if (typeof quota !== 'number' || !Number.isFinite(quota) || quota < 0
+        || typeof usage !== 'number' || !Number.isFinite(usage) || usage < 0) {
+      return null;
+    }
+    return quota - usage;
   } catch (_) {
-    return false;
+    return null;
   }
+}
+
+async function hasOpfsWriteQuota(bytes: number): Promise<boolean> {
+  const available = await estimateOpfsAvailableBytes();
+  return available !== null && available >= bytes;
 }
 
 type CcallType = 'number' | 'string' | null;
@@ -245,6 +252,21 @@ export function createImageWorkerHost(post: Post): (message: ImageWorkerRequest)
     const announced = Number(response.headers.get('content-length'));
     const total = (!encoding || encoding === 'identity') && Number.isSafeInteger(announced) && announced > 0 ? announced : null;
 
+    if (total !== null) {
+      const available = await estimateOpfsAvailableBytes();
+      if (signal.aborted) {
+        void response.body.cancel().catch(() => {});
+        throwIfAborted(signal, 'Image model download was cancelled.');
+      }
+      if (available !== null && available < total) {
+        void response.body.cancel().catch(() => {});
+        throw new ImageGenerationError(
+          'STORAGE_QUOTA_EXCEEDED',
+          `OPFS model storage does not have enough space for this image model (needs ${total} bytes, browser estimates ${Math.max(0, Math.floor(available))} bytes available). Free site storage or retry in a regular browser profile if using private browsing.`,
+        );
+      }
+    }
+
     const download = await createOpfsModelDownload(cacheName, url, signal);
     if (!download) {
       void response.body.cancel().catch(() => {});
@@ -294,6 +316,9 @@ export function createImageWorkerHost(post: Post): (message: ImageWorkerRequest)
       void reader?.cancel().catch(() => {});
       throwIfAborted(signal, 'Image model download was cancelled.');
       if (error instanceof ImageGenerationError) throw error;
+      if (error instanceof OpfsWriteError && error.reason !== 'write-failed') {
+        throw new ImageGenerationError('STORAGE_QUOTA_EXCEEDED', `The image model download failed: ${error.message}`);
+      }
       throw new ImageGenerationError('DOWNLOAD_FAILED', `The image model download failed: ${serializeImageError(error).message}`);
     } finally {
       await download.dispose();

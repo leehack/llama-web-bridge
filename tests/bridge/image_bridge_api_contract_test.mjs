@@ -120,6 +120,7 @@ export const image: Promise<GeneratedImage> = bridge.generateImage(
 export const bytes: Promise<Uint8Array> = bridge.readImageModelRange('/m.gguf', 0, 4);
 export const size: Promise<number | null> = bridge.imageModelSize('/m.gguf');
 export const error = new ImageGenerationError('UNSUPPORTED', 'no', ['WEBGPU_UNAVAILABLE']);
+export const quotaError = new ImageGenerationError('STORAGE_QUOTA_EXCEEDED', 'out of space');
 bridge.cancelImageGeneration();
 // @ts-expect-error the request needs a prompt.
 bridge.generateImage({ seed: 1 });
