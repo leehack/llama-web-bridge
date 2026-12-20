@@ -8,11 +8,15 @@ export const MODEL_UNLOADED_AFTER_CORE_ABORT_MESSAGE =
   'The native core aborted and was replaced, which unloaded the model. Call loadModelFromUrl again.';
 
 export class ModelUnloadedError extends Error {
-  readonly code = MODEL_UNLOADED_AFTER_CORE_ABORT;
+  declare readonly code: 'MODEL_UNLOADED_AFTER_CORE_ABORT' | 'MODEL_UNLOADED_AFTER_WORKER_FALLBACK';
 
-  constructor(message = MODEL_UNLOADED_AFTER_CORE_ABORT_MESSAGE) {
-    super(message);
+  constructor(
+    message = MODEL_UNLOADED_AFTER_CORE_ABORT_MESSAGE,
+    options?: ErrorOptions & { code?: 'MODEL_UNLOADED_AFTER_WORKER_FALLBACK' },
+  ) {
+    super(message, options);
     this.name = 'ModelUnloadedError';
+    this.code = options?.code ?? MODEL_UNLOADED_AFTER_CORE_ABORT;
   }
 }
 

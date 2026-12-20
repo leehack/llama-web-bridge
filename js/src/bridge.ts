@@ -20,7 +20,7 @@ import {
   withDecisionErrorCode,
 } from './internal/decision.ts';
 import { ModelUnloadedError } from './internal/core_guard.ts';
-import { CoreAssetError } from './internal/core_preflight.ts';
+import { CoreAssetError, createCoreAssetUrlRedactor } from './internal/core_preflight.ts';
 import { projectorMetadata, readSharedCoreState } from './internal/shared_core_state.ts';
 import type { SharedCoreSnapshot } from './internal/shared_core_state.ts';
 import { SingleThreadCoreError } from './internal/isolation.ts';
@@ -248,6 +248,7 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
   declare _retiredWorkerProxies: WeakSet<object>;
   declare _workerStartBlocked: BlobWorkerBlockReason | null;
   declare _workerFallbackReason: string | null;
+  declare private _streamRecovery: { media: boolean; cpuWorker: boolean; error: unknown } | undefined;
   declare _metadata: ModelMetadata;
   declare _contextSize: number;
   declare _sharedCoreGeneration: number;
@@ -410,7 +411,7 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
     }
     this._runtime = replacement;
     this._sharedCoreGeneration = 0;
-    if (!this._workerProxy) {
+    if (!this._workerProxy && !this._streamRecovery) {
       this._forgetLoadedModel();
       this._modelUnloadedAfterCoreAbort = true;
       this._captureDirectRuntimeState();
@@ -766,6 +767,11 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
       operation.state = 'running';
       let operationFailed = false;
       try {
+        if (this._streamRecovery && operation.kind !== 'dispose' && operation.kind !== 'load-model') {
+          await this._rebuildAfterWorkerStreamFailure();
+          if (this._disposed) throw bridgeDisposedError();
+          this._throwIfOperationCancelled(undefined, options.abortMessage);
+        }
         if (
           this._modelUnloadedAfterCoreAbort === true
           && MODEL_OPERATION_KINDS.has(operation.kind)
@@ -1487,6 +1493,8 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
     await this._waitForWorkerDisposal();
     this._throwIfDisposed();
 
+    const streamRecovery = this._streamRecovery;
+    if (streamRecovery && this._disposed) throw bridgeDisposedError();
     if (!this._runtime) {
       this._runtime = this._createRuntime();
     }
@@ -1497,7 +1505,7 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
     }
 
     const forceReloadRequested = options?._llamadartForceRuntimeReload === true;
-    const mediaPartsRequested = this._hasMediaParts(options);
+    const mediaPartsRequested = streamRecovery?.media ?? this._hasMediaParts(options);
     const textToSpeechRequested = options?._llamadartTextToSpeech === true;
     const multimodalRuntimeRequired = mediaPartsRequested || textToSpeechRequested;
     const shouldEnsureMultimodalInRuntime =
@@ -1519,6 +1527,7 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
     try {
       if (
         Number(this._runtime?._modelBytes) > 0
+        && !streamRecovery
         && !forceReloadRequested
         && !shouldUseCpuMultimodalFallback
       ) {
@@ -1554,7 +1563,8 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
       if (recoverySignal) {
         loadOptions.signal = recoverySignal;
       }
-      if (shouldUseCpuMultimodalFallback) {
+      if (streamRecovery) throwIfAborted(recoverySignal);
+      if (shouldUseCpuMultimodalFallback && !streamRecovery) {
         if (textToSpeechRequested) {
           this._emitBridgeWarn(
             'llamadart: retrying text-to-speech once with CPU fallback after WebGPU failure.',
@@ -1570,7 +1580,7 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
         }
       }
 
-      if (workerTimedOut) {
+      if (workerTimedOut && !streamRecovery) {
         this._emitBridgeWarn(
           'llamadart: bridge worker completion stalled; restarting generation path on main-thread runtime.',
         );
@@ -1580,6 +1590,8 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
       this._dropLoraAdaptersOf(this._runtime);
       await this._runtime.loadModelFromUrl(this._loadedModelUrl!, loadOptions);
       this._throwIfDisposed();
+      if (streamRecovery && this._disposed) throw bridgeDisposedError();
+      if (streamRecovery) throwIfAborted(recoverySignal);
       if (Array.isArray(this._runtime._runtimeNotes)) {
         this._runtime._runtimeNotes.push('worker_fallback_reload_model');
         if (forceReloadRequested) {
@@ -1604,11 +1616,12 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
       await this._restoreLoraAdapters();
       this._throwIfDisposed();
       await this._ensureRuntimeDraftModel();
+      if (streamRecovery) throwIfAborted(recoverySignal);
     } catch (error) {
       if (this._disposed || this._lifecycleState === 'disposing') {
         throw bridgeDisposedError();
       }
-      if ((error as Error | null)?.name === 'AbortError') {
+      if (!streamRecovery && (error as Error | null)?.name === 'AbortError') {
         throw error;
       }
       // A model load followed by a projector failure is not a valid facade
@@ -1618,6 +1631,7 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
         const runtime = this._runtime;
         if (runtime) {
           this._dropDecisionHeadsOf(runtime);
+          if (streamRecovery) this._dropLoraAdaptersOf(runtime);
           await runtime.dispose?.();
         }
       } catch (_) {
@@ -1631,18 +1645,9 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
       this._backendName = 'WASM (Prototype bridge)';
       this._supportsVision = false;
       this._supportsAudio = false;
-      // The worker is already retired, so the facade is now direct-only with
-      // no model: forget the model the failed recovery could not honour, and
-      // keep an unloaded runtime so later calls fail with "No model loaded"
-      // or load a new model instead of dereferencing null; the queue then
-      // snapshots that unloaded runtime over the zeroed fields above. Disposal
-      // that began during the cleanup above owns teardown and gets no runtime.
-      this._loadedModelUrl = null;
-      this._loadedModelOptions = null;
-      this._loadedMmProjUrl = null;
-      this._loadedMmProjOptions = undefined;
-      this._forgetLoraAdapters();
-      this._loadedDraftModel = null;
+      // Stream recovery keeps the source for the next attempt. An unloaded
+      // runtime also lets callers explicitly load a new model after failure.
+      if (!streamRecovery) this._forgetLoadedModel();
       if (!this._disposed && this._lifecycleState === 'open' && !this._workerProxy) {
         this._runtime = this._createRuntime();
         operation?.runtimes?.add(this._runtime);
@@ -1653,6 +1658,66 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
         operation.state = operation.cancelRequested ? 'cancelling' : 'running';
       }
     }
+  }
+
+  private async _rebuildAfterWorkerStreamFailure() {
+    try {
+      await this._restoreAfterWorkerStreamFailure();
+    } catch (error) {
+      if (error instanceof Error && (
+        error.name === 'AbortError' || ('code' in error && typeof error.code === 'string')
+      )) {
+        throw error;
+      }
+      throw new ModelUnloadedError('Failed to rebuild the model after a worker failure.', {
+        code: 'MODEL_UNLOADED_AFTER_WORKER_FALLBACK',
+        cause: error,
+      });
+    }
+  }
+
+  private async _recoverAfterWorkerStreamFailure(error: unknown, options: WorkerFallbackOptions): Promise<never> {
+    const media = this._hasMediaParts(options);
+    const cpuWorker = media && this._isCpuModelMode();
+    this._streamRecovery = { error, media, cpuWorker };
+    try {
+      if (this._disposed) throw bridgeDisposedError();
+      if (cpuWorker) {
+        await this._replaceWorkerProxyForMultimodalCpuMode();
+      } else {
+        this._disableWorkerFallback(error);
+      }
+      await this._restoreAfterWorkerStreamFailure();
+    } catch (setupError) {
+      if (!this._disposed) {
+        const detail = createCoreAssetUrlRedactor().text(serializeWorkerError(setupError));
+        this._emitBridgeWarn(
+          `llamadart: runtime rebuild failed after worker stream output (${detail}).`,
+        );
+      }
+    } finally {
+      throw error;
+    }
+  }
+
+  private async _restoreAfterWorkerStreamFailure() {
+    const { cpuWorker, error } = this._streamRecovery!;
+    if (cpuWorker) {
+      if (this._disposed) throw bridgeDisposedError();
+      this._throwIfOperationCancelled(undefined);
+      const runtime = this._runtime;
+      if (runtime && runtime._modelBytes > 0) {
+        this._runtime = null;
+        this._dropDecisionHeadsOf(runtime);
+        this._dropLoraAdaptersOf(runtime);
+        await runtime.dispose();
+      }
+      await this._ensureWorkerMultimodalCpuMode({ nonRetryableTyped: true });
+      this._throwIfOperationCancelled(undefined);
+    } else {
+      await this._ensureRuntimeReadyAfterWorkerFallback({}, error);
+    }
+    this._streamRecovery = undefined;
   }
 
   _createWorkerProxy() {
@@ -2086,7 +2151,7 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
     } catch (_) {
       // No worker could be created, so the facade fell back to a direct
       // runtime that holds no model, or the bridge is being disposed.
-      if (!this._workerProxy) {
+      if (!this._workerProxy && !this._streamRecovery) {
         this._forgetLoadedModel();
         this._modelUnloadedAfterCoreAbort = true;
       }
@@ -2196,9 +2261,13 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
   }
 
   async _loadModelFromUrlUnlocked(url: string | string[], options: LoadModelOptions = {}) {
-    validateGpuLayerRequest(options?.nGpuLayers);
+    if (this._streamRecovery) {
+      this._streamRecovery = undefined;
+      this._forgetLoadedModel();
+    }
     const attempt: WorkerLoadAttempt = { proxy: null, state: null, loaded: false };
     try {
+      validateGpuLayerRequest(options?.nGpuLayers);
       // The worker resolves relative URLs against its own script URL.
       const source = resolveModelSource(url) as string | string[];
       return await this._loadModelFromUrlOnTarget(source, options, attempt);
@@ -2638,21 +2707,20 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
         clearStallTimer();
       }
     } catch (error) {
-      this._throwIfOperationCancelled(error, 'Generation was cancelled.');
       const workerError = serializeWorkerError(error);
+      const grammarError = workerError.includes(INVALID_GRAMMAR_ERROR_TEXT)
+        || workerError.includes(LAZY_GRAMMAR_REJECTED_ERROR_TEXT);
       if (
-        workerError.includes(INVALID_GRAMMAR_ERROR_TEXT)
-        || workerError.includes(LAZY_GRAMMAR_REJECTED_ERROR_TEXT)
+        deliveredStreamOutput && !grammarError && (error as Error | null)?.name !== 'AbortError'
+        && this._isWorkerUnusableError(error)
       ) {
-        throw error;
+        return this._recoverAfterWorkerStreamFailure(error, options);
       }
+      this._throwIfOperationCancelled(error, 'Generation was cancelled.');
+      if (grammarError) throw error;
       if (this._hasMediaParts(options)) {
         const coreRetired = isCoreRetiredError(error);
-        if (deliveredStreamOutput && !coreRetired) {
-          if (this._isWorkerUnusableError(error)) {
-            this._disableWorkerFallback(error);
-            await this._waitForWorkerDisposal();
-          }
+        if (deliveredStreamOutput) {
           throw error;
         }
 
@@ -2666,9 +2734,6 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
           throw error;
         }
         if (coreRetired) {
-          if (deliveredStreamOutput) {
-            throw error;
-          }
           return this._rerunOnCpuAfterCoreAbort(
             error,
             () => this._createCompletionUnlocked(prompt, options),
@@ -2701,9 +2766,6 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
 
       this._disableWorkerFallback(error);
       await this._waitForWorkerDisposal();
-      if (deliveredStreamOutput) {
-        throw error;
-      }
       await this._ensureRuntimeReadyAfterWorkerFallback(options, error);
       return this._runtime!.createCompletion(prompt, options);
     }
@@ -4285,6 +4347,7 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
       this._multimodalWorkerCpuMode = false;
       this._workerModelMissing = false;
       this._modelUnloadedAfterCoreAbort = false;
+      this._streamRecovery = undefined;
       this._decisionHeads?.clear();
       this._forgetLoraAdapters();
       this._lifecycleState = 'disposed';
