@@ -40,6 +40,7 @@ const SCRIPTS = {
   prompt: bytePieces(FULL_TEXT),
   'split-tail': SPLIT_TAIL_PIECES,
   short: SHORT_PIECES,
+  empty: Array(32).fill(new Uint8Array()),
 };
 
 const originalSelf = globalThis.self;
@@ -155,7 +156,8 @@ const WORKER_CASES = [
       });
       assertStreamMatchesText(result);
       assert.equal(result.usage.finishReason, 'cancelled', JSON.stringify(options));
-      assert.ok(FULL_TEXT.startsWith(result.text), 'the cancel stopped generation early');
+      // A yield can let cancellation land in the middle of a character.
+      assert.ok(FULL_TEXT.startsWith(result.text.replace(/\uFFFD$/, '')));
       assert.ok(result.text.length < FULL_TEXT.length, 'the cancel stopped generation early');
       assert.ok(
         result.text.length > result.pieces[0].length,
@@ -371,6 +373,26 @@ try {
   enableBridgeWorkerHost();
 
   await withStubWorkerEnvironment(async ({ workers }) => {
+    {
+      const { bridge, worker } = await connectedWorkerBridge(workers);
+      const postMessage = worker.postMessage;
+      worker.postMessage = (message) => {
+        postMessage(message);
+        if (message.method === 'createCompletion') postWorkerCancel(message.operationId);
+      };
+      try {
+        const result = await complete(bridge, 'empty', { nPredict: 32 });
+        assertStreamMatchesText(result);
+        const steps = result.usage.completionTokens;
+        assert.ok(steps > 0 && steps <= 4, `decoded ${steps} of 32 empty-byte tokens`);
+        assert.deepEqual(result.events, []);
+        assert.equal(result.text, '');
+        assert.equal(result.usage.finishReason, 'cancelled');
+      } finally {
+        await bridge.dispose();
+      }
+    }
+
     for (const [name, run] of WORKER_CASES) {
       const { bridge } = await connectedWorkerBridge(workers);
       try {
