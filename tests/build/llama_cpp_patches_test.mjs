@@ -530,6 +530,165 @@ test('the carried buffer limit patch clamps maxBufferSize on every core and appl
   }
 });
 
+test('the carried auto flash-attention patch recreates the KV cache on fallback and retires on upstream #26460', (t) => {
+  const patchDir = path.join(root, 'patches/llama.cpp');
+  const file = '0007-auto-fa-recreate-kv-cache.patch';
+  const entry = loadSeries(patchDir).find((patch) => patch.file === file);
+  assert.ok(entry, 'auto FA KV-layout patch must be registered');
+  assert.equal(entry.target, 'llama');
+  assert.equal(entry.tracking, 'https://github.com/leehack/llama-web-bridge/issues/484');
+  assert.equal(entry.upstream, 'https://github.com/ggml-org/llama.cpp/pull/26460');
+  assert.equal(entry.wasm_marker, 'flash attention disabled, recreating the memory with transposed V');
+  assert.equal(
+    entry.upstream_fix,
+    'bool llama_context::resolve_fused_ops(const llama_memory_context_i * mctx, uint32_t n_seqs)',
+  );
+  verifyReleaseLinks(patchDir);
+
+  const dir = mkdtempSync(path.join(tmpdir(), 'llama-cpp-auto-fa-upstream-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const upstream = path.join(dir, 'upstream');
+  const target = path.join(upstream, 'src/llama-context.cpp');
+  mkdirSync(path.dirname(target), { recursive: true });
+  const patches = path.join(dir, 'patches');
+  mkdirSync(patches);
+  const patchText = readFileSync(path.join(patchDir, file), 'utf8');
+  writeFileSync(path.join(patches, file), patchText);
+  writeFileSync(path.join(patches, 'series.json'), JSON.stringify({ patches: [entry] }));
+
+  const hunkLines = patchText.split('\n@@ ').slice(1)
+    .flatMap((hunk) => hunk.split('\n').slice(1).filter((line) => /^[ -]/.test(line)).map((line) => line.slice(1)));
+  const source = `void llama_context::resolve_fused_ops(const llama_memory_context_i * mctx, uint32_t n_seqs) {\n}\n${hunkLines.join('\n')}\n`;
+  writeFileSync(target, source);
+
+  const { applied } = applySeries(upstream, patches);
+  assert.deepEqual(applied.map(({ file: name }) => name), [file]);
+  const { text } = applied[0];
+  assert.ok(text.includes(entry.wasm_marker));
+  assert.ok(text.includes('llamadart_ctor_memory_params_scope'));
+  assert.ok(text.includes('model.create_memory(*llamadart_active_ctor_memory_params.params, cparams)'));
+  assert.equal(readFileSync(target, 'utf8'), source, 'upstream source must remain untouched');
+
+  const withMarker = path.join(dir, 'with.wasm');
+  const withoutMarker = path.join(dir, 'without.wasm');
+  writeFileSync(withMarker, '\0asm\x01\0\0\0' + entry.wasm_marker);
+  writeFileSync(withoutMarker, '\0asm\x01\0\0\0');
+  verifyMarkers(applied, [withMarker]);
+  assert.throws(() => verifyMarkers(applied, [withoutMarker]), /0007-auto-fa-recreate-kv-cache\.patch/);
+
+  const drifted = source.replace('resolve_fused_ops(mctx.get(), n_seqs);', 'changed_resolve_fused_ops(mctx.get(), n_seqs);');
+  writeFileSync(target, drifted);
+  assert.throws(() => applySeries(upstream, patches), new RegExp(`${file}.*matches 0 times`));
+  const qual = applySeries(upstream, patches, { qualification: true });
+  assert.deepEqual(qual.applied, []);
+  assert.match(qual.skipped[0], new RegExp(`${file}.*matches 0 times`));
+
+  const lookalike = source;
+  assert.ok(!lookalike.includes(entry.upstream_fix));
+  writeFileSync(target, lookalike);
+  assert.deepEqual(applySeries(upstream, patches).applied.map(({ file: name }) => name), [file]);
+
+  const fixed = drifted.replace(
+    'void llama_context::resolve_fused_ops(const llama_memory_context_i * mctx, uint32_t n_seqs)',
+    entry.upstream_fix,
+  );
+  assert.ok(fixed.includes(entry.upstream_fix));
+  writeFileSync(target, fixed);
+  const retired = applySeries(upstream, patches);
+  assert.deepEqual(retired.applied, []);
+  assert.deepEqual(retired.skipped, []);
+  assert.deepEqual(retired.satisfiedPatches, [file]);
+  verifyMarkers(retired.applied, [withoutMarker]);
+});
+
+test('CMake applies context-init unwind options to a carried-patched llama-context.cpp', (t) => {
+  const cmake = readFileSync(path.join(root, 'CMakeLists.txt'), 'utf8');
+  const match = cmake.match(
+    /get_target_property\(LLAMADART_CONTEXT_LLAMA_SOURCES llama SOURCES\)\s+set\(LLAMADART_CONTEXT_CARRIED_PATCH "\$\{CMAKE_CURRENT_BINARY_DIR\}\/llama\.cpp-patched\/src\/llama-context\.cpp"\)\s+if \(DEFINED LLAMADART_CONTEXT_PATCHED\)\s+set\(LLAMADART_CONTEXT_INIT_SOURCE "\$\{LLAMADART_CONTEXT_PATCHED\}"\)\s+elseif \("\$\{LLAMADART_CONTEXT_CARRIED_PATCH\}" IN_LIST LLAMADART_CONTEXT_LLAMA_SOURCES\)\s+set\(LLAMADART_CONTEXT_INIT_SOURCE "\$\{LLAMADART_CONTEXT_CARRIED_PATCH\}"\)\s+endif\(\)\s+set_property\(SOURCE "\$\{LLAMADART_CONTEXT_INIT_SOURCE\}" DIRECTORY "\$\{LLAMA_CPP_DIR\}\/src"\s+APPEND PROPERTY COMPILE_OPTIONS "\$\{LLAMADART_WEBGPU_EXCEPTION_CATCHING_ALLOWED\}"\)/,
+  );
+  assert.ok(match, 'CMakeLists.txt must attach context-init unwind options to llama.cpp-patched/src/llama-context.cpp');
+
+  const dir = mkdtempSync(path.join(tmpdir(), 'llama-cpp-context-unwind-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const upstream = path.join(dir, 'upstream');
+  const upstreamSrc = path.join(upstream, 'src');
+  const patches = path.join(dir, 'patches');
+  const project = path.join(dir, 'project');
+  mkdirSync(upstreamSrc, { recursive: true });
+  mkdirSync(patches);
+  mkdirSync(project);
+
+  const contextSource = 'int llama_context_stub() { return 0; }\n';
+  writeFileSync(path.join(upstreamSrc, 'llama-context.cpp'), contextSource);
+  writeFileSync(path.join(upstream, 'CMakeLists.txt'), 'add_subdirectory(src)\n');
+  writeFileSync(path.join(upstreamSrc, 'CMakeLists.txt'), 'add_library(llama STATIC llama-context.cpp)\n');
+  writeFileSync(path.join(patches, '0001-context-marker.patch'), `--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -1 +1 @@
+-int llama_context_stub() { return 0; }
++const char * llama_context_stub() { return "context marker"; }
+`);
+  writeFileSync(path.join(patches, 'series.json'), JSON.stringify({
+    patches: [{
+      file: '0001-context-marker.patch',
+      target: 'llama',
+      tracking: 'https://github.com/leehack/llama-web-bridge/issues/484',
+      upstream: 'https://github.com/ggml-org/llama.cpp/pull/26460',
+      wasm_marker: 'context marker',
+    }],
+  }));
+
+  const configureWith = (extraLogic, buildName) => {
+    const build = path.join(dir, buildName);
+    writeFileSync(path.join(project, 'CMakeLists.txt'), `cmake_minimum_required(VERSION 3.20)
+project(context_unwind_fixture CXX)
+set(LLAMA_CPP_DIR "${upstream}")
+add_subdirectory("${upstream}" upstream)
+include("${root}/cmake/llama_cpp_patches.cmake")
+llamadart_apply_llama_cpp_patches("${root}" "${patches}")
+set(LLAMADART_CONTEXT_INIT_SOURCE "\${LLAMA_CPP_DIR}/src/llama-context.cpp")
+set(LLAMADART_WEBGPU_EXCEPTION_CATCHING_ALLOWED "-DTEST_CONTEXT_UNWIND=1")
+${extraLogic}
+set_property(SOURCE "\${LLAMADART_CONTEXT_INIT_SOURCE}" DIRECTORY "\${LLAMA_CPP_DIR}/src"
+    APPEND PROPERTY COMPILE_OPTIONS "\${LLAMADART_WEBGPU_EXCEPTION_CATCHING_ALLOWED}")
+`);
+    const result = spawnSync('cmake', ['-S', project, '-B', build, '-DCMAKE_EXPORT_COMPILE_COMMANDS=ON'], { encoding: 'utf8' });
+    if (result.error?.code === 'ENOENT') return null;
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    return {
+      build,
+      commands: JSON.parse(readFileSync(path.join(build, 'compile_commands.json'), 'utf8')),
+    };
+  };
+
+  const withoutFix = configureWith('', 'build-without-fix');
+  if (withoutFix === null) {
+    t.skip('cmake is not available on PATH');
+    return;
+  }
+  assert.deepEqual(
+    withoutFix.commands.map(({ file }) => file),
+    [path.join(withoutFix.build, 'llama.cpp-patched/src/llama-context.cpp')],
+  );
+  assert.doesNotMatch(withoutFix.commands[0].command, /-DTEST_CONTEXT_UNWIND=1/);
+
+  const withFix = configureWith(`
+get_target_property(LLAMADART_CONTEXT_LLAMA_SOURCES llama SOURCES)
+set(LLAMADART_CONTEXT_CARRIED_PATCH "\${CMAKE_CURRENT_BINARY_DIR}/llama.cpp-patched/src/llama-context.cpp")
+if (DEFINED LLAMADART_CONTEXT_PATCHED)
+    set(LLAMADART_CONTEXT_INIT_SOURCE "\${LLAMADART_CONTEXT_PATCHED}")
+elseif ("\${LLAMADART_CONTEXT_CARRIED_PATCH}" IN_LIST LLAMADART_CONTEXT_LLAMA_SOURCES)
+    set(LLAMADART_CONTEXT_INIT_SOURCE "\${LLAMADART_CONTEXT_CARRIED_PATCH}")
+endif()
+`, 'build-with-fix');
+  assert.deepEqual(
+    withFix.commands.map(({ file }) => file),
+    [path.join(withFix.build, 'llama.cpp-patched/src/llama-context.cpp')],
+  );
+  assert.match(withFix.commands[0].command, /-DTEST_CONTEXT_UNWIND=1/);
+});
+
 test('a replaced llama.cpp source keeps its compile options and stays out of unity builds', () => {
   const cmake = readFileSync(path.join(root, 'CMakeLists.txt'), 'utf8');
   assert.match(cmake, /get_target_property\(llama_sources llama SOURCES\)\s+set\(patched "\$\{CMAKE_CURRENT_BINARY_DIR\}\/llama\.cpp-patched\/src\/\$\{filename\}"\)\s+if \("\$\{patched\}" IN_LIST llama_sources\)\s+set\(source "\$\{patched\}"\)/);

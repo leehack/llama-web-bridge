@@ -34,6 +34,7 @@ const MEMORY_MODES = Object.freeze(['wasm32', 'wasm64']);
 const GIB_4 = 4294967296;
 export const CASES = Object.freeze({
   'no-subgroup-id': { hideSubgroupId: true, maxBufferSize: null },
+  'auto-fa-fallback': { hideSubgroupId: true, maxBufferSize: null, checkAutoFaFallback: true },
   native: { hideSubgroupId: false, maxBufferSize: null },
   'max-buffer-4g': { hideSubgroupId: false, maxBufferSize: GIB_4 },
   'max-buffer-4g-minus-4': { hideSubgroupId: false, maxBufferSize: GIB_4 - 4 },
@@ -42,6 +43,8 @@ const FEATURE_CASES = Object.freeze(Object.keys(CASES));
 const STORAGE_BUFFER_USAGE = 0x80;
 const BUFFER_COUNT_SLACK = 8;
 export const SUBGROUP_WGSL = /\benable\s+subgroups\b|\bsubgroup_id\b|\bnum_subgroups\b/;
+export const AUTO_FA_RECREATE_LOG = 'flash attention disabled, recreating the memory with transposed V';
+export const FLASH_ATTN_ENABLED_LOG = 'resolve_fused_ops: Flash Attention enabled';
 
 // Imported first by the page and by the bridge worker, which creates its own
 // GPU objects out of reach of Playwright's init scripts. The core is told the
@@ -49,6 +52,20 @@ export const SUBGROUP_WGSL = /\benable\s+subgroups\b|\bsubgroup_id\b|\bnum_subgr
 export function renderProbe({ hideSubgroupId, maxBufferSize }) {
   return `
 const channel = new BroadcastChannel('${CHANNEL}');
+for (const method of ['log', 'info', 'warn', 'error']) {
+  const original = console[method];
+  if (typeof original !== 'function') continue;
+  console[method] = function (...args) {
+    const text = args.map((value) => String(value ?? '')).join(' ');
+    if (text.includes(${JSON.stringify(AUTO_FA_RECREATE_LOG)})) {
+      channel.postMessage({ autoFaRecreate: true });
+    }
+    if (text.includes(${JSON.stringify(FLASH_ATTN_ENABLED_LOG)})) {
+      channel.postMessage({ flashAttnEnabled: true });
+    }
+    return original.apply(this, args);
+  };
+}
 const gpu = navigator.gpu;
 if (gpu) {
   const native = [...gpu.wgslLanguageFeatures];
@@ -110,7 +127,8 @@ if (gpu) {
 `;
 }
 
-export function renderHarness(runtimeMode, memoryMode) {
+export function renderHarness(runtimeMode, memoryMode, featureCaseConfig = {}) {
+  const checkAutoFaFallback = Boolean(featureCaseConfig.checkAutoFaFallback);
   return `
 <!doctype html>
 <meta charset="utf-8">
@@ -121,6 +139,8 @@ const shaders = { total: 0, subgroup: 0 };
 const buffers = { total: 0, storage: 0 };
 const limits = [];
 const deviceErrors = [];
+let autoFaRecreateLogs = 0;
+let flashAttnEnabled = false;
 let abort;
 const aborted = new Promise((_, reject) => { abort = reject; });
 aborted.catch(() => {});
@@ -130,6 +150,10 @@ new BroadcastChannel('${CHANNEL}').onmessage = ({ data }) => {
   if (data.error !== undefined) {
     deviceErrors.push(data.error);
     abort(new Error('device error: ' + data.error));
+  } else if (data.autoFaRecreate !== undefined) {
+    autoFaRecreateLogs += 1;
+  } else if (data.flashAttnEnabled !== undefined) {
+    flashAttnEnabled = true;
   } else if (data.maxBufferSize !== undefined) {
     limits.push(data.maxBufferSize);
   } else if (data.buffer !== undefined) {
@@ -141,6 +165,14 @@ new BroadcastChannel('${CHANNEL}').onmessage = ({ data }) => {
   }
 };
 const result = { ok: false, shaders, buffers, limits, deviceErrors };
+const prompt = 'The capital of France is';
+const completeWith = (instance) => settle(instance.createCompletion(prompt, {
+  nPredict: 16, temp: 0, topK: 1, seed: 1, reusePromptPrefix: false, tokenEventEncoding: 'text',
+}));
+const disposeBounded = (instance) => Promise.race([
+  instance?.dispose().catch(() => {}),
+  new Promise((resolve) => setTimeout(resolve, 5000)),
+]);
 let bridge = null;
 try {
   const adapter = await navigator.gpu?.requestAdapter();
@@ -148,19 +180,68 @@ try {
   result.nativeSubgroupId = Boolean(globalThis.__nativeSubgroupId);
   result.userAgent = navigator.userAgent;
   const { LlamaWebGpuBridge } = await import('/llama_webgpu_bridge.js');
-  bridge = new LlamaWebGpuBridge({
+  const createBridge = () => new LlamaWebGpuBridge({
     disableWorker: ${runtimeMode === 'direct'},
     preferMemory64: ${memoryMode === 'wasm64'},
+    logLevel: 2,
   });
+  let disabledState = null;
+  let promptTokens = null;
+  if (${checkAutoFaFallback}) {
+    const disabledBridge = createBridge();
+    try {
+      window.__smokeStage = 'load-disabled';
+      await settle(disabledBridge.loadModelFromUrl('/${MODEL_FILENAME}', {
+        nCtx: 512, nThreads: 2, nGpuLayers: 99, flashAttention: 0, useCache: false, forceRemoteFetchBackend: false,
+      }));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      result.disabledRecreateLogs = autoFaRecreateLogs;
+      result.disabledBackend = disabledBridge.getBackendName();
+      promptTokens = await settle(disabledBridge.tokenize(prompt, true));
+      window.__smokeStage = 'complete-disabled';
+      result.disabledOutput = await completeWith(disabledBridge);
+      disabledState = await settle(disabledBridge.stateSaveBytes(promptTokens));
+      result.disabledStateBytes = disabledState.byteLength;
+    } finally {
+      await disposeBounded(disabledBridge);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    shaders.total = 0;
+    shaders.subgroup = 0;
+    buffers.total = 0;
+    buffers.storage = 0;
+    autoFaRecreateLogs = 0;
+    flashAttnEnabled = false;
+  }
+  bridge = createBridge();
   window.__smokeStage = 'load';
   await settle(bridge.loadModelFromUrl('/${MODEL_FILENAME}', {
-    nCtx: 512, nThreads: 2, nGpuLayers: 99, useCache: false, forceRemoteFetchBackend: false,
+    nCtx: 512, nThreads: 2, nGpuLayers: 99,
+    ${checkAutoFaFallback ? 'flashAttention: -1, ' : ''}useCache: false, forceRemoteFetchBackend: false,
   }));
-  const complete = () => settle(bridge.createCompletion('The capital of France is', {
-    nPredict: 16, temp: 0, topK: 1, seed: 1, reusePromptPrefix: false, tokenEventEncoding: 'text',
-  }));
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  result.autoFaRecreateLogs = autoFaRecreateLogs;
+  result.flashAttnEnabled = flashAttnEnabled;
   window.__smokeStage = 'complete';
-  result.outputs = [await complete(), await complete()];
+  result.outputs = [await completeWith(bridge), await completeWith(bridge)];
+  if (${checkAutoFaFallback}) {
+    window.__smokeStage = 'restore-disabled-state';
+    try {
+      const restored = await settle(bridge.stateLoadBytes(disabledState.slice(), bridge.getContextSize()));
+      const matches = Array.isArray(restored?.tokens)
+        && restored.tokens.length === promptTokens.length
+        && restored.tokens.every((token, index) => token === promptTokens[index]);
+      if (!matches) {
+        result.disabledStateLoaded = false;
+        result.disabledStateLoadError = 'restored tokens did not match saved prompt tokens';
+      } else {
+        result.disabledStateLoaded = true;
+      }
+    } catch (error) {
+      result.disabledStateLoaded = false;
+      result.disabledStateLoadError = String(error?.message ?? error);
+    }
+  }
   result.backend = bridge.getBackendName();
   const metadata = bridge.getModelMetadata();
   result.coreVariant = metadata['llamadart.webgpu.core_variant'] ?? null;
@@ -170,10 +251,7 @@ try {
 } catch (error) {
   result.error = String(error?.message ?? error);
 } finally {
-  await Promise.race([
-    bridge?.dispose().catch(() => {}),
-    new Promise((resolve) => setTimeout(resolve, 5000)),
-  ]);
+  await disposeBounded(bridge);
   await new Promise((resolve) => setTimeout(resolve, 500));
   window.__smokeResult = result;
 }
@@ -198,12 +276,29 @@ export function validateRun(run) {
   check(result.outputs[0].length > 0, 'empty completion');
   check(result.outputs[0] === result.outputs[1], 'completions differ between runs');
   check(result.shaders.total > 0, 'no shader modules were recorded');
-  if (featureCase !== 'no-subgroup-id' && result.nativeSubgroupId) {
+  const featureConfig = CASES[featureCase];
+  if (!featureConfig.hideSubgroupId && result.nativeSubgroupId) {
     check(result.shaders.subgroup > 0, 'no subgroup shaders although the browser has subgroup_id');
   } else {
     check(result.shaders.subgroup === 0, `${result.shaders.subgroup} shaders use subgroups without subgroup_id`);
   }
-  const { maxBufferSize } = CASES[featureCase];
+  if (featureConfig.hideSubgroupId) {
+    check(result.autoFaRecreateLogs === 1, `expected 1 auto FA recreate log, got ${result.autoFaRecreateLogs}`);
+  } else if (result.flashAttnEnabled === true) {
+    check(result.autoFaRecreateLogs === 0, `unexpected auto FA recreate log when Flash Attention enabled: ${result.autoFaRecreateLogs}`);
+  }
+  if (featureConfig.checkAutoFaFallback) {
+    check(Boolean(result.disabledBackend?.includes('WebGPU')), `disabled baseline GPU is not active: ${result.disabledBackend}`);
+    check(result.disabledRecreateLogs === 0, `expected 0 disabled FA recreate logs, got ${result.disabledRecreateLogs}`);
+    check(result.disabledStateBytes > 0, 'disabled baseline saved empty state');
+    check(Boolean(result.disabledOutput?.length > 0), 'disabled baseline returned empty completion');
+    check(result.outputs[0] === result.disabledOutput, 'auto completion differs from explicit disabled completion');
+    check(
+      result.disabledStateLoaded === true,
+      `disabled state failed to load under auto: ${result.disabledStateLoadError ?? 'unknown error'}`,
+    );
+  }
+  const { maxBufferSize } = featureConfig;
   if (maxBufferSize !== null) {
     check(result.limits.includes(maxBufferSize), `the adapter did not report maxBufferSize ${maxBufferSize}: ${JSON.stringify(result.limits)}`);
   }
@@ -280,7 +375,7 @@ export async function main(argv = process.argv.slice(2)) {
       for (const featureCase of args.case === 'all' ? FEATURE_CASES : [args.case]) {
         await fsp.writeFile(path.join(webRoot, PROBE_FILENAME), renderProbe(CASES[featureCase]));
         for (const runtimeMode of RUNTIME_MODES) {
-          await fsp.writeFile(path.join(webRoot, 'index.html'), renderHarness(runtimeMode, args.memoryMode));
+          await fsp.writeFile(path.join(webRoot, 'index.html'), renderHarness(runtimeMode, args.memoryMode, CASES[featureCase]));
           const result = await runPollingPlaywright(url, args.timeoutMs, artifactsDir, {
             artifactPrefix: `subgroup-id-${featureCase}-${runtimeMode}`,
             stageMarker: 'SUBGROUP_STAGE',

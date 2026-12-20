@@ -205,11 +205,16 @@ foreach(LLAMADART_CONTEXT_INIT_MARKER
             "update the llama_context names in EXCEPTION_CATCHING_ALLOWED and the draft context log capture")
     endif()
 endforeach()
+get_target_property(LLAMADART_CONTEXT_LLAMA_SOURCES llama SOURCES)
+set(LLAMADART_CONTEXT_CARRIED_PATCH "${CMAKE_CURRENT_BINARY_DIR}/llama.cpp-patched/src/llama-context.cpp")
 if (DEFINED LLAMADART_CONTEXT_PATCHED)
     set(LLAMADART_CONTEXT_INIT_SOURCE "${LLAMADART_CONTEXT_PATCHED}")
+elseif ("${LLAMADART_CONTEXT_CARRIED_PATCH}" IN_LIST LLAMADART_CONTEXT_LLAMA_SOURCES)
+    set(LLAMADART_CONTEXT_INIT_SOURCE "${LLAMADART_CONTEXT_CARRIED_PATCH}")
 endif()
 set_property(SOURCE "${LLAMADART_CONTEXT_INIT_SOURCE}" DIRECTORY "${LLAMA_CPP_DIR}/src"
     APPEND PROPERTY COMPILE_OPTIONS "${LLAMADART_WEBGPU_EXCEPTION_CATCHING_ALLOWED}")
+message(STATUS "llama.cpp context-init unwind: ${LLAMADART_CONTEXT_INIT_SOURCE}")
 # Run llama.cpp's own unwind and error return when a model cannot be loaded.
 # The loader and tensor allocation frames need cleanup even if they only rethrow.
 function(llamadart_enable_model_load_unwind filename)
