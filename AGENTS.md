@@ -152,15 +152,19 @@ The scripts below live in `scripts/smoke/` unless a different path is shown.
   turns a lazy grammar's throw on rejected trigger text into a generation error,
   `llamadart_webgpu_dry_sampler_init`, which rejects a generation request when
   a DRY breaker makes the tokenizer throw, the DRY initializer and SPM tokenizer
-  frames in `llama-sampler.cpp` and `llama-vocab.cpp` that release temporary
-  allocations on that path, and `unicode_cpts_from_utf8`, whose own catch
-  replaces the invalid UTF-8 that a breaker tail starting inside a multi-byte
-  character gives a byte-level BPE vocabulary
-  (`llamadart_dry_unwind_symbols` checks the upstream symbols). The tokenizer
-  entries apply to all tokenization, not only DRY (about +14% SPM, +20% BPE and
-  +33% Qwen3 tokenizer time on 234 KB, small next to prompt evaluation), and
-  UGM `normalize_prefix` (T5/encoder-only, not generatable here) is not covered.
-  The list also names the speculative wrappers in
+  frames that release temporary allocations on that path. BPE and UGM replace
+  a breaker tail that starts inside a multi-byte character in
+  `unicode_cpts_from_utf8` and `normalize_prefix`, respectively. Model loading
+  preserves the byte-BPE unknown-character marker in `llama_decode_text`, the
+  SPM newline fallback in `llama_vocab::impl::load`, and the five-slice weight
+  fallback for ungated ARWKV models. `llamadart_llama_unwind_symbols` checks
+  the upstream symbols. The tokenizer catch inventory requires re-audit when
+  a pin changes catch clauses in `llama-vocab.cpp` or `unicode.cpp`.
+  The native load cost of `llama_decode_text` grows with vocabulary size.
+  On busy-host wasm32 runs, the native load call went from 519/491 ms to
+  720/757 ms on Qwen3.5-0.8B and from 82 to 114 ms on SmolLM2.
+  With `normalize_prefix`, UGM tokenization of 20 KB went from 1.13 to 1.80 ms
+  (+59%). The list also names the speculative wrappers in
   `src/llama_webgpu_speculative.cpp`, which turn draft model, draft context and
   speculative setup throws into load or generation errors, and
   `llamadart_webgpu_state_set_data` and `llamadart_webgpu_state_read_file`,

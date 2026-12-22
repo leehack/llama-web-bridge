@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Load byte-BPE GGUFs with unmapped vocabulary characters, including the Jina reranker. Restore the load fallbacks for SPM vocabularies without a newline token and ungated ARWKV weights. Preserve UGM's UTF-8 recovery when DRY splits a multi-byte breaker (#487).
+
 ## v0.1.114 - 2026-12-20
 
 - Recreate the empty KV cache with transposed V when `flashAttention` auto resolves to disabled (for example on WebGPU without `subgroup_id`), via carried llama.cpp patch `0007-auto-fa-recreate-kv-cache.patch` adapting upstream #26460. Restores state interoperability between explicit disabled and auto-fallback contexts; pre-fix auto-fallback states (`v_trans = 0`) are rejected with the generic `failed to restore kv cache` state-load error (llama.cpp logs `incompatible V transposition`) (#484).
