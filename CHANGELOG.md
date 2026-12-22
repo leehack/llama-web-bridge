@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add CPU Wasm reranking through `getRerankingCapabilities()`, `createRerankingContext()`, `rerank()`, and `LoadModelOptions.rerankingContext` in direct and worker runtimes. Embedding methods continue to reject rank-pooled contexts.
 - Load byte-BPE GGUFs with unmapped vocabulary characters, including the Jina reranker. Restore the load fallbacks for SPM vocabularies without a newline token and ungated ARWKV weights. Preserve UGM's UTF-8 recovery when DRY splits a multi-byte breaker (#487).
 
 ## v0.1.114 - 2026-12-20

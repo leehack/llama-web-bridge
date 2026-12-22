@@ -8,7 +8,7 @@ const cmake = readFileSync(new URL('CMakeLists.txt', root), 'utf8');
 const publicConstructors = [
   'BlobWorkerBlockedError', 'CoreAssetError', 'CrossOriginIsolationError', 'EmbeddingError',
   'LlamaWebGpuBridge', 'ModelStagingError', 'ModelUnloadedError', 'MultimodalWorkerUnsupportedError',
-  'SingleThreadCoreError', 'TextToSpeechStreamingUnsupportedError',
+  'RerankingError', 'SingleThreadCoreError', 'TextToSpeechStreamingUnsupportedError',
 ];
 const publicNames = {
   'llama_webgpu_bridge.js': [...publicConstructors, 'enableBridgeWorkerHost'].sort(),
@@ -20,7 +20,7 @@ const publicNames = {
 const textErrorNames = [
   'BlobWorkerBlockedError', 'CoreAssetError', 'CrossOriginIsolationError', 'EmbeddingError', 'Error',
   'Error', 'Error', 'ExternalReadRetry', 'ModelCacheEntryError', 'ModelStagingError',
-  'ModelUnloadedError', 'MultimodalWorkerUnsupportedError', 'SingleThreadCoreError',
+  'ModelUnloadedError', 'MultimodalWorkerUnsupportedError', 'RerankingError', 'SingleThreadCoreError',
   'TextToSpeechStreamingUnsupportedError',
 ];
 const errorNames = {
@@ -57,6 +57,10 @@ function errorSubclassNames(code) {
   return names.sort();
 }
 
+test('WebGPU reranking is off by default', () => {
+  assert.match(cmake, /^option\(LLAMADART_WEBGPU_ENABLE_GPU_RERANKING "[^"]+" OFF\)$/m);
+});
+
 test('Release sizes model and bridge code while leaving CPU kernels at CMake defaults', () => {
   const targets = cmake.match(/foreach\(target IN ITEMS ([^)]+)\)\s+target_compile_options\(\$\{target\} PRIVATE "\$<\$<CONFIG:Release>:-Os>"\)/);
   assert.ok(targets, 'missing per-target Release -Os options');
@@ -78,7 +82,7 @@ test('the bridge leaves upstream ggml-webgpu exception flags intact for unwind c
 for (const file of ['llama_webgpu_bridge.js', 'llama_webgpu_bridge_worker.js']) {
   test(`${file} is minified and keeps the core import hints`, () => {
     const code = readFileSync(new URL(`js/${file}`, root), 'utf8');
-    assert.ok(Buffer.byteLength(code) < 280 * 1024, 'expected a minified bundle below 280 KiB');
+    assert.ok(Buffer.byteLength(code) < 288 * 1024, 'expected a minified bundle below 288 KiB');
     assert.match(code, /\bimport\(\/\* @vite-ignore \*\/ \/\* webpackIgnore: true \*\/\s*[$\w]+\)/);
   });
 }
@@ -132,6 +136,7 @@ test('exported error instances report their class name', async () => {
     ImageGenerationError: new image.ImageGenerationError('code', 'm'),
     ModelStagingError: new bridge.ModelStagingError('code', 'm'),
     ModelUnloadedError: new bridge.ModelUnloadedError(),
+    RerankingError: new bridge.RerankingError('RERANKING_FAILED', 'm'),
     SingleThreadCoreError: new bridge.SingleThreadCoreError('m'),
     TextToSpeechStreamingUnsupportedError: new bridge.TextToSpeechStreamingUnsupportedError(),
     MultimodalWorkerUnsupportedError: new bridge.MultimodalWorkerUnsupportedError(),

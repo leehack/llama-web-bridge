@@ -3,6 +3,7 @@
 import { LlamaWebGpuBridge } from './bridge.ts';
 import { resolveCoreAssets } from './default_assets.ts';
 import { decisionErrorCodeOf } from './internal/decision.ts';
+import { RerankingError } from './internal/reranking.ts';
 import { EMBED_BATCH_PROGRESS_OPTION, EmbeddingError } from './internal/embedding.ts';
 import { ModelUnloadedError } from './internal/core_guard.ts';
 import { CoreAssetError } from './internal/core_preflight.ts';
@@ -69,6 +70,12 @@ export function installBridgeWorkerHost() {
       id,
       message,
       ...(error instanceof EmbeddingError ? { embeddingErrorCode: error.code } : {}),
+      ...(error instanceof RerankingError ? {
+        rerankingErrorCode: error.code,
+        ...(error.index === undefined ? {} : { rerankingInputSize: {
+          index: error.index, tokenCount: error.tokenCount, maxInputTokens: error.maxInputTokens,
+        } }),
+      } : {}),
       ...(error instanceof CrossOriginIsolationError || error instanceof SingleThreadCoreError
         || error instanceof ModelUnloadedError
         ? { errorCode: error.code } : {}),
@@ -486,6 +493,16 @@ export function installBridgeWorkerHost() {
         };
         const value = await bridge.loadLoraAdapter(args[0] as string | ArrayBuffer | ArrayBufferView, options);
         self.postMessage({ type: 'result', id, value });
+        return;
+      }
+
+      if (method === 'rerank' || method === 'createRerankingContext') {
+        const value = method === 'rerank'
+          ? await bridge.rerank(args[0] as string, args[1] as string[], (payload) => {
+            self.postMessage({ type: 'event', id, event: 'progress', payload });
+          })
+          : await bridge.createRerankingContext();
+        self.postMessage({ type: 'result', id, value, state: snapshotBridgeState(bridge) });
         return;
       }
 

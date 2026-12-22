@@ -1,5 +1,9 @@
 // Direct (same-thread) runtime that drives the Emscripten core.
 
+import { missingRerankingCapability, missingRerankingModel, noRerankingModel, RerankingError, rerankingCapabilitiesFrom,
+  rerankingCoreError, snapshotRerank } from './internal/reranking.ts';
+import type { RerankingProgress } from './internal/reranking.ts';
+import type { RerankOutput, RerankingCapabilities, RerankingInputSize } from './llama_webgpu_bridge.d.ts';
 import { createAbortError, throwIfAborted } from './internal/abort.ts';
 import {
   GENERATION_ALREADY_ACTIVE_MESSAGE,
@@ -362,6 +366,7 @@ export class LlamaWebGpuBridgeRuntime {
   declare _modelCacheState: string;
   declare _modelCacheName: string;
   declare _loadedModelUrl: ModelSource | null;
+  declare _rerankingContext: boolean;
   declare _loadedCallerSource: CallerModelSources | null;
   declare _callerSourceHolds: ExternalModelReader[];
   declare _mmProjSourceUrl: string | null;
@@ -479,6 +484,7 @@ export class LlamaWebGpuBridgeRuntime {
     this._modelCacheState = 'disabled';
     this._modelCacheName = defaultModelCacheName;
     this._loadedModelUrl = null;
+    this._rerankingContext = false;
     this._loadedCallerSource = null;
     this._callerSourceHolds = [];
     this._mmProjSourceUrl = null;
@@ -795,6 +801,7 @@ export class LlamaWebGpuBridgeRuntime {
         nCtx: this._nCtx,
         nThreads: this._threads,
         nGpuLayers: 0,
+        rerankingContext: this._rerankingContext,
         useCache: true,
         forceRemoteFetchBackend: false,
         remoteFetchChunkBytes: this._resolveRemoteFetchChunkBytes(options),
@@ -2142,6 +2149,7 @@ export class LlamaWebGpuBridgeRuntime {
     this._releaseJsModelStaging(core);
     this._modelPath = null;
     this._modelBytes = 0;
+    this._rerankingContext = false;
     this._modelSource = 'network';
     this._mmProjPath = null;
     this._mmSupportsVision = false;
@@ -3095,8 +3103,17 @@ export class LlamaWebGpuBridgeRuntime {
     const previousGpuActive = this._gpuActive;
     const previousBackendLabels = this._backendLabels;
     try {
-      const contextSize = await this._loadModelFromUrl(url, options, resolvedLoadState);
+      let contextSize = await this._loadModelFromUrl(url, options, resolvedLoadState);
       const core = this._core!;
+      if (options.rerankingContext === true) {
+        try {
+          await this._createRerankingContext(false);
+          contextSize = this._nCtx;
+        } catch (error) {
+          if (!this._coreRetired && this._modelBytes > 0) await this._releaseLoadedModel(core);
+          throw error;
+        }
+      }
       const metadata = this.getModelMetadata();
       this._assertCoreLive(core);
       publishSharedCoreState(core, {
@@ -6326,6 +6343,102 @@ export class LlamaWebGpuBridgeRuntime {
   _embeddingAssetVersion() {
     return embeddingAssetVersion(this._coreVariant === 'wasm64'
       ? this._config.coreModuleUrlMem64 : this._config.coreModuleUrl);
+  }
+
+  _rerankingCore() {
+    const core = this._core;
+    const prefix = 'llamadart_webgpu_';
+    const names = ['reranking_capabilities_json', 'create_reranking_context', 'rerank_begin',
+      'rerank_add_document', 'rerank_step', 'rerank_error_json', 'rerank_result_json', 'rerank_end'];
+    if (!core || !names.every(name => typeof core[('_' + prefix + name) as keyof LlamaCoreModule] === 'function')) {
+      throw missingRerankingCapability(this._embeddingAssetVersion());
+    }
+    return core;
+  }
+
+  async getRerankingCapabilities(): Promise<RerankingCapabilities> {
+    if (this._modelBytes <= 0) return { ...noRerankingModel, classifierLabels: [] };
+    const core = this._rerankingCore();
+    let value: unknown;
+    try {
+      value = JSON.parse(core.ccall('llamadart_webgpu_reranking_capabilities_json', 'string', [], []) || 'null');
+    } catch (error) {
+      if (error instanceof WebAssembly.RuntimeError) throw error;
+      throw missingRerankingCapability(this._embeddingAssetVersion());
+    }
+    return rerankingCapabilitiesFrom(value, this._embeddingAssetVersion());
+  }
+
+  async _createRerankingContext(publish: boolean): Promise<void> {
+    if (this._modelBytes <= 0) throw missingRerankingModel();
+    const core = this._rerankingCore();
+    const rc = Number(await core.ccall('llamadart_webgpu_create_reranking_context', 'number', [], [], { async: true }));
+    if (rc === -39) {
+      await this._releaseLoadedModel(core);
+    }
+    if (rc !== 0 && rc !== -34) throw rerankingCoreError(rc);
+    this._nCtx = this._readNativeContextSize(core) ?? this._nCtx;
+    const state = readSharedCoreState(core);
+    if (publish && state?.loaded && state.ownerId === this._runtimeId) {
+      publishSharedCoreState(core, { ...state, contextSize: this._nCtx });
+    }
+    if (rc !== 0) throw rerankingCoreError(rc);
+    this._rerankingContext = true;
+  }
+
+  createRerankingContext(): Promise<void> {
+    return this._createRerankingContext(true);
+  }
+
+  async rerank(query: string, documents: string[], progress?: RerankingProgress): Promise<RerankOutput> {
+    const inputs = snapshotRerank(query, documents);
+    if (this._modelBytes <= 0) throw missingRerankingModel();
+    const core = this._rerankingCore();
+    this._abortRequested = false;
+    const check = (rc = 0) => {
+      if (this._abortRequested) throw rerankingCoreError(-37);
+      if (rc < 0) {
+        const size = rc === -35
+          ? JSON.parse(core.ccall('llamadart_webgpu_rerank_error_json', 'string', [], []) || 'null') as RerankingInputSize
+          : undefined;
+        throw rerankingCoreError(rc, size);
+      }
+    };
+    const textCall = (name: string, text: string) => {
+      // ccall copies the array to the 1 MiB Wasm stack.
+      const limit = 512 * 1024;
+      const bytes = text.length <= limit ? textEncoder.encode(text) : null;
+      if (!bytes || bytes.length > limit) {
+        throw new RerankingError('RERANKING_INPUT_TOO_LARGE', 'A reranking query or document must fit in 512 KiB of UTF-8.');
+      }
+      return Number(core.ccall('llamadart_webgpu_rerank_' + name, 'number', ['array', 'number'], [bytes, bytes.length]));
+    };
+
+    const began = textCall('begin', query);
+    if (began < 0) check(began);
+    try {
+      check();
+      for (const text of inputs) check(textCall('add_document', text));
+      for (let remaining = inputs.length; remaining > 0;) {
+        const next = Number(await core.ccall('llamadart_webgpu_rerank_step', 'number', [], [], { async: true }));
+        check(next);
+        if (!Number.isInteger(next) || next >= remaining) throw rerankingCoreError(-36);
+        remaining = next;
+        progress?.({ completed: inputs.length - remaining, total: inputs.length });
+        // A Wasm CPU pass can finish before the worker can receive a cancel message.
+        await new Promise(resolve => setTimeout(resolve, 0));
+        check();
+      }
+      const result = JSON.parse(core.ccall('llamadart_webgpu_rerank_result_json', 'string', [], []) || 'null') as RerankOutput;
+      if (!Array.isArray(result?.scores) || result.scores.length !== inputs.length
+          || !Array.isArray(result.classifierLabels) || !result.classifierLabels.length
+          || !result.scores.every(row => Array.isArray(row) && row.length === result.classifierLabels.length && row.every(Number.isFinite))) {
+        throw rerankingCoreError(-36);
+      }
+      return result;
+    } finally {
+      if (this._core === core && !this._coreRetired) core.ccall('llamadart_webgpu_rerank_end', null, [], []);
+    }
   }
 
   async getEmbeddingCapabilities(): Promise<EmbeddingCapabilities> {

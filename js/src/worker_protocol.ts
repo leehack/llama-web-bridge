@@ -4,6 +4,8 @@ import type { BridgeConfig } from './default_assets.ts';
 import type {
   DecisionErrorCode,
   EmbeddingErrorCode,
+  RerankingErrorCode,
+  RerankingInputSize,
   LlamaWebGpuBridge,
   LlamaWebGpuBridgeConfig,
   ModelMetadata,
@@ -51,6 +53,8 @@ export interface WorkerResponse {
   state?: BridgeStateSnapshot;
   message?: string;
   embeddingErrorCode?: EmbeddingErrorCode;
+  rerankingErrorCode?: RerankingErrorCode;
+  rerankingInputSize?: RerankingInputSize;
   decisionErrorCode?: DecisionErrorCode;
   modelStagingErrorCode?: ModelStagingErrorCode;
   coreAssetError?: CoreAssetErrorPayload;

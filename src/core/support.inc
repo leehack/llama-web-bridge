@@ -436,6 +436,7 @@ void refresh_tts_progress_json(
 }
 
 void free_runtime() {
+  g_reranking = {};
   end_generation_state();
   g_sampler_candidates.clear();
   g_sampler_candidates.shrink_to_fit();

@@ -541,6 +541,49 @@ node scripts/smoke/bundler_packaging.mjs --dist-dir "$OUT_DIR" \
   --model-sha256 "$LLAMA_WEBGPU_SMOKE_MODEL_SHA256"
 ```
 
+### Reranking qualification
+
+Build all four cores with the pinned emsdk. Supply local GGUF files and the
+frozen full-class reference for each model.
+
+| Model ID | Repository and GGUF |
+| --- | --- |
+| `bge` | `gpustack/bge-reranker-v2-m3-GGUF`, `bge-reranker-v2-m3-Q8_0.gguf` |
+| `jina` | `ggml-org/models`, `jina-reranker-v1-tiny-en/ggml-model-f16.gguf` |
+| `qwen3` | `ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF`, `qwen3-reranker-0.6b-q8_0.gguf` |
+
+The smoke validates each model SHA-256. Use the shared
+`llamadart/test/fixtures/reranking/cases.json` corpus. To produce a reference,
+use the pinned native `llama-quantize --allow-requantize MODEL.gguf F32.gguf F32`,
+then compile `scripts/smoke/reranking_reference.cpp` against the pinned native
+llama.cpp `llama` and `llama-common` libraries, with the `include`,
+`ggml/include`, `common`, and `vendor` headers. Run it as
+`reranking-reference F32.gguf cases.json > reference.json`.
+The reference driver reads the full class vector on CPU, one document per pass,
+with F32 KV where the model has a KV cache.
+
+```sh
+node scripts/smoke/reranking.mjs --dist-dir dist --model qwen3 \
+  --model-path /path/to/qwen3-reranker-0.6b-q8_0.gguf \
+  --cases-path /path/to/cases.json --reference-path /path/to/reference.json \
+  --memory-mode wasm32 --runtime-mode worker --sequences 4 --lifecycle \
+  --artifacts-dir /path/to/receipts
+```
+
+Repeat with `--runtime-mode direct`, `--memory-mode wasm64`, `--single-thread`,
+and both `--sequences 1` and `--sequences 4`. Use `--projector-model-path` and
+`--projector-path` with a matching vision model and projector to check
+attachment refusal. On CPU Qwen3, `--context-switch` derives a fixture from the
+pinned model to check generation and next-token scoring immediately after a
+real context replacement, and to check invalid UTF-8 in classifier labels.
+Use `--gpu refuse` with the
+default build to exercise the explicit refusal on the physical GPU.
+For local GPU parity qualification, build a separate core with CMake
+`-DLLAMADART_WEBGPU_ENABLE_GPU_RERANKING=ON` and use `--gpu qualify`.
+A score outside its frozen gate makes the smoke fail and retains the raw
+classifier vectors and console trace. `--flash-off` is a BGE diagnostic.
+Use the default auto flash-attention setting for the release decision.
+
 ### Multimodal embedding qualification
 
 The opt-in embedding smoke uses existing local model/projector files and an

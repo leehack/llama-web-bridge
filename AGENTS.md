@@ -74,6 +74,7 @@ The scripts below live in `scripts/smoke/` unless a different path is shown.
 | Asset resolution or npm packaging | `bundler_packaging.mjs` |
 | llama.cpp pin or multimodal completion | `multimodal.mjs` through direct and worker runtimes, and `scripts/build/verify_asyncify_denylist.sh` on all four cores |
 | Asyncify denylist (`cmake/asyncify_remove.cmake`) | `scripts/build/verify_asyncify_denylist.sh` per core (CI runs it) and `tests/build/asyncify_remove_contract_test.mjs` |
+| Reranking | `reranking.mjs` on both memory and threading modes, direct and worker |
 | Multimodal embeddings | `multimodal_embeddings.mjs` with the pinned BF16 fixtures |
 | Samplers or grammars | `grammar.mjs` with both the state-persistence and multimodal models |
 | Next-token scoring or prompt evaluation | `next_token_scores.mjs` with the state-persistence model |

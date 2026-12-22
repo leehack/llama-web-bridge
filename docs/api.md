@@ -541,6 +541,7 @@ Common `options` keys:
 | `safariMaxGpuLayers` | Per-load Safari GPU layer cap. Apple Safari before 27 or with an unknown version defaults to one layer, including for full-offload requests. Safari 27 and newer default to no cap. On Apple Safari, finite values up to `2147483647` set a maximum (rounded down to an integer of at least `1`). Larger values, including `Infinity`, opt out. |
 | `safariGpuProbe` | Set to `false` to skip the Safari load-time GPU probe. |
 | `nBatch`, `nUbatch` | Per-load batch and micro-batch overrides. |
+| `rerankingContext` | Create a [RANK context](#reranking) before returning. A failure rejects the load and releases the loaded model. |
 | `useCache`, `force` | Cache Storage controls for HTTP(S) model responses. A cache miss writes the model to Cache Storage during the download. If the cache write fails, the download can still finish and load the model. Cancellation during transfer discards the incomplete entry. WebKit stores 16 MiB parts and a manifest. A Web Lock allows one context to store a given model in a given cache at a time. When a load needs to download a model and the lock is busy, Web Locks are unavailable, or `crypto.randomUUID()` is unavailable, the load proceeds uncached. The cache layout is private on every engine. Use `isModelCached()` to check for a cached model. |
 | `streamResumeRetries` | Maximum retry count per shard for resuming or restarting a streamed model download. |
 | `remoteFetchThresholdBytes`, `remoteFetchChunkBytes` | Per-load remote-fetch tuning. |
@@ -1431,6 +1432,75 @@ checked before the first embedding; expanded capacity/format is checked for
 each input before that input's inference. Execution is sequential; worker mode
 forwards the batch as one request, whose timeout restarts after each finished
 input. Each parts array is one vector.
+
+## Reranking
+
+Load a classifier GGUF on CPU Wasm and create its RANK context before scoring.
+
+```js
+await bridge.loadModelFromUrl('/reranker.gguf', {
+  nGpuLayers: 0,
+  nSeqMax: 4,
+  rerankingContext: true,
+});
+const { supported } = await bridge.getRerankingCapabilities();
+if (supported) {
+  const { scores, classifierLabels } = await bridge.rerank(
+    'What is the capital of France?',
+    ['Paris is the capital of France.', 'A banana is a yellow fruit.'],
+  );
+}
+```
+
+### `getRerankingCapabilities()`
+
+Returns API version `1`, `supported`, the output count and order through
+`classifierLabels` (one string or `null` for each class),
+`maxInputTokens` per full pair, and `maxParallelSequences`. The limit includes
+the query, document, and template or framing tokens. Unsupported contexts
+return empty labels, zero limits, and a `reason` of `NO_MODEL`,
+`NOT_RANK_POOLED`, `NO_CLASSIFIER_OUTPUTS`, `ENCODER_DECODER`, or
+`GPU_DISABLED`. Use `nGpuLayers: 0` to rerank with the shipped bridge.
+
+### `createRerankingContext()`
+
+Reuses an existing RANK context. Switching the loaded classifier model to
+RANK pooling discards its previous context and cached state. The bridge refuses the switch while
+generation or speech synthesis is active or while a projector, draft model,
+speculative session, or applied LoRA adapter is present. A failed switch
+attempts to recreate the original context. If that also fails, the bridge
+unloads the model. Save and restore a state file using the same context type
+and settings. The state identity omits pooling type.
+
+### `rerank(query, documents)`
+
+Returns `{ scores, classifierLabels }`, with one finite vector in model class
+order per document. Score interpretation depends on the model. For example,
+the pinned two-class Qwen3 reranker returns probabilities in `yes`, `no`
+order. The named `rerank` template substitutes the original placeholders
+once. The fallback frames the pair with the model's vocabulary markers.
+
+An empty document array returns an empty score array. The bridge checks every
+full pair for overflow before scoring, then packs pairs by token capacity and
+sequence limit. Individual queries and documents are limited to 512 KiB of
+UTF-8 before they cross into Wasm. Inference clears context memory and the cached prompt. A
+subsequent compatible completion re-evaluates its prompt. `embed` and
+`embedBatch` reject RANK contexts. Direct and worker runtimes serialize the
+request with other bridge operations. `cancel()` can interrupt the active
+rerank between passes and rejects it with `AbortError`. A later request can
+reuse the context.
+
+`RerankingError.code` describes a rejected request.
+
+| Code | Condition |
+| --- | --- |
+| `RERANKING_CAPABILITY_UNAVAILABLE` | The loaded assets lack reranking API version 1. |
+| `RERANKING_UNSUPPORTED` | The model or backend cannot rerank, or the context lacks RANK pooling. |
+| `RERANKING_CONTEXT_UNAVAILABLE` | The model is absent or an incompatible operation or attachment is active. |
+| `RERANKING_CONTEXT_FAILED` | The bridge could not switch to RANK pooling. |
+| `INVALID_RERANKING_INPUT` | Expected a query string and an array of document strings. |
+| `RERANKING_INPUT_TOO_LARGE` | The query or document exceeds the UTF-8 byte limit, or a pair exceeds the token limit. Token overflows carry zero-based `index`, `tokenCount`, and `maxInputTokens`. |
+| `RERANKING_FAILED` | The native pass or classifier readback failed. |
 
 ## Next-token scoring
 

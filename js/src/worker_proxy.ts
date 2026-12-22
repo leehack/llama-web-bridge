@@ -6,6 +6,7 @@ import {
   withDecisionErrorCode,
 } from './internal/decision.ts';
 import { createModelTransferLengthError } from './internal/download.ts';
+import { RerankingError } from './internal/reranking.ts';
 import { EMBEDDING_MEDIA_WORKER_TIMEOUT_MS, EmbeddingError, hasEmbeddingMediaParts } from './internal/embedding.ts';
 import {
   CROSS_ORIGIN_ISOLATION_REQUIRED,
@@ -248,6 +249,8 @@ export class BridgeWorkerProxy {
         const callerStagingError = pending.hasCallerSource && isModelStagingErrorCode(message.modelStagingErrorCode);
         const workerError: Error & { state?: unknown; llamadartCallerSource?: boolean } = isCoreAssetErrorPayload(message.coreAssetError)
           ? new CoreAssetError(message.coreAssetError.code, errorMessage, message.coreAssetError)
+          : message.rerankingErrorCode
+          ? new RerankingError(message.rerankingErrorCode, errorMessage, message.rerankingInputSize)
           : message.embeddingErrorCode
           ? new EmbeddingError(message.embeddingErrorCode, errorMessage)
           : ((pending.hasCallerSource || jsBackedStagingMode(this._config) !== 'off')

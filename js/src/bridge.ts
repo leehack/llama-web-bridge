@@ -4,6 +4,9 @@ import { cancelRemoteFetchHandle, REMOTE_FETCH_CANCEL_UNAVAILABLE_NOTE } from '.
 import { createAbortError, throwIfAborted } from './internal/abort.ts';
 import { embeddingAssetVersion, embeddingCapabilitiesFrom, missingEmbeddingCapability, snapshotEmbedInput } from './internal/embedding.ts';
 import { NO_COMPLETION_CAPABILITIES, completionCapabilitiesFrom, requireCompletionCapabilities, resolveCompletionSamplingOptions } from './internal/completion_options.ts';
+import { missingRerankingCapability, rerankingCapabilitiesFrom, snapshotRerank } from './internal/reranking.ts';
+import type { RerankingProgress } from './internal/reranking.ts';
+import type { RerankOutput, RerankingCapabilities } from './llama_webgpu_bridge.d.ts';
 import { tokenLogprobsFrom } from './internal/next_token_scores.ts';
 import {
   INVALID_GRAMMAR_ERROR_TEXT,
@@ -234,6 +237,7 @@ const MODEL_OPERATION_KINDS: ReadonlySet<string> = new Set([
   'lora-adapter-load', 'lora-adapter-set', 'lora-adapter-remove', 'lora-adapters-clear',
   'tokenize', 'detokenize', 'state-identity', 'state-save-file', 'state-load-file', 'state-save-bytes',
   'state-load-bytes', 'embedding', 'embedding-batch', 'next-token-scoring',
+  'reranking-context', 'reranking',
 ]);
 
 declare const __BRIDGE_RELEASE_TAG__: string | undefined;
@@ -4042,6 +4046,49 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
       await this._ensureRuntimeReadyAfterWorkerFallback({}, error);
       return this._runtime!.detokenize(normalized, special);
     }
+  }
+
+  async getRerankingCapabilities(): Promise<RerankingCapabilities> {
+    return this._runExclusive(async () => {
+      const result = await this._rerankingCall('getRerankingCapabilities', [],
+        () => this._runtime!.getRerankingCapabilities());
+      return rerankingCapabilitiesFrom(result, embeddingAssetVersion(this._config.workerUrl));
+    }, { kind: 'reranking-capabilities' });
+  }
+
+  async createRerankingContext(): Promise<void> {
+    return this._runExclusive(async () => {
+      await this._rerankingCall('createRerankingContext', [], () => this._runtime!.createRerankingContext());
+      this._loadedModelOptions = { ...this._loadedModelOptions, rerankingContext: true };
+    }, { kind: 'reranking-context' });
+  }
+
+  async rerank(query: string, documents: string[], progress?: RerankingProgress): Promise<RerankOutput> {
+    const inputs = snapshotRerank(query, documents);
+    return this._runExclusive(() => this._rerankingCall('rerank', [query, inputs],
+      () => this._runtime!.rerank(query, inputs, progress)), { kind: 'reranking' });
+  }
+
+  async _rerankingCall<T>(method: string, args: unknown[], direct: () => Promise<T>): Promise<T> {
+    if (this._workerProxy) {
+      try {
+        await this._restoreWorkerModelIfMissing();
+        if (method === 'rerank') this._throwIfOperationCancelled(undefined, 'Reranking was cancelled.');
+        const result = await this._callWorker<T>(method, args);
+        if (method === 'rerank') this._throwIfOperationCancelled(undefined, 'Reranking was cancelled.');
+        return result;
+      } catch (error) {
+        this._throwIfOperationCancelled(error, 'Reranking was cancelled.');
+        if (error instanceof Error && /bridge\[method\] is not a function/.test(error.message)) {
+          throw missingRerankingCapability(embeddingAssetVersion(this._config.workerUrl));
+        }
+        if (!this._isWorkerUnusableError(error)) throw error;
+        this._disableWorkerFallback(error);
+        await this._waitForWorkerDisposal();
+        await this._ensureRuntimeReadyAfterWorkerFallback({}, error);
+      }
+    }
+    return direct();
   }
 
   async getEmbeddingCapabilities(): Promise<EmbeddingCapabilities> {
