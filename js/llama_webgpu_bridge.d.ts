@@ -72,6 +72,8 @@ export interface RemoteFetchCancelHandle {
 }
 
 export interface LoadModelOptions {
+  /** Replace the loaded model context with RANK pooling before returning. */
+  rerankingContext?: boolean;
   progressCallback?: (progress: BridgeProgressEvent) => void;
   signal?: AbortSignal;
   /**
@@ -403,6 +405,34 @@ export type EmbedPart =
   | { type: 'image'; bytes?: Uint8Array; url?: string; width?: number; height?: number }
   | { type: 'audio'; samples?: Float32Array; bytes?: Uint8Array; url?: string };
 export type EmbedInput = string | EmbedPart[];
+export interface RerankingCapabilities {
+  apiVersion: 1;
+  supported: boolean;
+  reason?: 'NO_MODEL' | 'NOT_RANK_POOLED' | 'ENCODER_DECODER' | 'NO_CLASSIFIER_OUTPUTS' | 'GPU_DISABLED';
+  classifierLabels: (string | null)[];
+  maxInputTokens: number;
+  maxParallelSequences: number;
+}
+export interface RerankOutput {
+  scores: number[][];
+  classifierLabels: (string | null)[];
+}
+export type RerankingErrorCode = 'RERANKING_CAPABILITY_UNAVAILABLE' | 'INVALID_RERANKING_INPUT'
+  | 'RERANKING_UNSUPPORTED' | 'RERANKING_CONTEXT_UNAVAILABLE' | 'RERANKING_CONTEXT_FAILED'
+  | 'RERANKING_INPUT_TOO_LARGE' | 'RERANKING_FAILED';
+export interface RerankingInputSize {
+  index: number;
+  tokenCount: number;
+  maxInputTokens: number;
+}
+export class RerankingError extends Error {
+  code: RerankingErrorCode;
+  index?: number;
+  tokenCount?: number;
+  maxInputTokens?: number;
+  constructor(code: RerankingErrorCode, message: string, input?: RerankingInputSize);
+}
+
 export interface EmbeddingCapabilities {
   apiVersion: 1;
   text: boolean;
@@ -804,6 +834,9 @@ export class LlamaWebGpuBridge {
   stateSaveBytes(tokens?: number[] | ArrayLike<number>): Promise<Uint8Array>;
   stateLoadBytes(bytes: Uint8Array | ArrayBuffer | ArrayLike<number>, tokenCapacity?: number): Promise<StateLoadResult>;
 
+  getRerankingCapabilities(): Promise<RerankingCapabilities>;
+  createRerankingContext(): Promise<void>;
+  rerank(query: string, documents: string[]): Promise<RerankOutput>;
   getEmbeddingCapabilities(): Promise<EmbeddingCapabilities>;
   /** A parts array produces one pooled vector. No template or task prefix is inserted. */
   embed(input: EmbedInput, options?: EmbedOptions): Promise<number[]>;

@@ -28,6 +28,7 @@
 #include "ggml-backend.h"
 #include "llama-cpp.h"
 #include "llama-ext.h"
+#include "llama-model.h"
 #include "llama.h"
 #include "mtmd-helper.h"
 #include "mtmd.h"
@@ -52,6 +53,7 @@
 #include "llama_webgpu_lora.h"
 #include "llama_webgpu_mtmd_compat.h"
 #include "llama_webgpu_next_token_scores.h"
+#include "llama_webgpu_reranking.h"
 #include "llama_webgpu_sampler.h"
 #include "llama_webgpu_speculative.h"
 #include "llama_webgpu_state.h"
@@ -94,6 +96,8 @@ extern "C" {
 #include "core/exports_context.inc"
 
 #include "core/exports_embedding.inc"
+
+#include "core/exports_reranking.inc"
 
 #include "core/exports_generation.inc"
 

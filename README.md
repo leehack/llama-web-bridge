@@ -176,6 +176,8 @@ cores cap requested thread counts to their compiled pthread pool. See the
   Apple Safari before version 27 are capped at one GPU layer by default.
   [Staging API](docs/api.md#js-backed-model-staging) ·
   [Browser measurements](docs/single_thread.md)
+- **Reranking.** Score query/document pairs with a rank-pooled GGUF on CPU
+  Wasm, in the direct or worker runtime. [API](docs/api.md#reranking)
 - **Multimodal embeddings.** Pool ordered text, image, and audio parts with
   compatible models and projectors. Probe the active runtime with
   `getEmbeddingCapabilities()`.

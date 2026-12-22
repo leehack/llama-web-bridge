@@ -60,6 +60,7 @@ std::string g_last_embedding_json = "[]";
 std::string g_last_next_token_scores_json = "{}";
 std::string g_backend_json = "[]";
 std::string g_model_meta_json = "{}";
+llamadart_webgpu_detail::rerank_request g_reranking;
 bool g_model_uses_gpu_ops = false;
 std::vector<llama_token> g_cached_prompt_tokens;
 // Token counts of the latest generation, reset when it begins.

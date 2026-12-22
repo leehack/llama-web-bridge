@@ -91,6 +91,14 @@ export interface LlamaCoreModule {
   _llamadart_webgpu_add_next_logit_bias?: unknown;
   _llamadart_webgpu_embedding_capabilities_json?: unknown;
   _llamadart_webgpu_embed_parts_to_json?: unknown;
+  _llamadart_webgpu_reranking_capabilities_json?: unknown;
+  _llamadart_webgpu_create_reranking_context?: unknown;
+  _llamadart_webgpu_rerank_begin?: unknown;
+  _llamadart_webgpu_rerank_add_document?: unknown;
+  _llamadart_webgpu_rerank_step?: unknown;
+  _llamadart_webgpu_rerank_error_json?: unknown;
+  _llamadart_webgpu_rerank_result_json?: unknown;
+  _llamadart_webgpu_rerank_end?: unknown;
   // Present only in builds that return generated and detokenized text as bytes.
   _llamadart_webgpu_last_output_bytes_json?: unknown;
   _llamadart_webgpu_last_detokenized_bytes_json?: unknown;
