@@ -620,17 +620,21 @@ const CASES = [
       'llamadart_webgpu_draft_context_init',
       'llamadart_webgpu_speculative_init',
     ];
-    const dryUnwind = [
+    const llamaUnwind = [
       'llama_sampler_init_dry',
       '_ZNK11llama_vocab4impl8tokenizeERKNSt3__212basic_stringIcNS1_11char_traitsIcEENS1_9allocatorIcEEEEbb',
       '_ZN25llm_tokenizer_spm_session9resegmentER10llm_symbolRNSt3__26vectorIiNS2_9allocatorIiEEEE',
       '_Z22unicode_cpts_from_utf8RKNSt3__212basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEEE',
+      '_ZL17llama_decode_textRKNSt3__212basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEEE',
+      '_ZN11llama_vocab4impl4loadER18llama_model_loaderRK6LLM_KV',
+      '_ZN25llm_tokenizer_ugm_session16normalize_prefixERKNSt3__212basic_stringIcNS0_11char_traitsIcEENS0_9allocatorIcEEEEm',
+      '_ZN18llama_model_arwkv717load_arch_tensorsER18llama_model_loader',
     ];
     assert.deepEqual(names, [
       'llamadart_webgpu_grammar_sampler_init',
       'llamadart_webgpu_grammar_sampler_accept',
       'llamadart_webgpu_dry_sampler_init',
-      ...dryUnwind,
+      ...llamaUnwind,
       'llamadart_webgpu_lora_adapter_init',
       ...speculativeWrappers,
       'llamadart_webgpu_state_set_data',
@@ -663,8 +667,8 @@ const CASES = [
     // keep matching exactly the intended set.
     assert.deepEqual(names.filter((name) => name.includes('gguf_init_from_file')), ['gguf_init_from_file']);
     assert.equal(names.filter((name) => name.includes('mtmd')).length, 13);
-    const dryFilter = cmake.match(/"-DFILTER=\((llama_sampler_init_dry[^)]+)\)"/)[1];
-    assert.deepEqual(names.filter((name) => new RegExp(dryFilter).test(name)), dryUnwind);
+    const llamaFilter = cmake.match(/"-DFILTER=\((llama_sampler_init_dry[^)]+)\)"/)[1];
+    assert.deepEqual(names.filter((name) => new RegExp(llamaFilter).test(name)), llamaUnwind);
     assert.deepEqual(names.filter((name) => name.includes('gguf')), [
       '_ZL31llama_model_load_from_file_implP12gguf_contextPFvP11ggml_tensorPvES3_RKNSt3__212basic_stringIcNS6_11char_traitsIcEENS6_9allocatorIcEEEERNS6_6vectorISC_NSA_ISC_EEEEP8_IO_FILE18llama_model_params',
       '_ZL16llama_model_loadP12gguf_contextPFvP11ggml_tensorPvES3_RKNSt3__212basic_stringIcNS6_11char_traitsIcEENS6_9allocatorIcEEEERNS6_6vectorISC_NSA_ISC_EEEEP8_IO_FILER18llama_model_params',
@@ -679,6 +683,19 @@ const CASES = [
     const speculativeExports = readFileSync(path.join(rootDir, 'src/core/exports_speculative.inc'), 'utf8');
     for (const [, name] of speculativeExports.matchAll(/EMSCRIPTEN_KEEPALIVE [^(]*?\b(llamadart_webgpu_\w+)\(/g)) {
       assert.ok(exported.includes(`'_${name}'`), `${name} is not in EXPORTED_FUNCTIONS`);
+    }
+  }],
+
+  ['required upstream tokenizer and ARWKV files compile with exception catching', () => {
+    const sourceProperties = /set_property\(\s*SOURCE\s+((?:"[^"]+"\s+)+)DIRECTORY\s+"\$\{LLAMA_CPP_DIR\}\/src"\s+APPEND\s+PROPERTY\s+COMPILE_OPTIONS\s+"\$\{LLAMADART_WEBGPU_EXCEPTION_CATCHING_ALLOWED\}"\s*\)/g;
+    const sources = new Set();
+    for (const [, paths] of cmake.matchAll(sourceProperties)) {
+      for (const [, source] of paths.matchAll(/"\$\{LLAMA_CPP_DIR\}\/src\/([^"]+)"/g)) {
+        sources.add(source);
+      }
+    }
+    for (const source of ['llama-sampler.cpp', 'llama-vocab.cpp', 'unicode.cpp', 'models/arwkv7.cpp']) {
+      assert.ok(sources.has(source), source + ' must compile with EXCEPTION_CATCHING_ALLOWED');
     }
   }],
 

@@ -5,6 +5,7 @@ import { test } from 'node:test';
 
 import { tokenizerMetadataFixture } from '../../scripts/smoke/state_persistence.mjs';
 import { DEFAULT_MODEL_CACHE, resolvePinnedModel, stageFile, withServer, withTempDir } from '../../scripts/smoke/support.mjs';
+import { byteBpeFixture, spmWithoutLinefeedFixture, ugmDryFixture, ungatedArwkvFixture } from './tokenizer_exception_fixture.mjs';
 
 async function generate({ core, worker }) {
   const { LlamaWebGpuBridge } = await import('/llama_webgpu_bridge.js');
@@ -84,10 +85,26 @@ async function generate({ core, worker }) {
     const bpeOptions = { temp: 0, nPredict: 1, ignoreEos: true, dryMultiplier: 0.8 };
     const bpeDryInit = await errorOf(bridge.createCompletion('hello', { ...bpeOptions, drySequenceBreakers: ['é'] }));
     const afterBpeDryInit = await bridge.createCompletion('hello', bpeOptions).then(() => 'ok', (error) => error.message);
+    const fixtureOptions = {
+      nCtx: 64, nThreads: 1, nGpuLayers: 0, useCache: false, forceRemoteFetchBackend: false,
+    };
+    await bridge.loadModelFromUrl('/byte-bpe.gguf', fixtureOptions);
+    const byteBpeIds = await bridge.tokenize('ac', false);
+    const byteBpeText = await bridge.detokenize([7]);
+    await bridge.loadModelFromUrl('/spm-no-linefeed.gguf', fixtureOptions);
+    const spmIds = await bridge.tokenize('a', false);
+    const spmText = await bridge.detokenize(spmIds);
+    await bridge.loadModelFromUrl('/ugm.gguf', fixtureOptions);
+    const ugmDry = await bridge.createCompletion('a', {
+      ...tinyOptions, drySequenceBreakers: ['é'], logitBias: { 4: 10 },
+    });
+    await bridge.loadModelFromUrl('/arwkv-ungated.gguf', fixtureOptions);
+    const arwkvIds = await bridge.tokenize('a', false);
     return {
       mirostat, dry, logitBias, execution, variant, notes, repeatedText, otherText, before, biased, banned,
       dried, dryOptOut, withBreaker, badBias, badDry, after, plain, mirostatRuns,
       validDry, badDryInit, afterDryInit, bpeDryInit, afterBpeDryInit,
+      byteBpeIds, byteBpeText, spmIds, spmText, ugmDry, arwkvIds,
     };
   } finally {
     await bridge.dispose();
@@ -119,6 +136,10 @@ test('sampler controls run against the pinned GGUF in direct and worker mode', {
     await stageFile(model, path.join(webRoot, 'tiny.gguf'));
     await stageFile(bpeModel, path.join(webRoot, 'bpe.gguf'));
     await fs.writeFile(path.join(webRoot, 'tokenizer_metadata.gguf'), tokenizerMetadataFixture());
+    await fs.writeFile(path.join(webRoot, 'byte-bpe.gguf'), byteBpeFixture());
+    await fs.writeFile(path.join(webRoot, 'spm-no-linefeed.gguf'), spmWithoutLinefeedFixture());
+    await fs.writeFile(path.join(webRoot, 'ugm.gguf'), ugmDryFixture());
+    await fs.writeFile(path.join(webRoot, 'arwkv-ungated.gguf'), ungatedArwkvFixture());
     await fs.writeFile(path.join(webRoot, 'index.html'), '<!doctype html>');
     const browser = await chromium.launch();
     try {
@@ -154,6 +175,12 @@ test('sampler controls run against the pinned GGUF in direct and worker mode', {
                 assert.equal(result.afterDryInit, 'a');
                 assert.equal(result.bpeDryInit, null);
                 assert.equal(result.afterBpeDryInit, 'ok');
+                assert.deepEqual(result.byteBpeIds, [4, 6]);
+                assert.equal(result.byteBpeText, '[UNK_BYTE_0xf09f9982🙂]');
+                assert.deepEqual(result.spmIds, [3, 4]);
+                assert.equal(result.spmText, ' a');
+                assert.equal(result.ugmDry, 'a');
+                assert.deepEqual(result.arwkvIds, [3, 4]);
                 for (const run of result.mirostatRuns) {
                   assert.ok(run.text.length > 0);
                   assert.notEqual(run.text, result.plain);

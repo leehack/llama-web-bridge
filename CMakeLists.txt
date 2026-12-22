@@ -168,7 +168,7 @@ add_executable(llama_webgpu_core
 # instrumentation they would pull in. The link setting also changes how every
 # other throw surfaces; llama_webgpu_core_post.js turns those back into aborts.
 set(LLAMADART_WEBGPU_EXCEPTION_CATCHING_ALLOWED
-    "-sEXCEPTION_CATCHING_ALLOWED=['llamadart_webgpu_grammar_sampler_init','llamadart_webgpu_grammar_sampler_accept','llamadart_webgpu_dry_sampler_init','llama_sampler_init_dry','_ZNK11llama_vocab4impl8tokenizeERKNSt3__212basic_stringIcNS1_11char_traitsIcEENS1_9allocatorIcEEEEbb','_ZN25llm_tokenizer_spm_session9resegmentER10llm_symbolRNSt3__26vectorIiNS2_9allocatorIiEEEE','_Z22unicode_cpts_from_utf8RKNSt3__212basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEEE','llamadart_webgpu_lora_adapter_init','llamadart_webgpu_draft_model_load_file','llamadart_webgpu_draft_context_init','llamadart_webgpu_speculative_init','llamadart_webgpu_state_set_data','llamadart_webgpu_state_read_file','llama_init_from_model','_ZN13llama_contextC2ERK11llama_model20llama_context_params','_ZN13llama_context13sched_reserveEv','_ZL31llama_model_load_from_file_implP12gguf_contextPFvP11ggml_tensorPvES3_RKNSt3__212basic_stringIcNS6_11char_traitsIcEENS6_9allocatorIcEEEERNS6_6vectorISC_NSA_ISC_EEEEP8_IO_FILE18llama_model_params','_ZL16llama_model_loadP12gguf_contextPFvP11ggml_tensorPvES3_RKNSt3__212basic_stringIcNS6_11char_traitsIcEENS6_9allocatorIcEEEERNS6_6vectorISC_NSA_ISC_EEEEP8_IO_FILER18llama_model_params','_ZN18llama_model_loaderC1EP12gguf_contextPFvP11ggml_tensorPvES4_RKNSt3__212basic_stringIcNS7_11char_traitsIcEENS7_9allocatorIcEEEERNS7_6vectorISD_NSB_ISD_EEEEP8_IO_FILE15llama_load_modebbbPK23llama_model_kv_overridePK32llama_model_tensor_buft_override','_ZN18llama_model_loaderC2EP12gguf_contextPFvP11ggml_tensorPvES4_RKNSt3__212basic_stringIcNS7_11char_traitsIcEENS7_9allocatorIcEEEERNS7_6vectorISD_NSB_ISD_EEEEP8_IO_FILE15llama_load_modebbbPK23llama_model_kv_overridePK32llama_model_tensor_buft_override','_ZN18llama_model_loader13load_all_dataEP12ggml_contextRNSt3__26vectorIP19ggml_backend_bufferNS2_9allocatorIS5_EEEEPNS3_INS2_10unique_ptrI11llama_mlockNS2_14default_deleteISB_EEEENS6_ISE_EEEEPFbfPvESI_','_ZN16llama_model_base12load_tensorsER18llama_model_loader','mtmd_init_from_file','_ZN12mtmd_contextC2EPKcPK11llama_modelRK19mtmd_context_paramsb','_Z15mtmd_model_loadPKcRK17mtmd_model_paramsP24ggml_backend_buffer_type','_ZZ15mtmd_model_loadPKcRK17mtmd_model_paramsP24ggml_backend_buffer_typeENK3$_0clE13mtmd_modality','_ZN17mtmd_model_loaderC2EPKcbPFbfPvES2_','_ZN17mtmd_model_loader12load_tensorsER10mtmd_modelP24ggml_backend_buffer_typeb','mtmd_tokenize','mtmd_tokenize_from_parts','mtmd_encode_chunk','mtmd_encode','mtmd_gen_audio_process','mtmd_batch_encode','_ZN14mtmd_tokenizer9add_mediaERNSt3__26vectorIPK11mtmd_bitmapNS0_9allocatorIS4_EEEE','gguf_init_from_file']")
+    "-sEXCEPTION_CATCHING_ALLOWED=['llamadart_webgpu_grammar_sampler_init','llamadart_webgpu_grammar_sampler_accept','llamadart_webgpu_dry_sampler_init','llama_sampler_init_dry','_ZNK11llama_vocab4impl8tokenizeERKNSt3__212basic_stringIcNS1_11char_traitsIcEENS1_9allocatorIcEEEEbb','_ZN25llm_tokenizer_spm_session9resegmentER10llm_symbolRNSt3__26vectorIiNS2_9allocatorIiEEEE','_Z22unicode_cpts_from_utf8RKNSt3__212basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEEE','_ZL17llama_decode_textRKNSt3__212basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEEE','_ZN11llama_vocab4impl4loadER18llama_model_loaderRK6LLM_KV','_ZN25llm_tokenizer_ugm_session16normalize_prefixERKNSt3__212basic_stringIcNS0_11char_traitsIcEENS0_9allocatorIcEEEEm','_ZN18llama_model_arwkv717load_arch_tensorsER18llama_model_loader','llamadart_webgpu_lora_adapter_init','llamadart_webgpu_draft_model_load_file','llamadart_webgpu_draft_context_init','llamadart_webgpu_speculative_init','llamadart_webgpu_state_set_data','llamadart_webgpu_state_read_file','llama_init_from_model','_ZN13llama_contextC2ERK11llama_model20llama_context_params','_ZN13llama_context13sched_reserveEv','_ZL31llama_model_load_from_file_implP12gguf_contextPFvP11ggml_tensorPvES3_RKNSt3__212basic_stringIcNS6_11char_traitsIcEENS6_9allocatorIcEEEERNS6_6vectorISC_NSA_ISC_EEEEP8_IO_FILE18llama_model_params','_ZL16llama_model_loadP12gguf_contextPFvP11ggml_tensorPvES3_RKNSt3__212basic_stringIcNS6_11char_traitsIcEENS6_9allocatorIcEEEERNS6_6vectorISC_NSA_ISC_EEEEP8_IO_FILER18llama_model_params','_ZN18llama_model_loaderC1EP12gguf_contextPFvP11ggml_tensorPvES4_RKNSt3__212basic_stringIcNS7_11char_traitsIcEENS7_9allocatorIcEEEERNS7_6vectorISD_NSB_ISD_EEEEP8_IO_FILE15llama_load_modebbbPK23llama_model_kv_overridePK32llama_model_tensor_buft_override','_ZN18llama_model_loaderC2EP12gguf_contextPFvP11ggml_tensorPvES4_RKNSt3__212basic_stringIcNS7_11char_traitsIcEENS7_9allocatorIcEEEERNS7_6vectorISD_NSB_ISD_EEEEP8_IO_FILE15llama_load_modebbbPK23llama_model_kv_overridePK32llama_model_tensor_buft_override','_ZN18llama_model_loader13load_all_dataEP12ggml_contextRNSt3__26vectorIP19ggml_backend_bufferNS2_9allocatorIS5_EEEEPNS3_INS2_10unique_ptrI11llama_mlockNS2_14default_deleteISB_EEEENS6_ISE_EEEEPFbfPvESI_','_ZN16llama_model_base12load_tensorsER18llama_model_loader','mtmd_init_from_file','_ZN12mtmd_contextC2EPKcPK11llama_modelRK19mtmd_context_paramsb','_Z15mtmd_model_loadPKcRK17mtmd_model_paramsP24ggml_backend_buffer_type','_ZZ15mtmd_model_loadPKcRK17mtmd_model_paramsP24ggml_backend_buffer_typeENK3$_0clE13mtmd_modality','_ZN17mtmd_model_loaderC2EPKcbPFbfPvES2_','_ZN17mtmd_model_loader12load_tensorsER10mtmd_modelP24ggml_backend_buffer_typeb','mtmd_tokenize','mtmd_tokenize_from_parts','mtmd_encode_chunk','mtmd_encode','mtmd_gen_audio_process','mtmd_batch_encode','_ZN14mtmd_tokenizer9add_mediaERNSt3__26vectorIPK11mtmd_bitmapNS0_9allocatorIS4_EEEE','gguf_init_from_file']")
 set(LLAMADART_WEBGPU_CORE_POST_JS "${CMAKE_CURRENT_SOURCE_DIR}/src/llama_webgpu_core_post.js")
 set_source_files_properties(src/llama_webgpu_grammar.cpp src/llama_webgpu_lora.cpp src/llama_webgpu_sampler.cpp src/llama_webgpu_speculative.cpp src/llama_webgpu_state.cpp PROPERTIES
     COMPILE_OPTIONS "${LLAMADART_WEBGPU_EXCEPTION_CATCHING_ALLOWED}")
@@ -177,11 +177,19 @@ set_source_files_properties(src/llama_webgpu_grammar.cpp src/llama_webgpu_lora.c
 # and a tail starting inside a multi-byte character reaches the BPE tokenizer's
 # invalid-UTF-8 path. Catching in the SPM tokenize/resegment frames frees their
 # temporary buffers, and unicode_cpts_from_utf8 replaces invalid bytes as
-# upstream does. These entries apply to all tokenization, not only DRY: measured
-# +14% SPM, +20% BPE and +33% Qwen3 tokenizer time on 234 KB, small next to
-# prompt evaluation. The UGM normalize_prefix frame is not covered: UGM is the
-# T5/encoder-only tokenizer, which this bridge cannot generate with.
+# upstream does. These entries apply to all tokenization. Prior measurements
+# showed +14% SPM, +20% BPE and +33% Qwen3 tokenizer time on 234 KB. UGM's
+# normalize_prefix repairs split UTF-8 and measured 1.13 to 1.80 ms on 20 KB
+# (+59%) on busy-host wasm32. Vocabulary load preserves upstream's byte-BPE
+# unknown-character marker and SPM newline fallback.
+include(cmake/verify_tokenizer_catches.cmake)
 set_property(SOURCE "${LLAMA_CPP_DIR}/src/llama-sampler.cpp" "${LLAMA_CPP_DIR}/src/llama-vocab.cpp" "${LLAMA_CPP_DIR}/src/unicode.cpp"
+    DIRECTORY "${LLAMA_CPP_DIR}/src"
+    APPEND PROPERTY COMPILE_OPTIONS "${LLAMADART_WEBGPU_EXCEPTION_CATCHING_ALLOWED}")
+
+# Ungated ARWKV tensors have five fused slices. The loader retries that shape
+# after its six-slice lookup fails.
+set_property(SOURCE "${LLAMA_CPP_DIR}/src/models/arwkv7.cpp"
     DIRECTORY "${LLAMA_CPP_DIR}/src"
     APPEND PROPERTY COMPILE_OPTIONS "${LLAMADART_WEBGPU_EXCEPTION_CATCHING_ALLOWED}")
 
@@ -321,10 +329,10 @@ llamadart_enable_gguf_file_unwind()
 
 set(LLAMADART_EXCEPTION_CATCHING_ALLOWED_FILE "${CMAKE_BINARY_DIR}/generated/exception_catching_allowed.txt")
 file(WRITE "${LLAMADART_EXCEPTION_CATCHING_ALLOWED_FILE}" "${LLAMADART_WEBGPU_EXCEPTION_CATCHING_ALLOWED}")
-add_custom_target(llamadart_dry_unwind_symbols ALL
+add_custom_target(llamadart_llama_unwind_symbols ALL
     COMMAND "${CMAKE_COMMAND}" "-DNM=${CMAKE_NM}" "-DARCHIVE=$<TARGET_FILE:llama>"
         "-DALLOWED_FILE=${LLAMADART_EXCEPTION_CATCHING_ALLOWED_FILE}"
-        "-DFILTER=(llama_sampler_init_dry|11llama_vocab4impl8tokenize|llm_tokenizer_spm_session9resegment|22unicode_cpts_from_utf8)"
+        "-DFILTER=(llama_sampler_init_dry|11llama_vocab4impl8tokenize|llm_tokenizer_spm_session9resegment|22unicode_cpts_from_utf8|17llama_decode_text|11llama_vocab4impl4loadER|25llm_tokenizer_ugm_session16normalize_prefix|18llama_model_arwkv717load_arch_tensors)"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/verify_unwind_symbols.cmake"
     DEPENDS llama
     VERBATIM)
