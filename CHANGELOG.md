@@ -2,8 +2,10 @@
 
 ## Unreleased
 
-- Marshal `ccall` string and byte-array arguments totaling 64 KiB or more through the Wasm heap (and `sd_webgpu` load/generate JSON in the image worker) so oversized text no longer overflows the 1 MiB Wasm stack; older cores reject combined inputs above 900,000 bytes (512 KiB per rerank input) with `RangeError` (`CORE_INPUT_TOO_LARGE`) without unloading the model or falling back from the worker (#489).
-- Advertise worker methods and `bridgeVersion` on `ready`, reject absent methods with `WORKER_METHOD_UNSUPPORTED` (keeping `<method> is not a function` in the message), and detect legacy minified missing-method errors only from workers that omit `methods` (#492).
+## v0.1.116 - 2026-12-23
+
+- Fix a crash that unloaded the model when a call received about 1 MiB or more of text. With an older core, inputs above 900,000 bytes (512 KiB per reranking input) fail with `CORE_INPUT_TOO_LARGE` and keep the model loaded (#489).
+- Detect outdated worker files in published, minified builds. Calling a method the worker lacks fails with `WORKER_METHOD_UNSUPPORTED`, or with the existing capability error for reranking and media embeddings (#492).
 
 ## v0.1.115 - 2026-12-22
 
