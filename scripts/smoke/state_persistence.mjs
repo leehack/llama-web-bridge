@@ -273,6 +273,15 @@ ${isolationCheck}
       const mutationPrompt = 'Completely different prompt';
       const tokens = await bridge.tokenize(prompt, true);
       assert(Array.isArray(tokens) && tokens.length > 0, \`\${mode} tokenization returned no tokens\`);
+      if (mode === 'direct runtime') {
+        assert(bridge._runtime?._core?.llamadartHeapCcall === true,
+          \`\${mode} core did not enable llamadartHeapCcall\`);
+      }
+      const oversizedTokens = await bridge.tokenize('a'.repeat(1_100_000), false);
+      assert(Array.isArray(oversizedTokens) && oversizedTokens.length > 0,
+        \`\${mode} oversized tokenization returned no tokens\`);
+      assert(arraysEqual(await bridge.tokenize(prompt, true), tokens),
+        \`\${mode} tokenization changed after oversized input\`);
 
       const embedding = await bridge.embed(prompt);
       assert(Array.isArray(embedding) && embedding.length > 0, \`\${mode} embedding returned no components\`);
@@ -579,6 +588,7 @@ ${isolationCheck}
         embeddingComponents: embedding.length,
         embeddingBatchSize: embeddingBatch.length,
         savedBytes: snapshot.byteLength,
+        oversizedTokenCount: oversizedTokens.length,
         restoredTokens: restored.tokens.length,
         rejectedSnapshots: corruptSnapshots.length,
         allocationFallbacks,
@@ -794,6 +804,7 @@ export function checkPayload(payload, modelBacked) {
     ensure(positiveInt(pyGet(entry, 'embeddingComponents')), 'embedding vector was empty');
     ensure(pyEquals(pyGet(entry, 'embeddingBatchSize'), 2), 'embedding batch result was incomplete');
     ensure(positiveInt(pyGet(entry, 'savedBytes')), 'state snapshot was empty');
+    ensure(positiveInt(pyGet(entry, 'oversizedTokenCount')), 'oversized tokenize was not checked');
     ensure(positiveInt(pyGet(entry, 'restoredTokens')), 'restored token metadata missing');
     ensure(positiveInt(pyGet(entry, 'rejectedSnapshots')), 'corrupt state snapshots were not checked');
     ensure(

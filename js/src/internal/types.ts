@@ -6,7 +6,7 @@ import type { EmscriptenFs } from './download.ts';
 export type LogMethod = 'log' | 'warn' | 'error';
 
 // Emscripten `ccall` argument type names the runtime passes.
-export type CcallArgType = 'number' | 'string' | 'array';
+export type CcallArgType = 'number' | 'pointer' | 'string' | 'array';
 
 // Emscripten `ccall` argument values: 'array' takes bytes, 'string' may be null.
 export type CcallArg = number | string | Uint8Array | null;
@@ -76,6 +76,7 @@ export interface LlamaCoreModule {
   PThread?: LlamaCorePThread;
   _malloc?: (size: number) => number;
   _free?: (ptr: number) => void;
+  llamadartHeapCcall?: boolean;
   // Present only in builds that include decision heads.
   _llamadart_webgpu_decision_capabilities_json?: unknown;
   _llamadart_webgpu_remote_fetch_cancel_begin?: unknown;

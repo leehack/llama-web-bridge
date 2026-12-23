@@ -5,7 +5,7 @@ import { resolveCoreAssets } from './default_assets.ts';
 import { decisionErrorCodeOf } from './internal/decision.ts';
 import { RerankingError } from './internal/reranking.ts';
 import { EMBED_BATCH_PROGRESS_OPTION, EmbeddingError } from './internal/embedding.ts';
-import { ModelUnloadedError } from './internal/core_guard.ts';
+import { CORE_INPUT_TOO_LARGE, isCoreInputTooLargeError, ModelUnloadedError } from './internal/core_guard.ts';
 import { CoreAssetError } from './internal/core_preflight.ts';
 import { CrossOriginIsolationError, SingleThreadCoreError } from './internal/isolation.ts';
 import { ModelStagingError } from './internal/model_staging.ts';
@@ -19,6 +19,8 @@ import {
   INTERNAL_WORKER_START,
   serializeWorkerError,
   snapshotBridgeState,
+  WORKER_METHOD_UNSUPPORTED,
+  workerMethodUnsupportedError,
 } from './worker_protocol.ts';
 import type { WorkerBridgeConfig, WorkerRequest, WorkerTokenLogprobsPayload } from './worker_protocol.ts';
 import type {
@@ -88,6 +90,7 @@ export function installBridgeWorkerHost() {
           httpStatus: error.httpStatus, variant: error.variant,
         },
       } : {}),
+      ...(isCoreInputTooLargeError(error) ? { errorCode: CORE_INPUT_TOO_LARGE } : {}),
       ...(error instanceof BlobWorkerBlockedError ? { errorCode: error.code, blobWorkerBlockReason: error.reason } : {}),
       ...(decisionErrorCode ? { decisionErrorCode } : {}),
       state,
@@ -127,8 +130,14 @@ export function installBridgeWorkerHost() {
         // reply of the call that hit the abort, whatever that reply carries.
         bridge._onCoreRetired = () => self.postMessage({ type: 'core-retired' });
         bridge._onCoreCaps = (remoteFetchAbort) => self.postMessage({ type: 'core-capabilities', remoteFetchAbort });
+        const methods = Object.getOwnPropertyNames(LlamaWebGpuBridge.prototype)
+          .filter((name) => name !== 'constructor' && !name.startsWith('_')
+            && typeof Object.getOwnPropertyDescriptor(LlamaWebGpuBridge.prototype, name)?.value === 'function')
+          .sort();
         self.postMessage({
           type: 'ready',
+          ...(LlamaWebGpuBridge.version ? { bridgeVersion: LlamaWebGpuBridge.version } : {}),
+          methods,
           supportsIncrementalAudio: true,
           supportsTokenLogprobs: true,
           supportsJsBackedModelStaging: true,
@@ -565,9 +574,21 @@ export function installBridgeWorkerHost() {
       }
 
       // Any other bridge method, called by name with the caller's arguments.
-      const value = await (bridge as unknown as Record<string, (...callArgs: unknown[]) => unknown>)[method](
-        ...(args || []),
-      );
+      const target = !method.startsWith('_') && method !== 'constructor'
+        ? (bridge as unknown as Record<string, unknown>)[method]
+        : undefined;
+      if (typeof target !== 'function') {
+        self.postMessage({
+          type: 'error',
+          id,
+          errorCode: WORKER_METHOD_UNSUPPORTED,
+          unsupportedMethod: method,
+          message: workerMethodUnsupportedError(method, LlamaWebGpuBridge.version).message,
+          state: snapshotBridgeState(bridge),
+        });
+        return;
+      }
+      const value = await (target as (...callArgs: unknown[]) => unknown).apply(bridge, args || []);
       self.postMessage({ type: 'result', id, value });
     } catch (error) {
       postError(id, error, message.method);

@@ -7,6 +7,45 @@ export const MODEL_UNLOADED_AFTER_CORE_ABORT = 'MODEL_UNLOADED_AFTER_CORE_ABORT'
 export const MODEL_UNLOADED_AFTER_CORE_ABORT_MESSAGE =
   'The native core aborted and was replaced, which unloaded the model. Call loadModelFromUrl again.';
 
+export const CORE_INPUT_TOO_LARGE = 'CORE_INPUT_TOO_LARGE';
+export const STACK_CCALL_LIMIT_BYTES = 900_000;
+
+export function coreInputTooLargeError(message: string): RangeError & { code: typeof CORE_INPUT_TOO_LARGE } {
+  return Object.assign(new RangeError(message), { code: CORE_INPUT_TOO_LARGE as typeof CORE_INPUT_TOO_LARGE });
+}
+
+export function isCoreInputTooLargeError(error: unknown): error is RangeError & { code: typeof CORE_INPUT_TOO_LARGE } {
+  return !!error && typeof error === 'object'
+    && (error as { code?: unknown }).code === CORE_INPUT_TOO_LARGE;
+}
+
+function utf8ByteLength(text: string): number {
+  let bytes = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code <= 0x7f) bytes += 1;
+    else if (code <= 0x7ff) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff) { bytes += 4; i += 1; }
+    else bytes += 3;
+  }
+  return bytes;
+}
+
+export function measureCcallStackBytes(argTypes: unknown, args: unknown): number {
+  if (!Array.isArray(argTypes) || !Array.isArray(args)) return 0;
+  let total = 0;
+  for (let i = 0; i < argTypes.length && i < args.length; i += 1) {
+    const type = argTypes[i];
+    const value = args[i];
+    if (type === 'string' && value !== null && value !== undefined && value !== 0) {
+      total += utf8ByteLength(String(value)) + 1;
+    } else if (type === 'array' && value != null && typeof (value as ArrayLike<number>).length === 'number') {
+      total += (value as ArrayLike<number>).length;
+    }
+  }
+  return total;
+}
+
 export class ModelUnloadedError extends Error {
   declare readonly code: 'MODEL_UNLOADED_AFTER_CORE_ABORT' | 'MODEL_UNLOADED_AFTER_WORKER_FALLBACK';
 
@@ -132,17 +171,26 @@ export function guardCore<T extends object>(
     }
   };
 
-  const wrapValue = (value: unknown, owner: object): unknown => {
+  const wrapValue = (value: unknown, owner: object, checkStackLimit = false): unknown => {
     if (typeof value !== 'function') {
       return value;
     }
-    const cached = wrappers.get(value);
+    const cached = checkStackLimit ? undefined : wrappers.get(value);
     if (cached) {
       return cached;
     }
     const wrapped = function guarded(this: unknown, ...args: unknown[]) {
       if (state.retired) {
         throw state.cause;
+      }
+      if (
+        checkStackLimit
+        && (rawModule as { llamadartHeapCcall?: unknown }).llamadartHeapCcall !== true
+        && measureCcallStackBytes(args[2], args[3]) > STACK_CCALL_LIMIT_BYTES
+      ) {
+        throw coreInputTooLargeError(
+          `Input exceeds the ${STACK_CCALL_LIMIT_BYTES}-byte stack limit of this core build.`,
+        );
       }
       let result: unknown;
       try {
@@ -165,11 +213,13 @@ export function guardCore<T extends object>(
       }
       return result;
     };
-    wrappers.set(value, wrapped);
+    if (!checkStackLimit) wrappers.set(value, wrapped);
     return wrapped;
   };
 
   let fsProxy: object | null = null;
+  let ccallWrapper: unknown = null;
+  let ccallTarget: unknown = null;
   const proxy: T = new Proxy(rawModule, {
     get(target, property) {
       const value = Reflect.get(target, property, target);
@@ -180,6 +230,13 @@ export function guardCore<T extends object>(
           },
         });
         return fsProxy;
+      }
+      if (property === 'ccall' && typeof value === 'function') {
+        if (ccallTarget !== value) {
+          ccallTarget = value;
+          ccallWrapper = wrapValue(value, target, true);
+        }
+        return ccallWrapper;
       }
       return wrapValue(value, target);
     },

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Marshal `ccall` string and byte-array arguments totaling 64 KiB or more through the Wasm heap (and `sd_webgpu` load/generate JSON in the image worker) so oversized text no longer overflows the 1 MiB Wasm stack; older cores reject combined inputs above 900,000 bytes (512 KiB per rerank input) with `RangeError` (`CORE_INPUT_TOO_LARGE`) without unloading the model or falling back from the worker (#489).
+- Advertise worker methods and `bridgeVersion` on `ready`, reject absent methods with `WORKER_METHOD_UNSUPPORTED` (keeping `<method> is not a function` in the message), and detect legacy minified missing-method errors only from workers that omit `methods` (#492).
+
 ## v0.1.115 - 2026-12-22
 
 - Add CPU Wasm reranking through `getRerankingCapabilities()`, `createRerankingContext()`, `rerank()`, and `LoadModelOptions.rerankingContext` in direct and worker runtimes. Embedding methods continue to reject rank-pooled contexts.

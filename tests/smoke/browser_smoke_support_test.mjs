@@ -582,7 +582,7 @@ assert.deepEqual(webGpuLaunchArgs('linux'), [
   assert.throws(() => grammarSmoke.validatePayload(mutate(grammarPayload(), (p) => p.modeResults.push(5)), both));
 
   const stateEntry = (mode) => ({
-    mode, preload: true, progressEvents: 3, embeddingComponents: 32, embeddingBatchSize: 2, savedBytes: 1000, restoredTokens: 2,
+    mode, preload: true, progressEvents: 3, embeddingComponents: 32, embeddingBatchSize: 2, savedBytes: 1000, oversizedTokenCount: 2, restoredTokens: 2,
     rejectedSnapshots: 130,
     allocationFallbacks: mode === 'direct runtime' ? 4 : null,
   });
@@ -607,6 +607,7 @@ assert.deepEqual(webGpuLaunchArgs('linux'), [
     [mutate(statePayload(), (p) => { p.modeResults[0].embeddingBatchSize = 1; }), true, 'embedding batch result was incomplete'],
     [mutate(statePayload(), (p) => { delete p.modeResults[1].restoredTokens; }), true, 'restored token metadata missing'],
     [mutate(statePayload(), (p) => { p.modeResults[0].rejectedSnapshots = 0; }), true, 'corrupt state snapshots were not checked'],
+    [mutate(statePayload(), (p) => { p.modeResults[0].oversizedTokenCount = 0; }), true, 'oversized tokenize was not checked'],
     [mutate(statePayload(), (p) => { p.modeResults[0].allocationFallbacks = 3; }), true, 'state load allocation fallbacks were not checked'],
     [mutate(statePayload(), (p) => { p.modeResults[1].allocationFallbacks = 4; }), true, 'state load allocation fallbacks were not checked'],
   ];
@@ -1131,6 +1132,7 @@ const stateBridge = (tweak = {}) => class FakeStateBridge {
     if (disableWorker) {
       this._runtime = {
         _core: {
+          llamadartHeapCcall: tweak.llamadartHeapCcall ?? true,
           ccall: (name, _returnType, _argTypes, [failures]) => {
             assert.equal(name, 'llamadart_webgpu_test_state_load_failures');
             this.failures = failures;
@@ -1295,6 +1297,8 @@ const stateBridge = (tweak = {}) => class FakeStateBridge {
     /did not use the requested wasm64 core/);
   assert.match(firstErrorLine(await runHarnessPage(page, stateBridge({ buildIdentity: '' }))),
     /did not report matching build and state identities/);
+  assert.match(firstErrorLine(await runHarnessPage(page, stateBridge({ llamadartHeapCcall: false }))),
+    /did not enable llamadartHeapCcall/);
   assert.match(firstErrorLine(await runHarnessPage(page, stateBridge({ buildIdentity: 'fixture;target=wasm64,threaded;' }))),
     /build identity reported the wrong core variant/);
   assert.match(firstErrorLine(await runHarnessPage(page, stateBridge({ execution: 'main-thread' }))),

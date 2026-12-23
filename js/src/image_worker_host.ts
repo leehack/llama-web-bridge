@@ -59,6 +59,8 @@ interface SdCoreModule {
   ccall(name: string, returnType: CcallType, argTypes: CcallType[], args: unknown[], options?: { async?: boolean }): unknown;
   FS: { unlink(path: string): void };
   HEAPU8: Uint8Array;
+  _malloc?: (size: number) => number;
+  _free?: (ptr: number) => void;
   llamadartJsModelFsBindExternal?: (handle: number, mountId: number, reader: ExternalModelReader) => number;
 }
 
@@ -184,6 +186,50 @@ export function createImageWorkerHost(post: Post): (message: ImageWorkerRequest)
   };
 
   const lastError = (module: SdCoreModule) => String(module.ccall('llamadart_sd_webgpu_last_error', 'string', [], []) || '');
+  const callJson = async (
+    module: SdCoreModule,
+    name: string,
+    returnType: 'number' | 'string',
+    json: string,
+    errorCode: 'MODEL_LOAD_FAILED' | 'GENERATION_FAILED',
+  ): Promise<unknown> => {
+    const bytes = new TextEncoder().encode(json);
+    const size = bytes.length + 1;
+    if (size < 64 * 1024) {
+      return module.ccall(name, returnType, ['string'], [json], { async: true });
+    }
+    if (typeof module._malloc !== 'function' || typeof module._free !== 'function' || !module.HEAPU8) {
+      if (size > 512 * 1024) {
+        throw new ImageGenerationError(errorCode, 'Image request JSON exceeds the 512 KiB stack limit of this core build.');
+      }
+      return module.ccall(name, returnType, ['string'], [json], { async: true });
+    }
+    if (size > 0x7fffffff) {
+      throw new ImageGenerationError(errorCode, 'Image request JSON exceeds maximum size.');
+    }
+    const ptr = module._malloc(size);
+    if (!ptr) {
+      throw new ImageGenerationError(errorCode, `Image core heap allocation failed (${size} bytes).`);
+    }
+    let trapped = false;
+    try {
+      const offset = ptr >>> 0;
+      module.HEAPU8.set(bytes, offset);
+      module.HEAPU8[offset + bytes.length] = 0;
+      return await module.ccall(name, returnType, ['number'], [ptr], { async: true });
+    } catch (error) {
+      trapped = error instanceof WebAssembly.RuntimeError;
+      throw error;
+    } finally {
+      if (!trapped) {
+        try {
+          module._free(ptr);
+        } catch (_) {
+          // Best-effort cleanup after a non-trapping call.
+        }
+      }
+    }
+  };
 
   const unlink = (module: SdCoreModule, path: string) => {
     try {
@@ -375,7 +421,7 @@ export function createImageWorkerHost(post: Post): (message: ImageWorkerRequest)
       }
       throwIfAborted(signal, 'Image model load was cancelled.');
       const started = performance.now();
-      const rc = Number(await module.ccall('llamadart_sd_webgpu_load', 'number', ['string'], [JSON.stringify(request)], { async: true }));
+      const rc = Number(await callJson(module, 'llamadart_sd_webgpu_load', 'number', JSON.stringify(request), 'MODEL_LOAD_FAILED'));
       if (rc !== 0) {
         const detail = lastError(module);
         throwIfAborted(signal, 'Image model load was cancelled.');
@@ -420,7 +466,7 @@ export function createImageWorkerHost(post: Post): (message: ImageWorkerRequest)
     const started = performance.now();
     let text: string;
     try {
-      text = String(await module.ccall('llamadart_sd_webgpu_generate', 'string', ['string'], [requestJson], { async: true }) || '');
+      text = String(await callJson(module, 'llamadart_sd_webgpu_generate', 'string', requestJson, 'GENERATION_FAILED') || '');
     } finally {
       clearInterval(timer);
       generation = null;

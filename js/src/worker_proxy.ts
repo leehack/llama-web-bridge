@@ -14,7 +14,12 @@ import {
   SINGLE_THREAD_CORE_UNSUPPORTED,
   SingleThreadCoreError,
 } from './internal/isolation.ts';
-import { MODEL_UNLOADED_AFTER_CORE_ABORT, ModelUnloadedError } from './internal/core_guard.ts';
+import {
+  CORE_INPUT_TOO_LARGE,
+  MODEL_UNLOADED_AFTER_CORE_ABORT,
+  ModelUnloadedError,
+  coreInputTooLargeError,
+} from './internal/core_guard.ts';
 import { resolveCoreLoaderUrl } from './internal/core_loader.ts';
 import {
   CORE_PREFLIGHT_UNSUPPORTED,
@@ -34,11 +39,17 @@ import {
   BLOB_WORKER_BLOCKED, BlobWorkerBlockedError, blobStartBlockReason, isCrossOriginScriptUrl, markBlobStartBlocked, watchBlobWorkerCsp,
 } from './internal/worker_start.ts';
 import type { WorkerStartMode } from './internal/worker_start.ts';
-import { bridgeWorkerModeParam } from './worker_protocol.ts';
+import {
+  bridgeWorkerModeParam,
+  isLegacyMissingWorkerMethodMessage,
+  WORKER_METHOD_UNSUPPORTED,
+  workerMethodUnsupportedError,
+} from './worker_protocol.ts';
 import type { WorkerEventHandler, WorkerResponse } from './worker_protocol.ts';
 
 // A request waiting for the worker's result.
 interface PendingRequest {
+  method: string;
   operationId?: unknown;
   hasCallerSource: boolean;
   resolve: (message: WorkerResponse) => void;
@@ -101,6 +112,8 @@ export class BridgeWorkerProxy {
   declare _supportsCallerModelSource: boolean;
   declare _supportsCallerModelSourceListsAndCompanions: boolean;
   declare _supportsRemoteFetchAbort: boolean;
+  declare _workerVersion: string | undefined;
+  declare _supportedMethods: Set<string> | null;
   declare _coreRemoteFetchAbort: boolean | null;
   // Cancel handles of the fetch-backed loads in flight, by call id, and the
   // operations cancelled before their handle arrived.
@@ -124,6 +137,8 @@ export class BridgeWorkerProxy {
     this._supportsCallerModelSource = false;
     this._supportsCallerModelSourceListsAndCompanions = false;
     this._supportsRemoteFetchAbort = false;
+    this._workerVersion = undefined;
+    this._supportedMethods = null;
     this._coreRemoteFetchAbort = null;
     this._remoteFetchHandles = new Map();
     this._remoteFetchCancelled = new Set();
@@ -214,6 +229,12 @@ export class BridgeWorkerProxy {
         this._supportsCallerModelSource = message.supportsCallerModelSource === true;
         this._supportsCallerModelSourceListsAndCompanions = message.supportsCallerModelSourceListsAndCompanions === true;
         this._supportsRemoteFetchAbort = message.supportsRemoteFetchAbort === true;
+        this._workerVersion = typeof message.bridgeVersion === 'string' && message.bridgeVersion.length > 0
+          ? message.bridgeVersion
+          : undefined;
+        this._supportedMethods = Array.isArray(message.methods)
+          ? new Set(message.methods.filter((name): name is string => typeof name === 'string'))
+          : null;
         this._clearReadyTimeout();
         this._endCspWatch();
         this._readyResolve?.();
@@ -264,8 +285,25 @@ export class BridgeWorkerProxy {
                   ? new BlobWorkerBlockedError(message.blobWorkerBlockReason ?? 'script', errorMessage)
                 : message.errorCode === MODEL_UNLOADED_AFTER_CORE_ABORT
                   ? new ModelUnloadedError(errorMessage)
+                  : message.errorCode === CORE_INPUT_TOO_LARGE
+                  ? coreInputTooLargeError(errorMessage)
+                  : message.errorCode === WORKER_METHOD_UNSUPPORTED
+                  ? workerMethodUnsupportedError(
+                    typeof message.unsupportedMethod === 'string' ? message.unsupportedMethod : pending.method,
+                    this._workerVersion,
+                    errorMessage,
+                  )
                   : message.errorCode === 'MODEL_TRANSFER_LENGTH_ERROR'
                   ? createModelTransferLengthError(errorMessage)
+                  : (this._supportedMethods == null
+                    && !message.errorCode
+                    && !message.embeddingErrorCode
+                    && !message.rerankingErrorCode
+                    && !message.decisionErrorCode
+                    && !message.modelStagingErrorCode
+                    && !message.coreAssetError
+                    && isLegacyMissingWorkerMethodMessage(errorMessage))
+                  ? workerMethodUnsupportedError(pending.method, this._workerVersion)
                   : new Error(errorMessage);
         if (isDecisionErrorCode(message.decisionErrorCode)) {
           withDecisionErrorCode(workerError, message.decisionErrorCode);
@@ -372,6 +410,9 @@ export class BridgeWorkerProxy {
     beforePost?: () => void,
   ): Promise<WorkerResponse> {
     await this._ready;
+    if (this._supportedMethods != null && !this._supportedMethods.has(method)) {
+      throw workerMethodUnsupportedError(method, this._workerVersion);
+    }
     if (method === 'preflightCore' && !this._supportsCorePreflight) {
       throw new CoreAssetError(
         CORE_PREFLIGHT_UNSUPPORTED,
@@ -443,6 +484,7 @@ export class BridgeWorkerProxy {
 
       armTimer();
       this._pending.set(id, {
+        method,
         operationId: operationMeta?.operationId,
         hasCallerSource,
         resolve: (value: WorkerResponse) => {

@@ -65,7 +65,9 @@ import {
   isSafariUserAgent,
   safariDefaultMaxGpuLayers,
 } from './internal/environment.ts';
-import { guardCore, isCoreRetired, ModelUnloadedError, releaseCore, retireCore, unguardedCore } from './internal/core_guard.ts';
+import {
+  guardCore, isCoreInputTooLargeError, isCoreRetired, ModelUnloadedError, releaseCore, retireCore, unguardedCore,
+} from './internal/core_guard.ts';
 import {
   projectorMetadata, publishSharedCoreProjectorState, publishSharedCoreState, publishSharedCoreUnloaded,
   readSharedCoreState,
@@ -5544,17 +5546,17 @@ export class LlamaWebGpuBridgeRuntime {
     let rc = 0;
     if (useHeapBuffer) {
       const ptr = this._core!._malloc!(bytes.length);
-      if (!Number.isFinite(ptr) || ptr <= 0) {
+      if (!ptr) {
         throw new Error('Failed to allocate core heap buffer for RGB media bytes');
       }
 
       try {
-        this._core!.HEAPU8!.set(bytes, ptr);
+        this._core!.HEAPU8!.set(bytes, ptr < 0 ? ptr >>> 0 : ptr);
         rc = Number(
           this._core!.ccall(
             'llamadart_webgpu_media_add_rgb',
             'number',
-            ['number', 'number', 'number', 'number'],
+            ['number', 'number', 'pointer', 'number'],
             [width, height, ptr, bytes.length],
           ),
         );
@@ -5589,17 +5591,17 @@ export class LlamaWebGpuBridgeRuntime {
     let rc = 0;
     if (useHeapBuffer) {
       const ptr = this._core!._malloc!(sampleBytes.length);
-      if (!Number.isFinite(ptr) || ptr <= 0) {
+      if (!ptr) {
         throw new Error('Failed to allocate core heap buffer for audio samples');
       }
 
       try {
-        this._core!.HEAPU8!.set(sampleBytes, ptr);
+        this._core!.HEAPU8!.set(sampleBytes, ptr < 0 ? ptr >>> 0 : ptr);
         rc = Number(
           this._core!.ccall(
             'llamadart_webgpu_media_add_audio_f32',
             'number',
-            ['number', 'number'],
+            ['pointer', 'number'],
             [ptr, samples.length],
           ),
         );
@@ -6405,13 +6407,20 @@ export class LlamaWebGpuBridgeRuntime {
       }
     };
     const textCall = (name: string, text: string) => {
-      // ccall copies the array to the 1 MiB Wasm stack.
       const limit = 512 * 1024;
-      const bytes = text.length <= limit ? textEncoder.encode(text) : null;
-      if (!bytes || bytes.length > limit) {
+      const useHeap = core.llamadartHeapCcall === true;
+      const bytes = useHeap || text.length <= limit ? textEncoder.encode(text) : null;
+      if (!bytes || (!useHeap && bytes.length > limit)) {
         throw new RerankingError('RERANKING_INPUT_TOO_LARGE', 'A reranking query or document must fit in 512 KiB of UTF-8.');
       }
-      return Number(core.ccall('llamadart_webgpu_rerank_' + name, 'number', ['array', 'number'], [bytes, bytes.length]));
+      try {
+        return Number(core.ccall('llamadart_webgpu_rerank_' + name, 'number', ['array', 'number'], [bytes, bytes.length]));
+      } catch (error) {
+        if (isCoreInputTooLargeError(error)) {
+          throw new RerankingError('RERANKING_INPUT_TOO_LARGE', error.message);
+        }
+        throw error;
+      }
     };
 
     const began = textCall('begin', query);
@@ -6475,6 +6484,9 @@ export class LlamaWebGpuBridgeRuntime {
       return Array.isArray(parsed) ? parsed.map((v) => Number.isFinite(Number(v)) ? Number(v) : 0) : [];
     } catch (error) {
       if (error instanceof WebAssembly.RuntimeError) throw error;
+      if (isCoreInputTooLargeError(error)) {
+        throw new EmbeddingError('EMBEDDING_INPUT_TOO_LARGE', error.message);
+      }
       if (error instanceof EmbeddingError || (error as Error)?.name === 'AbortError') throw error;
       // Decoders/fetchers can include URLs or paths; never expose those here.
       throw new EmbeddingError('EMBEDDING_FAILED', 'Embedding media preparation or execution failed.');
@@ -6529,15 +6541,23 @@ export class LlamaWebGpuBridgeRuntime {
 
     const normalize = options?.normalize !== false;
     const input = this._coreText(String(text), 'llamadart_webgpu_embed_bytes_to_json', 'llamadart_webgpu_embed_to_json');
-    const rc = Number(
-      await this._core!.ccall(
-        input.exportName,
-        'number',
-        [...input.argTypes, 'number'],
-        [...input.args, normalize ? 1 : 0],
-        { async: true },
-      ),
-    );
+    let rc: number;
+    try {
+      rc = Number(
+        await this._core!.ccall(
+          input.exportName,
+          'number',
+          [...input.argTypes, 'number'],
+          [...input.args, normalize ? 1 : 0],
+          { async: true },
+        ),
+      );
+    } catch (error) {
+      if (isCoreInputTooLargeError(error)) {
+        throw new EmbeddingError('EMBEDDING_INPUT_TOO_LARGE', error.message);
+      }
+      throw error;
+    }
 
     if (rc < 0) {
       const message = this._coreErrorMessage('Embedding generation failed', rc);
