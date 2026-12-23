@@ -5,7 +5,7 @@ import { resolveCoreAssets } from './default_assets.ts';
 import { decisionErrorCodeOf } from './internal/decision.ts';
 import { RerankingError } from './internal/reranking.ts';
 import { EMBED_BATCH_PROGRESS_OPTION, EmbeddingError } from './internal/embedding.ts';
-import { ModelUnloadedError } from './internal/core_guard.ts';
+import { CORE_INPUT_TOO_LARGE, isCoreInputTooLargeError, ModelUnloadedError } from './internal/core_guard.ts';
 import { CoreAssetError } from './internal/core_preflight.ts';
 import { CrossOriginIsolationError, SingleThreadCoreError } from './internal/isolation.ts';
 import { ModelStagingError } from './internal/model_staging.ts';
@@ -88,6 +88,7 @@ export function installBridgeWorkerHost() {
           httpStatus: error.httpStatus, variant: error.variant,
         },
       } : {}),
+      ...(isCoreInputTooLargeError(error) ? { errorCode: CORE_INPUT_TOO_LARGE } : {}),
       ...(error instanceof BlobWorkerBlockedError ? { errorCode: error.code, blobWorkerBlockReason: error.reason } : {}),
       ...(decisionErrorCode ? { decisionErrorCode } : {}),
       state,

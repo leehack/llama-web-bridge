@@ -59,7 +59,7 @@ export interface WorkerResponse {
   modelStagingErrorCode?: ModelStagingErrorCode;
   coreAssetError?: CoreAssetErrorPayload;
   errorCode?: 'CROSS_ORIGIN_ISOLATION_REQUIRED' | 'SINGLE_THREAD_CORE_UNSUPPORTED' | 'MODEL_TRANSFER_LENGTH_ERROR'
-    | 'MODEL_UNLOADED_AFTER_CORE_ABORT' | 'BLOB_WORKER_BLOCKED';
+    | 'MODEL_UNLOADED_AFTER_CORE_ABORT' | 'BLOB_WORKER_BLOCKED' | 'CORE_INPUT_TOO_LARGE';
   blobWorkerBlockReason?: BlobWorkerBlockReason;
   event?: string;
   payload?: unknown;

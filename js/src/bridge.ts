@@ -22,7 +22,7 @@ import {
   normalizeDecisionSequences,
   withDecisionErrorCode,
 } from './internal/decision.ts';
-import { ModelUnloadedError } from './internal/core_guard.ts';
+import { isCoreInputTooLargeError, ModelUnloadedError } from './internal/core_guard.ts';
 import { CoreAssetError, createCoreAssetUrlRedactor } from './internal/core_preflight.ts';
 import { projectorMetadata, readSharedCoreState } from './internal/shared_core_state.ts';
 import type { SharedCoreSnapshot } from './internal/shared_core_state.ts';
@@ -1851,6 +1851,7 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
       || error instanceof SingleThreadCoreError
       || this._isNonRecoverableStagingError(error)
       || error instanceof BlobWorkerBlockedError
+      || isCoreInputTooLargeError(error)
     ) {
       return false;
     }

@@ -14,7 +14,12 @@ import {
   SINGLE_THREAD_CORE_UNSUPPORTED,
   SingleThreadCoreError,
 } from './internal/isolation.ts';
-import { MODEL_UNLOADED_AFTER_CORE_ABORT, ModelUnloadedError } from './internal/core_guard.ts';
+import {
+  CORE_INPUT_TOO_LARGE,
+  MODEL_UNLOADED_AFTER_CORE_ABORT,
+  ModelUnloadedError,
+  coreInputTooLargeError,
+} from './internal/core_guard.ts';
 import { resolveCoreLoaderUrl } from './internal/core_loader.ts';
 import {
   CORE_PREFLIGHT_UNSUPPORTED,
@@ -264,6 +269,8 @@ export class BridgeWorkerProxy {
                   ? new BlobWorkerBlockedError(message.blobWorkerBlockReason ?? 'script', errorMessage)
                 : message.errorCode === MODEL_UNLOADED_AFTER_CORE_ABORT
                   ? new ModelUnloadedError(errorMessage)
+                  : message.errorCode === CORE_INPUT_TOO_LARGE
+                  ? coreInputTooLargeError(errorMessage)
                   : message.errorCode === 'MODEL_TRANSFER_LENGTH_ERROR'
                   ? createModelTransferLengthError(errorMessage)
                   : new Error(errorMessage);
