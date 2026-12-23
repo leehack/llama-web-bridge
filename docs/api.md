@@ -977,7 +977,10 @@ await bridge.createCompletion(prompt, {
 });
 ```
 
-A `value` must be a non-empty string without U+0000. A pattern that is not a
+A `value` must be a non-empty string without U+0000. With `grammarLazy: true`,
+each string trigger is limited to 4096 UTF-8 bytes by the bridge. Longer
+triggers reject with a `RangeError` whose `code` is `CORE_INPUT_TOO_LARGE`
+and the model stays loaded. A pattern that is not a
 valid regular expression or a token outside the vocabulary rejects before
 generation starts with an error containing `(invalid grammar)`, as an invalid
 grammar does. When a trigger fires but the grammar rejects the trigger text, the
