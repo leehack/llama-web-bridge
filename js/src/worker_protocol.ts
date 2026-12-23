@@ -58,8 +58,12 @@ export interface WorkerResponse {
   decisionErrorCode?: DecisionErrorCode;
   modelStagingErrorCode?: ModelStagingErrorCode;
   coreAssetError?: CoreAssetErrorPayload;
+  bridgeVersion?: string;
+  methods?: string[];
+  unsupportedMethod?: string;
   errorCode?: 'CROSS_ORIGIN_ISOLATION_REQUIRED' | 'SINGLE_THREAD_CORE_UNSUPPORTED' | 'MODEL_TRANSFER_LENGTH_ERROR'
-    | 'MODEL_UNLOADED_AFTER_CORE_ABORT' | 'BLOB_WORKER_BLOCKED' | 'CORE_INPUT_TOO_LARGE';
+    | 'MODEL_UNLOADED_AFTER_CORE_ABORT' | 'BLOB_WORKER_BLOCKED' | 'CORE_INPUT_TOO_LARGE'
+    | 'WORKER_METHOD_UNSUPPORTED';
   blobWorkerBlockReason?: BlobWorkerBlockReason;
   event?: string;
   payload?: unknown;
@@ -132,6 +136,41 @@ export function serializeWorkerError(error: unknown): string {
 export function isCoreRetiredError(error: unknown): boolean {
   return !!error && typeof error === 'object'
     && (error as WorkerRequestError).llamadartCoreRetired === true;
+}
+
+export const WORKER_METHOD_UNSUPPORTED = 'WORKER_METHOD_UNSUPPORTED';
+
+const LEGACY_MISSING_METHOD_RE =
+  /^([$A-Za-z_][$\w]*\[[$A-Za-z_][$\w]*\]) is not a function(?:\. \(In '\1\([^']*\)', '\1' is undefined\))?$/;
+
+export function workerMethodUnsupportedError(
+  method: string,
+  workerVersion?: string,
+  detail?: string,
+): Error & { code: typeof WORKER_METHOD_UNSUPPORTED; unsupportedMethod: string } {
+  const message = detail || (workerVersion
+    ? `Worker version ${workerVersion} lacks method ${method}. Bridge and worker scripts must come from the same release.`
+    : `The worker lacks method ${method}. Bridge and worker scripts must come from the same release.`);
+  return Object.assign(new Error(message), {
+    code: WORKER_METHOD_UNSUPPORTED as typeof WORKER_METHOD_UNSUPPORTED,
+    unsupportedMethod: method,
+  });
+}
+
+export function isWorkerMethodUnsupportedError(error: unknown): boolean {
+  return !!error && typeof error === 'object'
+    && (error as { code?: unknown }).code === WORKER_METHOD_UNSUPPORTED;
+}
+
+export function isLegacyMissingWorkerMethodMessage(message: string): boolean {
+  return LEGACY_MISSING_METHOD_RE.test(message);
+}
+
+export function isLegacyMissingWorkerMethodError(error: unknown): boolean {
+  return error instanceof Error
+    && !(error as { code?: unknown }).code
+    && (error as WorkerRequestError).llamadartWorkerCrash !== true
+    && isLegacyMissingWorkerMethodMessage(error.message);
 }
 
 export const bridgeWorkerModeParam = '__llamadartBridgeWorker';

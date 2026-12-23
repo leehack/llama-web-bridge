@@ -49,7 +49,13 @@ import { TEXT_TO_SPEECH_CANCELLED } from './internal/text_to_speech.ts';
 import { withoutNul } from './internal/text.ts';
 import { bufferSourceBytes, isInt32, toUint8Array } from './internal/typed_values.ts';
 import { LlamaWebGpuBridgeRuntime } from './runtime.ts';
-import { emptyBridgeState, isCoreRetiredError, serializeWorkerError } from './worker_protocol.ts';
+import {
+  emptyBridgeState,
+  isCoreRetiredError,
+  isLegacyMissingWorkerMethodError,
+  isWorkerMethodUnsupportedError,
+  serializeWorkerError,
+} from './worker_protocol.ts';
 import { BridgeWorkerProxy } from './worker_proxy.ts';
 import type { ModelSource } from './internal/model_source.ts';
 import type { LogMethod } from './internal/types.ts';
@@ -1852,6 +1858,8 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
       || this._isNonRecoverableStagingError(error)
       || error instanceof BlobWorkerBlockedError
       || isCoreInputTooLargeError(error)
+      || isWorkerMethodUnsupportedError(error)
+      || isLegacyMissingWorkerMethodError(error)
     ) {
       return false;
     }
@@ -4070,6 +4078,10 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
       () => this._runtime!.rerank(query, inputs, progress)), { kind: 'reranking' });
   }
 
+  _workerAssetVersion() {
+    return this._workerProxy?._workerVersion || embeddingAssetVersion(this._config.workerUrl);
+  }
+
   async _rerankingCall<T>(method: string, args: unknown[], direct: () => Promise<T>): Promise<T> {
     if (this._workerProxy) {
       try {
@@ -4080,8 +4092,8 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
         return result;
       } catch (error) {
         this._throwIfOperationCancelled(error, 'Reranking was cancelled.');
-        if (error instanceof Error && /bridge\[method\] is not a function/.test(error.message)) {
-          throw missingRerankingCapability(embeddingAssetVersion(this._config.workerUrl));
+        if (isWorkerMethodUnsupportedError(error) || isLegacyMissingWorkerMethodError(error)) {
+          throw missingRerankingCapability(this._workerAssetVersion());
         }
         if (!this._isWorkerUnusableError(error)) throw error;
         this._disableWorkerFallback(error);
@@ -4116,10 +4128,9 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
         embeddingAssetVersion(this._config.workerUrl));
     } catch (error) {
       this._throwIfOperationCancelled(error, 'Embedding capability probe was cancelled.');
-      // Older worker hosts dispatch an absent method through bridge[method].
-      // Only that specific missing-method signal means an old capability API.
-      if (error instanceof Error && /bridge\[method\] is not a function/.test(error.message)) {
-        throw missingEmbeddingCapability(embeddingAssetVersion(this._config.workerUrl));
+      // Older worker hosts dispatch an absent method dynamically.
+      if (isWorkerMethodUnsupportedError(error) || isLegacyMissingWorkerMethodError(error)) {
+        throw missingEmbeddingCapability(this._workerAssetVersion());
       }
       throw error;
     }
