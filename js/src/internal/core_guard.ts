@@ -8,7 +8,7 @@ export const MODEL_UNLOADED_AFTER_CORE_ABORT_MESSAGE =
   'The native core aborted and was replaced, which unloaded the model. Call loadModelFromUrl again.';
 
 export const CORE_INPUT_TOO_LARGE = 'CORE_INPUT_TOO_LARGE';
-export const STACK_CCALL_LIMIT_BYTES = 512 * 1024;
+export const STACK_CCALL_LIMIT_BYTES = 900_000;
 
 export function coreInputTooLargeError(message: string): RangeError & { code: typeof CORE_INPUT_TOO_LARGE } {
   return Object.assign(new RangeError(message), { code: CORE_INPUT_TOO_LARGE as typeof CORE_INPUT_TOO_LARGE });
@@ -189,7 +189,7 @@ export function guardCore<T extends object>(
         && measureCcallStackBytes(args[2], args[3]) > STACK_CCALL_LIMIT_BYTES
       ) {
         throw coreInputTooLargeError(
-          `Input for ${String(args[0])} exceeds the 512 KiB stack limit of this core build.`,
+          `Input exceeds the ${STACK_CCALL_LIMIT_BYTES}-byte stack limit of this core build.`,
         );
       }
       let result: unknown;

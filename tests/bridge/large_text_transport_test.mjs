@@ -246,8 +246,8 @@ test('core_post frees partial allocations on _malloc failure, guards >0x7fffffff
   {
     const { sandbox, freed, calls } = createCorePostSandbox({ nextPtrs: [4096, 0] });
     assert.throws(
-      () => sandbox.Module.ccall('fn', 'number', ['string', 'string'], [half, half]),
-      (error) => error instanceof RangeError && error.code === 'CORE_INPUT_TOO_LARGE',
+      () => sandbox.Module.ccall('fn_oom', 'number', ['string', 'string'], [half, half]),
+      (error) => error instanceof RangeError && error.code === 'CORE_INPUT_TOO_LARGE' && !error.message.includes('fn_oom'),
     );
     assert.equal(calls.length, 0);
     assert.equal(sandbox.ABORT, false);
@@ -257,8 +257,8 @@ test('core_post frees partial allocations on _malloc failure, guards >0x7fffffff
     const fakeHuge = { length: 0x80000000 };
     const { sandbox, allocations, calls } = createCorePostSandbox();
     assert.throws(
-      () => sandbox.Module.ccall('fn', 'number', ['array'], [fakeHuge]),
-      (error) => error instanceof RangeError && error.code === 'CORE_INPUT_TOO_LARGE',
+      () => sandbox.Module.ccall('fn_huge', 'number', ['array'], [fakeHuge]),
+      (error) => error instanceof RangeError && error.code === 'CORE_INPUT_TOO_LARGE' && !error.message.includes('fn_huge'),
     );
     assert.equal(allocations.length, 0);
     assert.equal(calls.length, 0);
@@ -399,27 +399,254 @@ test('heap-ccall rerank forwards >1 MiB overflow from core with typed token coun
   assert.equal(core.trace.filter(([k]) => k.startsWith('rerank_')).at(-1)[0], 'rerank_end');
 });
 
-test('stack-only core rejects >512 KiB inputs before raw ccall and keeps model loaded', async () => {
-  const big = 'z'.repeat(600_000);
+test('stack-only core accepts 900,000 bytes, rejects >900,000 bytes without export names, and keeps rerank at 512 KiB', async () => {
+  const over = 'z'.repeat(900_001);
   const { bridge, core } = createDirectBridge();
   addRerankingStubs(core);
   let retired = false;
   const guarded = guardCore(core, () => { retired = true; });
   bridge._runtime._core = guarded;
 
-  const isTooLarge = (e) => e instanceof RangeError && e.code === 'CORE_INPUT_TOO_LARGE';
-  await assert.rejects(bridge.tokenize(big, false), isTooLarge);
-  await assert.rejects(bridge.createCompletion(big), isTooLarge);
-  await assert.rejects(bridge.embed(big), (e) => e instanceof EmbeddingError && e.code === 'EMBEDDING_INPUT_TOO_LARGE');
-  await assert.rejects(bridge.embed([{ type: 'text', text: big }]), (e) => e instanceof EmbeddingError && e.code === 'EMBEDDING_INPUT_TOO_LARGE');
-  await assert.rejects(bridge.scoreNextToken(big, { topK: 1 }), isTooLarge);
-  await assert.rejects(bridge.detokenize(new Array(260_000).fill(100)), isTooLarge);
-  await assert.rejects(bridge.stateSaveFile('/states/s.bin', new Array(260_000).fill(100)), isTooLarge);
-  await assert.rejects(bridge.synthesizeSpeech({ text: big }), isTooLarge);
-  await assert.rejects(bridge.rerank(big, ['ok']), (e) => e instanceof RerankingError && e.code === 'RERANKING_INPUT_TOO_LARGE');
+  const isTooLarge = (e) => (
+    e instanceof RangeError
+    && e.code === 'CORE_INPUT_TOO_LARGE'
+    && !/llamadart_webgpu_/.test(e.message)
+  );
+  // Just at the 900,000-byte combined limit (byte-array path has no NUL byte).
+  assert.equal((await bridge.tokenize('a'.repeat(900_000), false)).length, 900_000);
+  assert.equal(await bridge.stateSaveFile('/states/s.bin', new Array(150_000).fill(1)), true);
+  // Just above the 900,000-byte combined limit.
+  await assert.rejects(bridge.tokenize(over, false), isTooLarge);
+  // Legacy C-string path includes the NUL terminator (+1 byte).
+  const savedBytesExport = core._llamadart_webgpu_tokenize_bytes_to_json;
+  delete core._llamadart_webgpu_tokenize_bytes_to_json;
+  try {
+    assert.equal((await bridge.tokenize('a'.repeat(899_999), false)).length, 899_999);
+    await assert.rejects(bridge.tokenize('a'.repeat(900_000), false), isTooLarge);
+  } finally {
+    core._llamadart_webgpu_tokenize_bytes_to_json = savedBytesExport;
+  }
+  await assert.rejects(bridge.createCompletion(over), isTooLarge);
+  await assert.rejects(
+    bridge.embed(over),
+    (e) => e instanceof EmbeddingError && e.code === 'EMBEDDING_INPUT_TOO_LARGE' && !e.message.includes('llamadart_webgpu_embed_to_json'),
+  );
+  await assert.rejects(
+    bridge.embed([{ type: 'text', text: over }]),
+    (e) => e instanceof EmbeddingError && e.code === 'EMBEDDING_INPUT_TOO_LARGE' && !/llamadart_webgpu_/.test(e.message),
+  );
+  await assert.rejects(bridge.scoreNextToken(over, { topK: 1 }), isTooLarge);
+  await assert.rejects(bridge.detokenize(new Array(200_000).fill(10000)), isTooLarge);
+  await assert.rejects(bridge.stateSaveFile('/states/s.bin', new Array(200_000).fill(10000)), isTooLarge);
+  await assert.rejects(bridge.synthesizeSpeech({ text: over }), isTooLarge);
+  // Older cores keep the 512 KiB per-input rerank limit.
+  assert.deepEqual((await bridge.rerank('a'.repeat(512 * 1024), ['ok'])).scores, [[0.5]]);
+  await assert.rejects(
+    bridge.rerank('a'.repeat(512 * 1024 + 1), ['ok']),
+    (e) => e instanceof RerankingError && e.code === 'RERANKING_INPUT_TOO_LARGE',
+  );
   assert.equal(retired, false);
   assert.equal(isCoreRetired(guarded), false);
   assert.deepEqual(await bridge.tokenize('hi', false), [104, 105]);
+});
+
+test('real worker host and proxy handle oversized text on heap cores and reject >900,000 bytes on stack-only cores', async (t) => {
+  const prevSelf = globalThis.self;
+  const prevWorker = globalThis.Worker;
+  const prevFactory = globalThis.__bridge489WorkerCoreFactory;
+  t.after(() => {
+    if (prevSelf !== undefined) Object.defineProperty(globalThis, 'self', { configurable: true, value: prevSelf });
+    else delete globalThis.self;
+    if (prevWorker !== undefined) Object.defineProperty(globalThis, 'Worker', { configurable: true, value: prevWorker });
+    else delete globalThis.Worker;
+    if (prevFactory !== undefined) globalThis.__bridge489WorkerCoreFactory = prevFactory;
+    else delete globalThis.__bridge489WorkerCoreFactory;
+  });
+
+  const runRealWorkerCase = async (withHeapHelpers) => {
+    const fakeFs = {
+      readdir: () => ['states'],
+      analyzePath: () => ({ exists: true }),
+      mkdir: () => {},
+      writeFile: () => {},
+      readFile: () => new Uint8Array([1, 2, 3]),
+      unlink: () => {},
+      stat: () => ({ size: 3 }),
+      open: () => 1,
+      write: () => {},
+      close: () => {},
+    };
+    let lastTokensJson = '[]';
+    const ctx = createCorePostSandbox({
+      withHeapHelpers,
+      ccallImpl: ({ ident, argTypes, args, heap }) => {
+        if (ident === 'llamadart_webgpu_probe') return 1;
+        if (ident === 'llamadart_webgpu_supports_pthreads') return 0;
+        if (ident === 'llamadart_webgpu_pthread_pool_size') return 0;
+        if (ident === 'llamadart_webgpu_backends_json') return '[]';
+        if (ident === 'llamadart_webgpu_load_model') return 0;
+        if (ident === 'llamadart_webgpu_free_model') return 0;
+        if (ident === 'llamadart_webgpu_get_context_size') return 128;
+        if (ident === 'llamadart_webgpu_model_meta_json') return '{}';
+        if (ident === 'llamadart_webgpu_last_error') return '';
+        if (ident === 'llamadart_webgpu_tokenize_bytes_to_json') {
+          const len = Number(args[1]);
+          lastTokensJson = JSON.stringify(new Array(len === 2 ? 2 : 1).fill(7));
+          if (argTypes[0] === 'pointer') {
+            assert.equal(heap[Number(args[0])], 'a'.charCodeAt(0));
+          }
+          return len;
+        }
+        if (ident === 'llamadart_webgpu_last_tokens_json') return lastTokensJson;
+        if (ident === 'llamadart_webgpu_rerank_begin') return 0;
+        if (ident === 'llamadart_webgpu_rerank_add_document') return 2;
+        if (ident === 'llamadart_webgpu_rerank_step') return 0;
+        if (ident === 'llamadart_webgpu_rerank_result_json') return JSON.stringify({ scores: [[0.5]], classifierLabels: [null] });
+        if (ident === 'llamadart_webgpu_rerank_end') return undefined;
+        return 0;
+      },
+    });
+    const core = ctx.sandbox.Module;
+    core._llamadart_webgpu_tokenize_bytes_to_json = () => {};
+    core._llamadart_webgpu_reranking_capabilities_json = () => {};
+    core._llamadart_webgpu_create_reranking_context = () => {};
+    core._llamadart_webgpu_rerank_begin = () => {};
+    core._llamadart_webgpu_rerank_add_document = () => {};
+    core._llamadart_webgpu_rerank_step = () => {};
+    core._llamadart_webgpu_rerank_error_json = () => {};
+    core._llamadart_webgpu_rerank_result_json = () => {};
+    core._llamadart_webgpu_rerank_end = () => {};
+    core.wasmMemory = { buffer: new ArrayBuffer(1024) };
+    core.FS = fakeFs;
+    globalThis.__bridge489WorkerCoreFactory = async () => core;
+
+    let workerInstance = null;
+    const workerSelf = {
+      location: { href: 'https://example.test/llama_webgpu_bridge_worker.js?__llamadartBridgeWorker=1' },
+      postMessage: (data) => {
+        queueMicrotask(() => workerInstance?.onmessage?.({ data }));
+      },
+    };
+    class InMemoryWorker {
+      constructor() {
+        workerInstance = this;
+        this.onmessage = null;
+        this.onerror = null;
+      }
+      postMessage(data) {
+        queueMicrotask(() => workerSelf.onmessage?.({ data }));
+      }
+      terminate() {}
+    }
+    Object.defineProperty(globalThis, 'self', { configurable: true, value: workerSelf });
+    Object.defineProperty(globalThis, 'Worker', { configurable: true, value: InMemoryWorker });
+    enableBridgeWorkerHost();
+
+    const coreUrl = `data:text/javascript,${encodeURIComponent('export default (o) => globalThis.__bridge489WorkerCoreFactory(o);')}`;
+    const bridge = new LlamaWebGpuBridge({
+      workerUrl: 'https://example.test/llama_webgpu_bridge_worker.js',
+      coreModuleUrl: coreUrl,
+      wasmUrl: 'https://example.test/llama_webgpu_core.wasm',
+      preferMemory64: false,
+      allowSingleThreadCore: true,
+    });
+    const proxy = bridge._workerProxy;
+    bridge._disableWorkerFallback = () => assert.fail('must not fall back to main thread');
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = async () => new Response(new Uint8Array([1, 2, 3, 4]), { headers: { 'content-length': '4' } });
+    t.after(() => { globalThis.fetch = prevFetch; });
+    try {
+      await bridge.loadModelFromUrl('https://example.test/m.gguf', { nCtx: 64, nGpuLayers: 0, useCache: false });
+      if (withHeapHelpers) {
+        const big = 'a'.repeat(1_100_000);
+        assert.deepEqual(await bridge.tokenize(big, false), [7]);
+        assert.deepEqual((await bridge.rerank(big, [big])).scores, [[0.5]]);
+        assert.equal(ctx.allocations.length > 0, true);
+        assert.equal(ctx.freed.length, ctx.allocations.length);
+      } else {
+        assert.deepEqual(await bridge.tokenize('a'.repeat(900_000), false), [7]);
+        await assert.rejects(
+          bridge.tokenize('a'.repeat(900_001), false),
+          (e) => e instanceof RangeError && e.code === 'CORE_INPUT_TOO_LARGE' && !/llamadart_webgpu_/.test(e.message),
+        );
+      }
+      assert.equal(bridge._workerProxy, proxy);
+      assert.deepEqual(await bridge.tokenize('hi', false), [7, 7]);
+    } finally {
+      await bridge.dispose();
+    }
+  };
+
+  await runRealWorkerCase(true);
+  await runRealWorkerCase(false);
+});
+
+test('runtime RGB and audio heap paths handle negative wasm32 pointers, >4 GiB wasm64 pointers, pointer argTypes, and OOM', () => {
+  const { bridge, core } = createDirectBridge();
+  const heap = new Uint8Array(4096);
+  const writes = [];
+  const calls = [];
+  const freed = [];
+  let nextPtr = -2147479552; // 0x80001000 as signed i32
+  core._malloc = () => nextPtr;
+  core._free = (ptr) => freed.push(ptr);
+  core.HEAPU8 = {
+    set(data, offset) {
+      writes.push({ len: data.length, offset, first: data[0] });
+      if (offset >= 0 && offset + data.length <= heap.length) heap.set(data, offset);
+    },
+  };
+  core.ccall = (name, ret, argTypes, args) => {
+    calls.push({ name, argTypes, args });
+    return 0;
+  };
+
+  const rgb = new Uint8Array([11, 22, 33]);
+  const audio = new Float32Array([0.5, -0.5]);
+  bridge._runtime._addRawRgbMediaBytes(rgb, 1, 1);
+  bridge._runtime._addAudioSamples(audio);
+  assert.deepEqual(writes.map((w) => w.offset), [0x80001000, 0x80001000]);
+  assert.deepEqual(calls.map((c) => c.argTypes), [
+    ['number', 'number', 'pointer', 'number'],
+    ['pointer', 'number'],
+  ]);
+  assert.deepEqual(calls.map((c) => c.args[c.name.includes('rgb') ? 2 : 0]), [nextPtr, nextPtr]);
+  assert.deepEqual(freed, [nextPtr, nextPtr]);
+
+  // Positive wasm64 pointer > 2^32 must not be truncated with >>> 0
+  nextPtr = 0x100001000;
+  writes.length = 0;
+  bridge._runtime._addRawRgbMediaBytes(rgb, 1, 1);
+  bridge._runtime._addAudioSamples(audio);
+  assert.deepEqual(writes.map((w) => w.offset), [0x100001000, 0x100001000]);
+
+  // ptr === 0 throws without calling _free
+  nextPtr = 0;
+  freed.length = 0;
+  assert.throws(() => bridge._runtime._addRawRgbMediaBytes(rgb, 1, 1), /Failed to allocate/);
+  assert.throws(() => bridge._runtime._addAudioSamples(audio), /Failed to allocate/);
+  assert.deepEqual(freed, []);
+});
+
+test('_shouldFallbackToMainThread excludes oversized input, unsupported worker method, and legacy missing-method errors only without methods list', () => {
+  const { bridge } = createDirectBridge();
+  const tooLarge = Object.assign(new RangeError('bridge worker input too large'), { code: 'CORE_INPUT_TOO_LARGE' });
+  const unsupported = Object.assign(new Error('bridge worker is outdated: foo is not a function.'), {
+    code: 'WORKER_METHOD_UNSUPPORTED',
+    unsupportedMethod: 'foo',
+  });
+  const legacyTimedOut = new Error("e[c] is not a function. (In 'e[c](timed out)', 'e[c]' is undefined)");
+
+  bridge._workerProxy = { _supportedMethods: null };
+  assert.equal(bridge._shouldFallbackToMainThread(tooLarge), false);
+  assert.equal(bridge._shouldFallbackToMainThread(unsupported), false);
+  assert.equal(bridge._shouldFallbackToMainThread(legacyTimedOut), false);
+
+  // When worker advertised methods, legacy text matching must not fire.
+  bridge._workerProxy = { _supportedMethods: new Set(['tokenize']) };
+  assert.equal(bridge._shouldFallbackToMainThread(tooLarge), false);
+  assert.equal(bridge._shouldFallbackToMainThread(unsupported), false);
+  assert.equal(bridge._shouldFallbackToMainThread(legacyTimedOut), true);
 });
 
 test('heap allocation failure maps to typed errors and keeps worker alive without fallback', async (t) => {

@@ -58,7 +58,9 @@ test('minified worker advertises methods and returns typed WORKER_METHOD_UNSUPPO
   const reply = posted.find((m) => m.id === 9 && m.type === 'error');
   assert.equal(reply?.errorCode, 'WORKER_METHOD_UNSUPPORTED');
   assert.equal(reply?.unsupportedMethod, 'futureMethodNotInWorker');
-  assert.doesNotMatch(String(reply?.message ?? ''), /is not a function/);
+  assert.match(String(reply?.message ?? ''), /futureMethodNotInWorker is not a function/);
+  assert.equal(String(reply?.message ?? '').endsWith(' is not a function'), false);
+  assert.doesNotMatch(String(reply?.message ?? '').toLowerCase(), /bridge worker/);
 
   posted.length = 0;
   await workerSelf.onmessage({
@@ -105,7 +107,11 @@ test('proxy rejects absent methods from ready handshake without posting to worke
     );
     await assertNoWorkerCall(
       () => bridge.getStateIdentity(),
-      (e) => e?.code === 'WORKER_METHOD_UNSUPPORTED' && e.unsupportedMethod === 'getStateIdentity' && /same release/.test(e.message),
+      (e) => e?.code === 'WORKER_METHOD_UNSUPPORTED'
+        && e.unsupportedMethod === 'getStateIdentity'
+        && /getStateIdentity is not a function/.test(e.message)
+        && !e.message.endsWith(' is not a function')
+        && !/bridge worker/i.test(e.message),
     );
     assert.deepEqual(
       workers[0].posted.filter((m) => m.type === 'call').map((m) => m.method),
@@ -213,6 +219,48 @@ test('unrelated is-not-a-function errors and typed errors are not misclassified 
     await assert.rejects(
       pending,
       (e) => e instanceof RerankingError && e.code === 'RERANKING_FAILED',
+    );
+
+    const disposal = bridge.dispose();
+    await driver.settle();
+    driver.reply(driver.calls('dispose')[0].id);
+    await disposal;
+  });
+});
+
+test('workers that advertise methods do not trigger legacy missing-method detection in proxy or bridge', async () => {
+  await withStubWorkerEnvironment(async ({ workers }) => {
+    const bridge = makeBridge();
+    bridge._disableWorkerFallback = () => assert.fail('must not fall back');
+    bridge._restoreWorkerModelIfMissing = async () => {};
+    const driver = workerDriver(bridge._workerProxy, workers[0]);
+    driver.ready({
+      bridgeVersion: 'v0.1.999',
+      methods: ['tokenize', 'getRerankingCapabilities', 'getEmbeddingCapabilities', 'dispose'],
+    });
+
+    const tokPending = settleQuietly(bridge.tokenize('hi', false));
+    await driver.settle();
+    driver.error(driver.calls('tokenize').at(-1).id, 'e[c] is not a function');
+    await assert.rejects(
+      tokPending,
+      (e) => !(e instanceof RerankingError) && !(e instanceof EmbeddingError) && e.code === undefined && e.message === 'e[c] is not a function',
+    );
+
+    const rerankPending = settleQuietly(bridge.getRerankingCapabilities());
+    await driver.settle();
+    driver.error(driver.calls('getRerankingCapabilities').at(-1).id, 'e[c] is not a function');
+    await assert.rejects(
+      rerankPending,
+      (e) => !(e instanceof RerankingError) && e.code === undefined && e.message === 'e[c] is not a function',
+    );
+
+    const embedPending = settleQuietly(bridge.getEmbeddingCapabilities());
+    await driver.settle();
+    driver.error(driver.calls('getEmbeddingCapabilities').at(-1).id, 'e[c] is not a function');
+    await assert.rejects(
+      embedPending,
+      (e) => !(e instanceof EmbeddingError) && e.code === undefined && e.message === 'e[c] is not a function',
     );
 
     const disposal = bridge.dispose();

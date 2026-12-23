@@ -1850,6 +1850,11 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
     }
   }
 
+  _isOutdatedWorkerMethodError(error: unknown) {
+    return isWorkerMethodUnsupportedError(error)
+      || (this._workerProxy?._supportedMethods == null && isLegacyMissingWorkerMethodError(error));
+  }
+
   _shouldFallbackToMainThread(error: unknown) {
     if (
       isCoreRetiredError(error)
@@ -1858,8 +1863,7 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
       || this._isNonRecoverableStagingError(error)
       || error instanceof BlobWorkerBlockedError
       || isCoreInputTooLargeError(error)
-      || isWorkerMethodUnsupportedError(error)
-      || isLegacyMissingWorkerMethodError(error)
+      || this._isOutdatedWorkerMethodError(error)
     ) {
       return false;
     }
@@ -4092,7 +4096,7 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
         return result;
       } catch (error) {
         this._throwIfOperationCancelled(error, 'Reranking was cancelled.');
-        if (isWorkerMethodUnsupportedError(error) || isLegacyMissingWorkerMethodError(error)) {
+        if (this._isOutdatedWorkerMethodError(error)) {
           throw missingRerankingCapability(this._workerAssetVersion());
         }
         if (!this._isWorkerUnusableError(error)) throw error;
@@ -4129,7 +4133,7 @@ export class LlamaWebGpuBridge implements PublicLlamaWebGpuBridge {
     } catch (error) {
       this._throwIfOperationCancelled(error, 'Embedding capability probe was cancelled.');
       // Older worker hosts dispatch an absent method dynamically.
-      if (isWorkerMethodUnsupportedError(error) || isLegacyMissingWorkerMethodError(error)) {
+      if (this._isOutdatedWorkerMethodError(error)) {
         throw missingEmbeddingCapability(this._workerAssetVersion());
       }
       throw error;

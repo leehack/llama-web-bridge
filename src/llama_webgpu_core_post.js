@@ -80,14 +80,14 @@
         if (type === 'string' && value !== null && value !== undefined && value !== 0) {
           const text = String(value);
           if (text.length > MAX_HEAP_CCALL_BYTES) {
-            throw inputTooLarge(`Input for ${ident} exceeds maximum size.`);
+            throw inputTooLarge('Input exceeds maximum size.');
           }
           size = lengthBytesUTF8(text) + 1;
         } else if (type === 'array' && value != null) {
           size = value.length;
         }
         if (size > MAX_HEAP_CCALL_BYTES) {
-          throw inputTooLarge(`Input for ${ident} exceeds maximum size.`);
+          throw inputTooLarge('Input exceeds maximum size.');
         }
         sizes.push(size);
         if (size > 0) totalBytes += size;
@@ -110,7 +110,7 @@
             const allocSize = type === 'array' && size === 0 ? 1 : size;
             const ptr = _malloc(allocSize);
             if (!ptr) {
-              throw inputTooLarge(`Core heap allocation failed for ${ident} (${allocSize} bytes).`);
+              throw inputTooLarge(`Core heap allocation failed for input (${allocSize} bytes).`);
             }
             ptrs.push(ptr);
             if (type === 'string') {

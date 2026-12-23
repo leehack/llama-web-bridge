@@ -149,8 +149,8 @@ export function workerMethodUnsupportedError(
   detail?: string,
 ): Error & { code: typeof WORKER_METHOD_UNSUPPORTED; unsupportedMethod: string } {
   const message = detail || (workerVersion
-    ? `Worker version ${workerVersion} lacks method ${method}. Bridge and worker scripts must come from the same release.`
-    : `The worker lacks method ${method}. Bridge and worker scripts must come from the same release.`);
+    ? `Worker ${workerVersion} is outdated: ${method} is not a function. Update the worker file.`
+    : `The worker is outdated: ${method} is not a function. Update the worker file.`);
   return Object.assign(new Error(message), {
     code: WORKER_METHOD_UNSUPPORTED as typeof WORKER_METHOD_UNSUPPORTED,
     unsupportedMethod: method,

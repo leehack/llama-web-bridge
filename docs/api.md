@@ -190,6 +190,34 @@ staging data. Older cores without a retirement hook report
 `core_retired_threads_unavailable`. These notes appear only in direct mode.
 Worker mode never shows them: the replacement worker starts with no notes.
 
+### Oversized inputs and mismatched workers
+
+Cores built with heap-marshalled `ccall` (`Module.llamadartHeapCcall === true`)
+copy `ccall` string and byte-array arguments totaling 64 KiB or more through
+the Wasm heap instead of the 1 MiB Wasm stack, and free those buffers after
+completion (including async/Asyncify suspension and non-trapping errors). Heap
+allocation failures or inputs exceeding `0x7fffffff` bytes reject with a
+`RangeError` whose `code` is `CORE_INPUT_TOO_LARGE` (without native export
+names in the message), keeping the model and worker loaded. Older cores without
+heap marshalling reject `ccall` calls whose combined string and array arguments
+exceed 900,000 bytes with `CORE_INPUT_TOO_LARGE` before entering Wasm (rerank
+keeps its 512 KiB per-input limit on older cores). `embed()`/`embedBatch()` and
+`rerank()` map `CORE_INPUT_TOO_LARGE` to `EMBEDDING_INPUT_TOO_LARGE` and
+`RERANKING_INPUT_TOO_LARGE`, respectively. Neither triggers core retirement or
+worker fallback.
+
+Bridge workers advertise their supported public method names (`methods`) and
+optional `bridgeVersion` on the `ready` message. If a call targets a method not
+in that list (or a mismatched worker rejects an absent method), the bridge
+rejects with an `Error` carrying `code: 'WORKER_METHOD_UNSUPPORTED'` and
+`unsupportedMethod`, with a message containing `<method> is not a function` for
+compatibility with existing consumers. For workers that omit `methods` (older
+published releases), the proxy detects minified and unminified missing-method
+errors when no typed error code is set. Capability-probed APIs map unsupported
+worker methods to `EMBEDDING_CAPABILITY_UNAVAILABLE` or
+`RERANKING_CAPABILITY_UNAVAILABLE`. Missing-method errors do not trigger
+main-thread fallback.
+
 ## Operation serialization
 
 Runtime-backed methods execute through a per-instance single-writer FIFO queue in
@@ -1482,8 +1510,11 @@ once. The fallback frames the pair with the model's vocabulary markers.
 
 An empty document array returns an empty score array. The bridge checks every
 full pair for overflow before scoring, then packs pairs by token capacity and
-sequence limit. Individual queries and documents are limited to 512 KiB of
-UTF-8 before they cross into Wasm. Inference clears context memory and the cached prompt. A
+sequence limit. On cores with heap-marshalled `ccall` (`llamadartHeapCcall`),
+queries and documents above 64 KiB are copied through the Wasm heap and are
+bounded by available heap memory and token limits. Older cores without heap
+marshalling keep the 512 KiB UTF-8 byte limit per query or document before they
+cross into Wasm. Inference clears context memory and the cached prompt. A
 subsequent compatible completion re-evaluates its prompt. `embed` and
 `embedBatch` reject RANK contexts. Direct and worker runtimes serialize the
 request with other bridge operations. `cancel()` can interrupt the active
@@ -1499,7 +1530,7 @@ reuse the context.
 | `RERANKING_CONTEXT_UNAVAILABLE` | The model is absent or an incompatible operation or attachment is active. |
 | `RERANKING_CONTEXT_FAILED` | The bridge could not switch to RANK pooling. |
 | `INVALID_RERANKING_INPUT` | Expected a query string and an array of document strings. |
-| `RERANKING_INPUT_TOO_LARGE` | The query or document exceeds the UTF-8 byte limit, or a pair exceeds the token limit. Token overflows carry zero-based `index`, `tokenCount`, and `maxInputTokens`. |
+| `RERANKING_INPUT_TOO_LARGE` | A pair exceeds the token limit (carrying zero-based `index`, `tokenCount`, and `maxInputTokens`), heap allocation failed for an oversized input, or on older cores without heap-marshalling the query or document exceeds 512 KiB of UTF-8. |
 | `RERANKING_FAILED` | The native pass or classifier readback failed. |
 
 ## Next-token scoring
