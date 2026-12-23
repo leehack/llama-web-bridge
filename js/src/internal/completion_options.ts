@@ -7,6 +7,7 @@ import type {
   SpeculativeDecodingStrategy,
   ThinkingBudgetOptions,
 } from '../llama_webgpu_bridge.d.ts';
+import { coreInputTooLargeError } from './core_guard.ts';
 import { withoutNul } from './text.ts';
 
 interface SamplingShape {
@@ -511,7 +512,11 @@ function penaltyPromptTokens(value: unknown): boolean {
   return value;
 }
 
-function grammarTrigger(value: unknown, index: number): ResolvedGrammarOptions['triggers'][number] {
+// libc++ tears down long std::regex state chains recursively, which can
+// exhaust the browser's Wasm call stack, especially in a worker.
+const MAX_GRAMMAR_TRIGGER_BYTES = 4096;
+
+function grammarTrigger(value: unknown, index: number, lazy: boolean): ResolvedGrammarOptions['triggers'][number] {
   const name = `CompletionOptions.grammarTriggers[${index}]`;
   if (value === null || typeof value !== 'object') {
     throw new TypeError(`${name} must be an object.`);
@@ -534,7 +539,12 @@ function grammarTrigger(value: unknown, index: number): ResolvedGrammarOptions['
   if (typeof trigger.value !== 'string' || trigger.value.length === 0) {
     throw new TypeError(`${name}.value must be a non-empty string.`);
   }
-  return { type: wireType, value: withoutNul(trigger.value, `${name}.value`), token: -1 };
+  const text = withoutNul(trigger.value, `${name}.value`);
+  if (lazy && (text.length > MAX_GRAMMAR_TRIGGER_BYTES
+      || new TextEncoder().encode(text).length > MAX_GRAMMAR_TRIGGER_BYTES)) {
+    throw coreInputTooLargeError(`${name}.value exceeds the limit of ${MAX_GRAMMAR_TRIGGER_BYTES} UTF-8 bytes.`);
+  }
+  return { type: wireType, value: text, token: -1 };
 }
 
 function grammarOptions(options: {
@@ -551,7 +561,7 @@ function grammarOptions(options: {
   if (!Array.isArray(rawTriggers)) {
     throw new TypeError('CompletionOptions.grammarTriggers must be an array.');
   }
-  const triggers = rawTriggers.map(grammarTrigger);
+  const triggers = rawTriggers.map((trigger, index) => grammarTrigger(trigger, index, lazy));
   const root = options?.grammarRoot ?? 'root';
   if (typeof root !== 'string' || root.length === 0) {
     throw new TypeError('CompletionOptions.grammarRoot must be a non-empty string.');

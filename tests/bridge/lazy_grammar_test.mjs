@@ -129,6 +129,49 @@ const CASES = [
     ]);
   }],
 
+  ['oversized lazy grammar triggers reject in direct and worker mode before dispatch', async () => {
+    const { bridge: direct, calls } = directBridge();
+    const sent = [];
+    const worker = createWorkerBridge({
+      _callWorker: async (method) => {
+        sent.push(method);
+        return 'a';
+      },
+    });
+    for (const bridge of [direct, worker]) {
+      for (const type of ['word', 'pattern', 'pattern-full']) {
+        for (const value of [
+          'a'.repeat(40 * 1024), 'a'.repeat(100 * 1024), 'a'.repeat(1024 * 1024),
+          '🙂'.repeat(1024) + 'x',
+        ]) {
+          await assert.rejects(
+            bridge.createCompletion('hello', { ...LAZY, grammarTriggers: [{ type, value }] }),
+            (error) => error instanceof RangeError && error.code === 'CORE_INPUT_TOO_LARGE'
+              && /grammarTriggers\[0\]\.value.*4096 UTF-8 bytes/.test(error.message),
+          );
+        }
+      }
+    }
+    assert.deepEqual(calls, []);
+    assert.deepEqual(sent, []);
+    for (const bridge of [direct, worker]) {
+      assert.equal(await bridge.createCompletion('hello', LAZY), 'a');
+    }
+  }],
+
+  ['accepted non-ASCII trigger text reaches the core intact at the UTF-8 limit', async () => {
+    const { bridge, calls } = directBridge();
+    const value = 'é🙂'.repeat(682) + 'éé';
+    await bridge.createCompletion('hello', {
+      ...LAZY,
+      grammarTriggers: [{ type: 'word', value }, { type: 'pattern', value }],
+    });
+    assert.deepEqual(calls.slice(1, 3).map(([, , args]) => args), [
+      [1, value, -1],
+      [2, value, -1],
+    ]);
+  }],
+
   ['trigger wire values are common_grammar_trigger_type, which the core takes as is', async () => {
     // llama.cpp common/common.h: TOKEN, WORD, PATTERN, PATTERN_FULL.
     assert.deepEqual(GRAMMAR_TRIGGER_TYPES, { token: 0, word: 1, pattern: 2, 'pattern-full': 3 });

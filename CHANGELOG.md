@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reject lazy grammar trigger strings over 4096 UTF-8 bytes with `CORE_INPUT_TOO_LARGE` and keep the model loaded. The shared limit also rejects some triggers between 4 KiB and about 40 KiB that direct mode previously accepted (#494).
+
 ## v0.1.116 - 2026-12-23
 
 - Fix a crash that unloaded the model when a call received about 1 MiB or more of text. With an older core, inputs above 900,000 bytes (512 KiB per reranking input) fail with `CORE_INPUT_TOO_LARGE` and keep the model loaded (#489).

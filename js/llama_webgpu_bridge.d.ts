@@ -323,7 +323,8 @@ export interface CompletionOptions {
 /**
  * Fires a lazy grammar, as llama.cpp's `common_grammar_trigger` does. The grammar
  * then constrains the output from where the trigger starts, so it must accept
- * the trigger text.
+ * the trigger text. When `grammarLazy` is true, a string trigger over 4096 UTF-8
+ * bytes rejects with a `RangeError` whose `code` is `CORE_INPUT_TOO_LARGE`.
  *
  * - `word`: `value` appears in the output.
  * - `pattern`: the output contains a match of `value`, a C++ `std::regex`
