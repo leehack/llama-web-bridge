@@ -1,9 +1,3 @@
-// A 41 MB llama GGUF with random weights whose two 20 MB tensors each span more
-// than one 16 MiB read step, so reader faults can land after the first step.
-const VOCAB = 80000;
-const EMBED = 64;
-const FFN = 128;
-
 const string = (value) => {
   const data = Buffer.from(value);
   const out = Buffer.alloc(8 + data.length);
@@ -27,27 +21,42 @@ function random(seed) {
   };
 }
 
+// A 41 MB llama GGUF with random weights whose two 20 MB tensors each span more
+// than one 16 MiB read step, so reader faults can land after the first step.
 export function buildLargeOutputGguf() {
+  return buildGguf({ architecture: 'llama', name: 'large output fixture', vocab: 80000 });
+}
+
+// A diffusion language model with the llama tensor layout, which llama.cpp
+// loads as such from the architecture name.
+export function buildDiffusionGguf() {
+  return buildGguf({ architecture: 'llada', name: 'diffusion fixture', vocab: 64 });
+}
+
+function buildGguf({ architecture, name: modelName, vocab }) {
+  const EMBED = 64;
+  const FFN = 128;
   const tokens = ['<unk>', '<s>', '</s>', '▁', 'a', 'b', 'c', '<0x0A>'];
-  for (let i = 0; tokens.length < VOCAB; i += 1) tokens.push(`t${i}`);
+  for (let i = 0; tokens.length < vocab; i += 1) tokens.push(`t${i}`);
   const types = tokens.map((_, i) => (i === 0 ? 2 : i < 3 ? 3 : i === 7 ? 6 : 1));
   const arrayOf = (elementType, items) => Buffer.concat([u32(elementType), u64(items.length), ...items]);
   const metadata = [
-    ['general.architecture', 8, string('llama')],
-    ['general.name', 8, string('large output fixture')],
-    ['llama.attention.layer_norm_rms_epsilon', 6, f32(1e-5)],
+    ['general.architecture', 8, string(architecture)],
+    ['general.name', 8, string(modelName)],
+    [`${architecture}.attention.layer_norm_rms_epsilon`, 6, f32(1e-5)],
     ['tokenizer.ggml.model', 8, string('llama')],
     ['tokenizer.ggml.tokens', 9, arrayOf(8, tokens.map(string))],
     ['tokenizer.ggml.scores', 9, arrayOf(6, tokens.map(() => f32(0)))],
     ['tokenizer.ggml.token_type', 9, arrayOf(5, types.map((t) => { const b = Buffer.alloc(4); b.writeInt32LE(t); return b; }))],
     ...Object.entries({
-      'llama.context_length': 64, 'llama.embedding_length': EMBED, 'llama.block_count': 1,
-      'llama.feed_forward_length': FFN, 'llama.attention.head_count': 4, 'llama.attention.head_count_kv': 4,
-      'llama.rope.dimension_count': 16, 'tokenizer.ggml.bos_token_id': 1, 'tokenizer.ggml.eos_token_id': 2,
-    }).map(([key, value]) => [key, 4, u32(value)]),
+      context_length: 64, embedding_length: EMBED, block_count: 1, feed_forward_length: FFN,
+      'attention.head_count': 4, 'attention.head_count_kv': 4, 'rope.dimension_count': 16,
+    }).map(([key, value]) => [`${architecture}.${key}`, 4, u32(value)]),
+    ['tokenizer.ggml.bos_token_id', 4, u32(1)],
+    ['tokenizer.ggml.eos_token_id', 4, u32(2)],
   ];
   const tensors = [
-    ['token_embd.weight', [EMBED, VOCAB]], ['output_norm.weight', [EMBED]], ['output.weight', [EMBED, VOCAB]],
+    ['token_embd.weight', [EMBED, vocab]], ['output_norm.weight', [EMBED]], ['output.weight', [EMBED, vocab]],
     ['blk.0.attn_norm.weight', [EMBED]], ['blk.0.attn_q.weight', [EMBED, EMBED]],
     ['blk.0.attn_k.weight', [EMBED, EMBED]], ['blk.0.attn_v.weight', [EMBED, EMBED]],
     ['blk.0.attn_output.weight', [EMBED, EMBED]], ['blk.0.ffn_norm.weight', [EMBED]],

@@ -145,6 +145,7 @@ export const NO_COMPLETION_CAPABILITIES: Readonly<CompletionCapabilities> = Obje
   penaltyPromptTokensWithGrammar: false,
   lazyGrammar: false,
   speculativeDecoding: Object.freeze(speculativeFlags(() => false)),
+  diffusionModel: null,
 });
 
 const MAX_NGRAM_SIZE = 0xffff;
@@ -710,6 +711,7 @@ export function completionCapabilitiesFrom(raw: string | null): CompletionCapabi
     penaltyPromptTokensWithGrammar: parsed?.penaltyPromptTokensWithGrammar === true,
     lazyGrammar: parsed?.lazyGrammar === true,
     speculativeDecoding: speculativeFlags((strategy) => speculative?.[strategy] === true),
+    diffusionModel: typeof parsed?.diffusionModel === 'boolean' ? parsed.diffusionModel : null,
   };
 }
 

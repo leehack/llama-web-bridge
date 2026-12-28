@@ -28,6 +28,7 @@ const SUPPORTED = {
   penaltyPromptTokensWithGrammar: true,
   lazyGrammar: true,
   speculativeDecoding: NO_SPECULATIVE,
+  diffusionModel: null,
 };
 const NONE = {
   ...OLD_SAMPLING_SHAPE,
@@ -41,6 +42,7 @@ const NONE = {
   penaltyPromptTokensWithGrammar: false,
   lazyGrammar: false,
   speculativeDecoding: NO_SPECULATIVE,
+  diffusionModel: null,
 };
 const SHAPE = {
   typicalP: 0.8, topNSigma: 1.5, xtcProbability: 0.5, xtcThreshold: 0.15,
@@ -554,6 +556,15 @@ const CASES = [
     core._llamadart_webgpu_set_next_top_logprobs = () => {};
     core._llamadart_webgpu_last_token_logprobs_json = () => {};
     assert.deepEqual(await bridge.getCompletionCapabilities(), expected);
+  }],
+
+  ['diffusionModel is unknown unless the core reports a boolean', async () => {
+    for (const value of [true, false]) {
+      assert.equal(completionCapabilitiesFrom(JSON.stringify({ diffusionModel: value })).diffusionModel, value);
+    }
+    for (const raw of ['{}', '{"diffusionModel":1}', '{"diffusionModel":"true"}', '{', null]) {
+      assert.equal(completionCapabilitiesFrom(raw).diffusionModel, null, String(raw));
+    }
   }],
 
   ['a malformed or non-boolean capability response reports nothing', async () => {

@@ -448,6 +448,10 @@ EMSCRIPTEN_KEEPALIVE int32_t llamadart_webgpu_score_next_token_bytes_to_json(
     return -10;
   }
 
+  if (!ensure_autoregressive_model("Next-token scoring")) {
+    return -6;
+  }
+
   std::string prompt_text;
   if (!text_from_bytes(prompt, prompt_length, "Prompt", prompt_text)) {
     return -2;

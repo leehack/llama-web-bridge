@@ -1024,7 +1024,7 @@ getCompletionCapabilities(): Promise<CompletionCapabilities>
 Returns `{ presencePenalty, minP, thinkingBudget, thinkingBudgetPauseGrammar,
 thinkingBudgetMultiEnd, penaltyPromptTokens, penaltyPromptTokensWithGrammar, ignoreEos,
 typicalP, topNSigma, xtc, dynatemp, mirostat, dry, logitBias, topLogprobs,
-lazyGrammar, speculativeDecoding }`. The flags indicate whether the loaded core
+lazyGrammar, speculativeDecoding, diffusionModel }`. The flags indicate whether the loaded core
 applies each `createCompletion` option. `thinkingBudgetMultiEnd` covers ordered
 natural ends and the complete forced close. `lazyGrammar`
 covers `grammarLazy`, `grammarTriggers` and `grammarRoot`.
@@ -1039,6 +1039,12 @@ strategy to whether the loaded models can run it now: the n-gram strategies need
 only a speculative-capable core, `draft-mtp` needs a model with MTP layers
 loaded with `loadMtp: true`, and the other `draft-*` strategies need a matching
 draft from `loadDraftModel()`.
+
+`diffusionModel` is `true` for a diffusion language model such as LLaDA or Dream.
+These fill in masked tokens instead of continuing text, so `createCompletion`
+and `scoreNextToken` reject them, naming `general.architecture`; embeddings work.
+It is `null` before a model load and with a core that cannot tell, which does not
+reject.
 
 ### Speculative decoding
 
@@ -1574,7 +1580,8 @@ the vocabulary size are accepted.
 
 Pass `candidates`, a positive `topK`, or both. The call rejects when a token id
 or `topK` is outside the vocabulary (the message contains
-`is outside the vocabulary`), when media is pending, for encoder models, and
+`is outside the vocabulary`), when media is pending, for encoder and diffusion
+language models, and
 when the prompt exceeds the context. A `cancel()` issued while idle does not
 affect later calls.
 
