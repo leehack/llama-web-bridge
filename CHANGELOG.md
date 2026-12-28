@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.1.117 - 2026-12-28
+
 - Run DFlash2 block drafts with the `draft-dflash2` strategy in direct and worker runtimes. LiliCorr drafts still reject (#350).
 - Reject a DFlash, DSpark or DFlash2 draft without a usable mask token in `loadDraftModel()`. Completions with such a draft aborted, except DSpark at `draftTokenMax: 1`, which is now refused too (#498).
 - Reject text generation and next-token scoring on diffusion language models (LLaDA, Dream), which previously returned meaningless text, and report them as `getCompletionCapabilities().diffusionModel`. Embeddings keep working (#497).
