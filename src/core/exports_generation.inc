@@ -302,7 +302,12 @@ EMSCRIPTEN_KEEPALIVE const char * llamadart_webgpu_completion_capabilities_json(
     g_completion_capabilities_json += std::string("\"") + strategy.first +
         "\":" + (strategy.second ? "true" : "false");
   }
-  g_completion_capabilities_json += "}}";
+  g_completion_capabilities_json += "}";
+  if (g_state.model != nullptr) {
+    g_completion_capabilities_json += std::string(",\"diffusionModel\":") +
+        (llama_model_is_diffusion(g_state.model) ? "true" : "false");
+  }
+  g_completion_capabilities_json += "}";
   return g_completion_capabilities_json.c_str();
 }
 

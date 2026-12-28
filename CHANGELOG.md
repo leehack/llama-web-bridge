@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Run DFlash2 block drafts with the `draft-dflash2` strategy in direct and worker runtimes. LiliCorr drafts still reject (#350).
+- Reject text generation and next-token scoring on diffusion language models (LLaDA, Dream), which previously returned meaningless text, and report them as `getCompletionCapabilities().diffusionModel`. Embeddings keep working (#497).
 - Reject lazy grammar trigger strings over 4096 UTF-8 bytes with `CORE_INPUT_TOO_LARGE` and keep the model loaded. The shared limit also rejects some triggers above 4 KiB that direct mode previously accepted, up to about 12 KiB in Chromium (#494).
 
 ## v0.1.116 - 2026-12-23

@@ -396,6 +396,8 @@ export interface CompletionCapabilities {
   lazyGrammar: boolean;
   /** Each speculative strategy the loaded models can run now: `draft-mtp` needs a model loaded with `loadMtp` that has MTP layers, and the other `draft-*` strategies a matching `loadDraftModel` draft. */
   speculativeDecoding: Record<SpeculativeDecodingStrategy, boolean>;
+  /** The loaded model is a diffusion language model, so `createCompletion` and `scoreNextToken` reject and only embeddings work. `null` without a loaded model, or with a core that cannot tell. */
+  diffusionModel: boolean | null;
 }
 
 export interface EmbedOptions {

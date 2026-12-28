@@ -734,6 +734,9 @@ int32_t begin_generation_impl(
   if (!ensure_loaded()) {
     return -1;
   }
+  if (!ensure_autoregressive_model("Text generation")) {
+    return -8;
+  }
 
   if (top_logprobs < -1 || top_logprobs > 20) {
     set_error("topLogprobs must be an integer from 0 to 20");
