@@ -33,6 +33,7 @@ import {
   withTempDir,
   writeStdout,
 } from './support.mjs';
+import { buildDiffusionGguf } from './synthetic_gguf.mjs';
 
 const DESCRIPTION = `Browser smoke for next-token scoring.
 
@@ -46,9 +47,13 @@ issued while idle must not abort the next score. Out-of-range
 and empty requests must reject with stable messages and leave the runtime
 usable, and the worker runtime must still own the model afterwards.
 Streaming logprobs must match the raw scores before grammar and sampling,
-arrive before token text, and recover after a cancelled completion.`;
+arrive before token text, and recover after a cancelled completion.
+A diffusion language model must report itself, reject text generation and
+scoring, and still embed.`;
 
 const MODEL_FILENAME = 'next-token-scores-smoke-model.gguf';
+const DIFFUSION_FILENAME = 'diffusion-model.gguf';
+const DIFFUSION_ERROR = 'is not supported for diffusion language models (general.architecture=llada)';
 const PROMPT = 'The quick brown fox jumps over the lazy';
 const PROMPT_SUFFIX = ' dog, and then the fox';
 const TOP_K = 8;
@@ -69,6 +74,8 @@ export function renderHarness(nCtx, memoryModes) {
     tolerance: REUSE_TOLERANCE,
     outOfVocabularyError: OUT_OF_VOCABULARY_ERROR,
     emptyRequestError: EMPTY_REQUEST_ERROR,
+    diffusionModelUrl: `/${DIFFUSION_FILENAME}`,
+    diffusionError: DIFFUSION_ERROR,
     nCtx,
     memoryModes,
     runtimeModes: RUNTIME_MODES,
@@ -315,6 +322,32 @@ export function renderHarness(nCtx, memoryModes) {
         const after = await bridge.scoreNextToken(config.prompt, { topK: config.topK });
         compareScores('after rejected requests', first.top, after.top);
 
+        check(capabilities.diffusionModel === false, \`diffusionModel is \${capabilities.diffusionModel}\`);
+        await bridge.loadModelFromUrl(config.diffusionModelUrl, {
+          nCtx: 64,
+          nThreads: 2,
+          nGpuLayers: 0,
+          useCache: false,
+          forceRemoteFetchBackend: false,
+        });
+        const diffusion = await bridge.getCompletionCapabilities();
+        check(diffusion.diffusionModel === true, \`diffusion model reports diffusionModel \${diffusion.diffusionModel}\`);
+        for (const [name, run] of [
+          ['createCompletion', () => bridge.createCompletion('abc', { nPredict: 2 })],
+          ['scoreNextToken', () => bridge.scoreNextToken('abc', { topK: 1 })],
+        ]) {
+          let error = null;
+          try {
+            await run();
+          } catch (caught) {
+            error = errorText(caught);
+          }
+          errors['diffusion ' + name] = error;
+          check(error?.includes(config.diffusionError), \`diffusion \${name}: expected a refusal, got \${error}\`);
+        }
+        const vector = await bridge.embed('abc');
+        check(vector.length === 64 && vector.some((value) => value !== 0), \`diffusion embedding has \${vector.length} values\`);
+
         const metadata = bridge.getModelMetadata();
         return {
           mode,
@@ -457,6 +490,7 @@ export async function main(argv = process.argv.slice(2)) {
     await copyBridgeArtifacts(distDir, webRoot);
     if (memoryModes.includes('wasm64')) await copyMemory64Artifacts(distDir, webRoot);
     await fsp.copyFile(modelPath, path.join(webRoot, MODEL_FILENAME));
+    await fsp.writeFile(path.join(webRoot, DIFFUSION_FILENAME), buildDiffusionGguf());
     await fsp.writeFile(path.join(webRoot, 'index.html'), renderHarness(args.nCtx, memoryModes), 'utf8');
     if (artifactsDir !== null) {
       await fsp.mkdir(artifactsDir, { recursive: true });

@@ -64,6 +64,7 @@ static void set_error(const std::string & message) { error = message; }
 static bool ensure_loaded() { return g_state.model != nullptr; }
 static void free_speculative_session() {}
 static bool target_has_mtp_head() { return false; }
+static bool llama_model_is_diffusion(const llama_model *) { return false; }
 static bool draft_layer_ids_fit_target(const llama_model *) { return true; }
 static bool model_has_recurrent_state(const llama_model *) { return false; }
 static int llama_model_n_embd(const llama_model *) { return 1024; }

@@ -10,6 +10,23 @@ bool ensure_loaded() {
   return true;
 }
 
+// Diffusion language models fill in masked tokens, so decoding them token by
+// token would return meaningless text.
+bool ensure_autoregressive_model(const std::string & operation) {
+  if (!llama_model_is_diffusion(g_state.model)) {
+    return true;
+  }
+  char architecture[128] = {0};
+  if (llama_model_meta_val_str(
+          g_state.model, "general.architecture", architecture, sizeof(architecture)) < 0) {
+    architecture[0] = '\0';
+  }
+  set_error(
+      operation + " is not supported for diffusion language models "
+      "(general.architecture=" + architecture + "). Embeddings are available.");
+  return false;
+}
+
 bool tokenize_text(
     const std::string & text,
     const bool add_special,
