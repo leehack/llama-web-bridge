@@ -109,7 +109,7 @@ static int32_t load_draft_model(const char * path, bool external_reader) {
         block_type = COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK;
         break;
       case LLAMA_DFLASH_VARIANT_DFLASH2:
-        unsupported = "DFlash2";
+        block_type = COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH2;
         break;
       case LLAMA_DFLASH_VARIANT_LILICORR:
         unsupported = "LiliCorr";

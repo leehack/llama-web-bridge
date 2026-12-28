@@ -278,6 +278,8 @@ EMSCRIPTEN_KEEPALIVE const char * llamadart_webgpu_completion_capabilities_json(
        fits && g_draft_model_block_type == COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH},
       {"draft-dspark",
        fits && g_draft_model_block_type == COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK},
+      {"draft-dflash2",
+       fits && g_draft_model_block_type == COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH2},
       {"ngram-simple", true},
       {"ngram-map-k", true},
       {"ngram-map-k4v", true},

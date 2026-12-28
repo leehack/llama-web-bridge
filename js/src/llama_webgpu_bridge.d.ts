@@ -133,8 +133,8 @@ export interface DraftModelLoadOptions {
 export interface DraftModelInfo {
   /** The GGUF's `general.architecture`. */
   architecture: string;
-  /** `draft-dflash` or `draft-dspark` for a DFlash-architecture draft, as llama.cpp reads its metadata; absent otherwise. */
-  strategy?: 'draft-dflash' | 'draft-dspark';
+  /** `draft-dflash`, `draft-dspark` or `draft-dflash2` for a DFlash-architecture draft, as llama.cpp reads its metadata; absent otherwise. */
+  strategy?: 'draft-dflash' | 'draft-dspark' | 'draft-dflash2';
 }
 
 export type TokenEventEncoding = 'bytes' | 'text' | (string & {});
@@ -202,6 +202,7 @@ export type SpeculativeDecodingStrategy =
   | 'draft-mtp'
   | 'draft-dflash'
   | 'draft-dspark'
+  | 'draft-dflash2'
   | 'ngram-simple'
   | 'ngram-map-k'
   | 'ngram-map-k4v'

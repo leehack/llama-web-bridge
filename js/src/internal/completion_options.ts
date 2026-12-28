@@ -113,6 +113,7 @@ export const SPECULATIVE_DECODING_STRATEGIES: readonly SpeculativeDecodingStrate
   'draft-mtp',
   'draft-dflash',
   'draft-dspark',
+  'draft-dflash2',
   'ngram-simple',
   'ngram-map-k',
   'ngram-map-k4v',

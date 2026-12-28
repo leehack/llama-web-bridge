@@ -104,8 +104,8 @@ bool g_model_loaded_mtp = false;
 llama_model * g_draft_model = nullptr;
 // general.architecture of the draft GGUF.
 std::string g_draft_model_architecture;
-// Upstream's reading of a DFlash-architecture draft: draft-dflash, or
-// draft-dspark when it carries a Markov head. NONE for other drafts.
+// Upstream's reading of a DFlash-architecture draft: draft-dflash, draft-dspark
+// or draft-dflash2. NONE for other drafts.
 common_speculative_type g_draft_model_block_type = COMMON_SPECULATIVE_TYPE_NONE;
 std::string g_draft_model_json = "{}";
 std::string g_draft_model_unsupported_error;

@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 import {
   SPECULATIVE_DECODING_STRATEGIES,
+  completionCapabilitiesFrom,
   resolveCompletionSamplingOptions,
 } from '../../js/src/internal/completion_options.ts';
 import * as smoke from '../../scripts/smoke/speculative.mjs';
@@ -72,6 +73,7 @@ function directBridge({ capabilities = CAPABILITIES, usage = null, setterRc = 0 
 const CASES = [
   ['draftTokenMax resolves per strategy as native llamadart resolves it', () => {
     assert.equal(resolve({ strategies: ['draft-simple'] }).draftTokenMax, 3);
+    assert.deepEqual(resolve({ strategies: ['draft-dflash2'] }).strategies, ['draft-dflash2']);
     assert.equal(resolve({ strategies: ['draft-mtp'], draftTokenMax: 5 }).draftTokenMax, 5);
     assert.equal(resolve({ strategies: ['ngram-simple'] }).draftTokenMax, 48);
     assert.equal(resolve({ strategies: ['ngram-map-k'], ngramSizeM: 8 }).draftTokenMax, 8);
@@ -114,6 +116,8 @@ const CASES = [
       [{ strategies: [] }, TypeError, /strategies must be a non-empty array/],
       [{ strategies: 'ngram-mod' }, TypeError, /strategies must be a non-empty array/],
       [{ strategies: ['mtp'] }, TypeError, /unknown strategy "mtp"/],
+      [{ strategies: ['draft-lilicorr'] }, TypeError, /unknown strategy "draft-lilicorr"/],
+      [{ strategies: ['draft-dflash', 'draft-dflash2'] }, Error, /at most one draft-\* strategy/],
       [{ strategies: ['ngram-mod'], draftTokenMax: -1 }, RangeError, /draftTokenMax must be an integer from 0/],
       [{ strategies: ['ngram-mod'], draftTokenMax: 1.5 }, RangeError, /draftTokenMax/],
       [{ strategies: ['draft-simple'], minProbability: 1.5 }, RangeError, /minProbability must be a number from 0 to 1/],
@@ -242,6 +246,12 @@ const CASES = [
     );
     assert.deepEqual(calls.map(({ name }) => name), ['llamadart_webgpu_set_next_speculative']);
     assert.deepEqual([...core.files()], []);
+  }],
+
+  ['a strategy the core does not report reads as unsupported', () => {
+    const flags = completionCapabilitiesFrom('{"speculativeDecoding":{"draft-dflash":true}}').speculativeDecoding;
+    assert.equal(flags['draft-dflash'], true);
+    assert.equal(flags['draft-dflash2'], false);
   }],
 
   ['a core without speculative strategies rejects speculative decoding', async () => {

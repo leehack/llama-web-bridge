@@ -3,16 +3,16 @@
 // Part of llama_webgpu_core.cpp, included inside its anonymous namespace;
 // not a standalone translation unit.
 
+bool is_block_draft_type(const common_speculative_type type) {
+  return type == COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH ||
+      type == COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK ||
+      type == COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH2;
+}
+
 bool is_draft_model_type(const common_speculative_type type) {
-  switch (type) {
-    case COMMON_SPECULATIVE_TYPE_DRAFT_SIMPLE:
-    case COMMON_SPECULATIVE_TYPE_DRAFT_EAGLE3:
-    case COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH:
-    case COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK:
-      return true;
-    default:
-      return false;
-  }
+  return is_block_draft_type(type) ||
+      type == COMMON_SPECULATIVE_TYPE_DRAFT_SIMPLE ||
+      type == COMMON_SPECULATIVE_TYPE_DRAFT_EAGLE3;
 }
 
 bool needs_draft_context(const common_speculative_type type) {
@@ -163,9 +163,7 @@ bool validate_speculative_request(
           : g_draft_model_unsupported_error);
       return false;
     }
-    const bool is_block_type = type == COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH ||
-        type == COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK;
-    if (is_block_type && g_draft_model_block_type != type) {
+    if (is_block_draft_type(type) && g_draft_model_block_type != type) {
       set_error(
           name + " needs a " + name.substr(6) + " draft model; the loaded "
           "draft model's architecture is " + g_draft_model_architecture +
@@ -270,8 +268,7 @@ llama_context * create_draft_context(
   cparams.n_rs_seq = 0;
   cparams.n_outputs_max = 1;
   cparams.n_outputs_max_per_seq = 1;
-  if (has_type(request.types, COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH) ||
-      has_type(request.types, COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK)) {
+  if (std::any_of(request.types.begin(), request.types.end(), is_block_draft_type)) {
     const uint32_t per_seq =
         static_cast<uint32_t>(std::max(1, request.draft_n_max + 1));
     cparams.n_outputs_max = per_seq;

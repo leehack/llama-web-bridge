@@ -100,6 +100,16 @@ export const FILES = Object.freeze({
     url: hf('r3lax/Qwen3.5-0.8B-DSpark', 'ab91a3ebcdf7bcfaeec8b04e479065ede4132437', 'Qwen3.5-0.8B-DSpark.gguf'),
     sha256: '2316efef71399b6a404846fbbe4efd0f0d10e52517202a14454c11392c6c7f82',
   },
+  lfm3_1_7b: {
+    path: 'lfm3-1.7b/LFM3-1.7B-Q4_K_M.gguf',
+    url: hf('LiquidAI/LFM3-1.7B-GGUF', 'cd0c74c575b5c416f3011b5b4c298077f26ca8c2', 'LFM3-1.7B-Q4_K_M.gguf'),
+    sha256: '3793e1e6e2266919d6e015287221b41100175a98eddaba92e111aed3b05c93c4',
+  },
+  dflash2_lfm3_1_7b: {
+    path: 'dflash2/LFM3-1.7B-DFlash2-Q4_K_M.gguf',
+    url: hf('LiquidAI/LFM3-1.7B-DFlash2-GGUF', 'd061c25fbbc1c516a1e0ff077e0195bf860d2277', 'LFM3-1.7B-DFlash2-Q4_K_M.gguf'),
+    sha256: '1cc8d1243dbf03d7c3e11e29293f809db664dc3f54724a3561e2c30373569204',
+  },
 });
 
 // A group loads `target` once per mode. Each run names the strategies, the
@@ -215,7 +225,33 @@ export const GROUPS = Object.freeze({
         strategies: ['draft-dflash'],
         error: "draft-dflash needs a dflash draft model; the loaded draft model's architecture is dflash (draft-dspark)",
       },
+      {
+        label: 'draft-dflash2 with a DSpark draft',
+        strategies: ['draft-dflash2'],
+        error: "draft-dflash2 needs a dflash2 draft model; the loaded draft model's architecture is dflash (draft-dspark)",
+      },
     ],
+  },
+  // LFM3 is hybrid, so it needs the same rollback snapshots as the block group.
+  block_dflash2: {
+    target: 'lfm3_1_7b',
+    loadOptions: { speculativeRollbackTokenMax: 16 },
+    runs: [
+      {
+        prompt: 'draft',
+        strategies: ['draft-dflash2'],
+        options: { draftTokenMax: 15 },
+        draft: 'dflash2_lfm3_1_7b',
+        draftStrategy: 'draft-dflash2',
+        expectDrafts: true,
+        expectAccepted: true,
+      },
+    ],
+    rejections: ['draft-dflash', 'draft-dspark'].map((strategy) => ({
+      label: strategy + ' with a DFlash2 draft',
+      strategies: [strategy],
+      error: strategy + ' needs a ' + strategy.slice(6) + " draft model; the loaded draft model's architecture is dflash (draft-dflash2)",
+    })),
   },
   // A recurrent target without rollback snapshots: n-gram drafts are verified
   // from a checkpoint and the accepted tokens replayed.
@@ -391,7 +427,7 @@ export function renderHarness(groups, nCtx, memoryModes, runtimeModes, gpuLayers
           if (run.draftStrategy) {
             check(draftInfo?.strategy === run.draftStrategy, label + ': draft reports ' + draftInfo?.strategy);
             draftCapabilities = {};
-            for (const name of ['draft-dflash', 'draft-dspark']) {
+            for (const name of ['draft-dflash', 'draft-dspark', 'draft-dflash2']) {
               draftCapabilities[name] = capabilities.speculativeDecoding[name];
               check(draftCapabilities[name] === (name === run.draftStrategy), label + ': incorrect ' + name + ' capability');
             }

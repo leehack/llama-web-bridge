@@ -45,6 +45,7 @@ enum common_speculative_type {
   COMMON_SPECULATIVE_TYPE_DRAFT_EAGLE3,
   COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH,
   COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK,
+  COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH2,
 };
 struct llama_model { llama_dflash_variant variant; };
 static llama_model target{LLAMA_DFLASH_VARIANT_NONE};
@@ -91,6 +92,7 @@ static std::string common_speculative_type_to_str(common_speculative_type type) 
   switch (type) {
     case COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH: return "draft-dflash";
     case COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK: return "draft-dspark";
+    case COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH2: return "draft-dflash2";
     case COMMON_SPECULATIVE_TYPE_DRAFT_EAGLE3: return "draft-eagle3";
     case COMMON_SPECULATIVE_TYPE_DRAFT_SIMPLE: return "draft-simple";
     default: return "none";
@@ -100,6 +102,7 @@ static std::string g_completion_capabilities_json;
 `,
   state,
   body('void free_draft_model() {'),
+  body('bool is_block_draft_type('),
   body('bool is_draft_model_type('),
   body('bool needs_draft_context('),
   body('bool validate_speculative_request('),
@@ -119,7 +122,8 @@ int main(int argc, const char * argv[]) {
   const auto rc = llamadart_webgpu_draft_model_load(argv[1]);
   std::cout << rc << '\n' << error << '\n' << g_draft_model_json << '\n'
             << llamadart_webgpu_completion_capabilities_json() << '\n';
-  for (const auto type : {COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH, COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK}) {
+  for (const auto type : {COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH, COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK,
+                          COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH2}) {
     speculative_request request{};
     request.draft_n_max = 7;
     request.types = {type};
@@ -135,6 +139,9 @@ int main(int argc, const char * argv[]) {
   unloaded.types = {COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK};
   assert(!validate_speculative_request(unloaded, false, false));
   assert(error == "draft-dspark needs a draft model: call loadDraftModel first");
+  unloaded.types = {COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH2};
+  assert(!validate_speculative_request(unloaded, false, false));
+  assert(error == "draft-dflash2 needs a draft model: call loadDraftModel first");
 }
 `,
 ].join('\n');
@@ -149,13 +156,13 @@ test('loaded draft variants determine the bridge strategy, capabilities and requ
     for (const [variant, architecture, strategy, unsupported] of [
       ['0', 'dflash', 'draft-dflash', null],
       ['2', 'dflash', 'draft-dspark', null],
-      ['1', 'dflash', null, 'DFlash2'],
+      ['1', 'dflash', 'draft-dflash2', null],
       ['3', 'dflash', null, 'LiliCorr'],
       ['-1', 'dflash', null, 'Unknown DFlash variant (-1)'],
       ['42', 'dflash', null, 'Unknown DFlash variant (42)'],
       ['-1', 'llama', null, null],
     ]) {
-      const [rc, loadError, info, capabilities, dflash, dspark] =
+      const [rc, loadError, info, capabilities, dflash, dspark, dflash2] =
         execFileSync(bin, [variant, architecture], { encoding: 'utf8' }).split('\n');
       assert.equal(Number(rc), unsupported ? -6 : 0, variant);
       assert.equal(loadError, unsupported ? unsupported + ' is unsupported by this bridge version' : '');
@@ -165,7 +172,10 @@ test('loaded draft variants determine the bridge strategy, capabilities and requ
       const flags = JSON.parse(capabilities).speculativeDecoding;
       assert.equal(flags['draft-dflash'], strategy === 'draft-dflash');
       assert.equal(flags['draft-dspark'], strategy === 'draft-dspark');
-      for (const [name, result] of [['draft-dflash', dflash], ['draft-dspark', dspark]]) {
+      assert.equal(flags['draft-dflash2'], strategy === 'draft-dflash2');
+      for (const [name, result] of [
+        ['draft-dflash', dflash], ['draft-dspark', dspark], ['draft-dflash2', dflash2],
+      ]) {
         if (unsupported) assert.equal(result, loadError);
         else if (name === strategy) assert.equal(result, 'accepted');
         else assert.match(result, new RegExp('^' + name + ' needs a ' + name.slice(6) + ' draft model'));
