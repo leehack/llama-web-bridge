@@ -20,6 +20,7 @@ const state = source.slice(
 
 const fixture = [
   String.raw`
+#include <algorithm>
 #include <cassert>
 #include <cstdint>
 #include <cstdlib>
