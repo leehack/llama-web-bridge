@@ -136,6 +136,15 @@ static int32_t load_draft_model(const char * path, bool external_reader) {
         std::to_string(target_hidden_size));
     return -5;
   }
+  if (block_type != COMMON_SPECULATIVE_TYPE_NONE && !block_draft_mask_token_usable(model)) {
+    llama_model_free(model);
+    set_error(
+        "The " + common_speculative_type_to_str(block_type) +
+        " draft model has no usable mask token: tokenizer.ggml.mask_token_id must "
+        "name a token of the draft's vocabulary, and of the loaded model's when the "
+        "draft has no token embeddings of its own");
+    return -7;
+  }
   g_draft_model = model;
   g_draft_model_architecture = architecture;
   g_draft_model_block_type = block_type;

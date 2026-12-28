@@ -570,6 +570,27 @@ const CASES = [
     assert.equal(bridge._loadedDraftModel, null);
   }],
 
+  ['a core that does not list a strategy rejects it, alone or mixed', async () => {
+    const { 'draft-dflash2': _, ...older } = ALL_STRATEGIES;
+    for (const strategies of [['draft-dflash2'], ['ngram-mod', 'draft-dflash2']]) {
+      const { bridge, calls } = directBridge({ capabilities: JSON.stringify({ speculativeDecoding: older }) });
+      await assert.rejects(
+        bridge.createCompletion('hello', { speculativeDecoding: { strategies } }),
+        /WebGPU core does not support the draft-dflash2 speculative decoding strategy.*Update the core assets/,
+      );
+      assert.deepEqual(calls, []);
+    }
+    // A listed but unavailable strategy keeps the core's own diagnosis.
+    const { bridge, calls } = directBridge({
+      capabilities: JSON.stringify({ speculativeDecoding: { ...ALL_STRATEGIES, 'draft-dflash2': false } }),
+    });
+    await bridge.createCompletion('hello', { speculativeDecoding: { strategies: ['draft-dflash2'] } });
+    assert.deepEqual(calls.map(({ name }) => name), [
+      'llamadart_webgpu_set_next_speculative',
+      'llamadart_webgpu_begin_generation_bytes',
+    ]);
+  }],
+
   ['the browser smoke covers every strategy with pinned files and fails a mismatch', () => {
     const covered = new Set(Object.values(smoke.GROUPS).flatMap((group) => group.runs.flatMap((run) => run.strategies)));
     assert.deepEqual([...covered].sort(), [...SPECULATIVE_DECODING_STRATEGIES].sort());

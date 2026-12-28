@@ -72,6 +72,19 @@ bool draft_layer_ids_fit_target(const llama_model * draft_model) {
   return true;
 }
 
+// llama.cpp fills a block draft's prompt with the draft's mask token and aborts
+// on an ID outside its vocabulary, or outside the target's when the draft
+// borrows the target's embeddings.
+bool block_draft_mask_token_usable(const llama_model * draft_model) {
+  const llama_vocab * vocab = llama_model_get_vocab(draft_model);
+  const llama_token mask = llama_vocab_mask(vocab);
+  int32_t n_tokens = llama_vocab_n_tokens(vocab);
+  if (llama_model_get_tok_embd(draft_model, nullptr) == 0) {
+    n_tokens = std::min(n_tokens, llama_vocab_n_tokens(llama_model_get_vocab(g_state.model)));
+  }
+  return mask >= 0 && mask < n_tokens;
+}
+
 // common_ngram_cache_load asserts on a malformed file, which would abort the
 // core. Walks the same record layout first, and rejects draft tokens outside
 // the target vocabulary.
