@@ -3,16 +3,16 @@
 // Part of llama_webgpu_core.cpp, included inside its anonymous namespace;
 // not a standalone translation unit.
 
+bool is_block_draft_type(const common_speculative_type type) {
+  return type == COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH ||
+      type == COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK ||
+      type == COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH2;
+}
+
 bool is_draft_model_type(const common_speculative_type type) {
-  switch (type) {
-    case COMMON_SPECULATIVE_TYPE_DRAFT_SIMPLE:
-    case COMMON_SPECULATIVE_TYPE_DRAFT_EAGLE3:
-    case COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH:
-    case COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK:
-      return true;
-    default:
-      return false;
-  }
+  return is_block_draft_type(type) ||
+      type == COMMON_SPECULATIVE_TYPE_DRAFT_SIMPLE ||
+      type == COMMON_SPECULATIVE_TYPE_DRAFT_EAGLE3;
 }
 
 bool needs_draft_context(const common_speculative_type type) {
@@ -70,6 +70,19 @@ bool draft_layer_ids_fit_target(const llama_model * draft_model) {
     }
   }
   return true;
+}
+
+// llama.cpp fills a block draft's prompt with the draft's mask token and aborts
+// on an ID outside its vocabulary, or outside the target's when the draft
+// borrows the target's embeddings.
+bool block_draft_mask_token_usable(const llama_model * draft_model) {
+  const llama_vocab * vocab = llama_model_get_vocab(draft_model);
+  const llama_token mask = llama_vocab_mask(vocab);
+  int32_t n_tokens = llama_vocab_n_tokens(vocab);
+  if (llama_model_get_tok_embd(draft_model, nullptr) == 0) {
+    n_tokens = std::min(n_tokens, llama_vocab_n_tokens(llama_model_get_vocab(g_state.model)));
+  }
+  return mask >= 0 && mask < n_tokens;
 }
 
 // common_ngram_cache_load asserts on a malformed file, which would abort the
@@ -163,9 +176,7 @@ bool validate_speculative_request(
           : g_draft_model_unsupported_error);
       return false;
     }
-    const bool is_block_type = type == COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH ||
-        type == COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK;
-    if (is_block_type && g_draft_model_block_type != type) {
+    if (is_block_draft_type(type) && g_draft_model_block_type != type) {
       set_error(
           name + " needs a " + name.substr(6) + " draft model; the loaded "
           "draft model's architecture is " + g_draft_model_architecture +
@@ -270,8 +281,7 @@ llama_context * create_draft_context(
   cparams.n_rs_seq = 0;
   cparams.n_outputs_max = 1;
   cparams.n_outputs_max_per_seq = 1;
-  if (has_type(request.types, COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH) ||
-      has_type(request.types, COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK)) {
+  if (std::any_of(request.types.begin(), request.types.end(), is_block_draft_type)) {
     const uint32_t per_seq =
         static_cast<uint32_t>(std::max(1, request.draft_n_max + 1));
     cparams.n_outputs_max = per_seq;

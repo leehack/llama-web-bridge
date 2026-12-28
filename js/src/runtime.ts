@@ -15,6 +15,7 @@ import {
   NO_COMPLETION_CAPABILITIES,
   completionCapabilitiesFrom,
   requireCompletionCapabilities,
+  requireListedStrategies,
   resolveCompletionSamplingOptions,
 } from './internal/completion_options.ts';
 import { importCoreFactory, MissingCoreFactoryExportError, resolveCoreLoaderUrl } from './internal/core_loader.ts';
@@ -5788,6 +5789,12 @@ export class LlamaWebGpuBridgeRuntime {
     }
     const sampling = resolveCompletionSamplingOptions(options);
     requireCompletionCapabilities(sampling, this.getCompletionCapabilities());
+    if (sampling.speculative) {
+      requireListedStrategies(
+        sampling.speculative,
+        this._core!.ccall('llamadart_webgpu_completion_capabilities_json', 'string', [], []) as string,
+      );
+    }
     const onTokenLogprobs = options.onTokenLogprobs;
     const streamTopLogprobs = sampling.topLogprobs != null && typeof onTokenLogprobs === 'function';
     const budget = sampling.thinkingBudget;

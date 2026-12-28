@@ -113,6 +113,7 @@ export const SPECULATIVE_DECODING_STRATEGIES: readonly SpeculativeDecodingStrate
   'draft-mtp',
   'draft-dflash',
   'draft-dspark',
+  'draft-dflash2',
   'ngram-simple',
   'ngram-map-k',
   'ngram-map-k4v',
@@ -713,6 +714,21 @@ export function completionCapabilitiesFrom(raw: string | null): CompletionCapabi
     speculativeDecoding: speculativeFlags((strategy) => speculative?.[strategy] === true),
     diffusionModel: typeof parsed?.diffusionModel === 'boolean' ? parsed.diffusionModel : null,
   };
+}
+
+/**
+ * Throws for a strategy that the core's capability JSON does not list. A core
+ * that predates a strategy can still accept its name and run only the others.
+ */
+export function requireListedStrategies(speculative: ResolvedSpeculativeOptions, raw: string): void {
+  const listed = JSON.parse(raw).speculativeDecoding;
+  const unlisted = speculative.strategies.filter((strategy) => !Object.hasOwn(listed, strategy));
+  if (unlisted.length > 0) {
+    throw new Error(
+      `The loaded WebGPU core does not support the ${unlisted.join(' or ')} speculative decoding strategy: `
+      + 'it was built before the bridge added it. Update the core assets.',
+    );
+  }
 }
 
 /** Throws when a non-default option needs a capability the core lacks. */

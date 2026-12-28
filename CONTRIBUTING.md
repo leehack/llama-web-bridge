@@ -744,6 +744,10 @@ python "$LLAMA_CPP_DIR/convert_hf_to_gguf.py" Qwen3.5-0.8B-DFlash \
   --outfile "$models_dir/dflash/Qwen3.5-0.8B-DFlash-Moonlight556-F16.gguf"
 ```
 
+The `block_dflash2` group needs no conversion: it downloads the LFM3-1.7B
+target (1.1 GB) and its DFlash2 draft (206 MB) from their pinned revisions.
+Both are under the LFM Open License.
+
 The smoke checks the SHA-256 of each GGUF before loading it.
 
 ```bash

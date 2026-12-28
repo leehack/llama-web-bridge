@@ -1060,8 +1060,12 @@ completion without it. Strategies use llama.cpp's `--spec-type` names:
 | `ngram-cache` | Prompt and output n-grams, optionally with `ngramCacheStatic`/`ngramCacheDynamic` files from `llama-lookup-create`. |
 | `draft-simple` | A standalone draft model from `loadDraftModel()` that shares the target's vocabulary. |
 | `draft-eagle3` | An EAGLE3 draft from `loadDraftModel()`. |
-| `draft-dflash`, `draft-dspark` | A plain DFlash or DSpark block draft, respectively. The strategy must match the loaded draft variant reported by llama.cpp. |
+| `draft-dflash`, `draft-dspark`, `draft-dflash2` | A plain DFlash, DSpark or DFlash2 block draft, respectively. The strategy must match the loaded draft variant reported by llama.cpp. LiliCorr drafts are rejected at load. DFlash2 can be slower than no drafting, notably on CPU. |
 | `draft-mtp` | The target's own MTP layers; load the model with `loadMtp: true`. |
+
+A completion naming a strategy that the loaded core does not list, because the
+core is older than the JavaScript bridge, rejects even when another named
+strategy could run.
 
 `strategies` combines any n-gram strategies with at most one `draft-*`
 strategy. The other keys are optional; omitted ones keep llama.cpp's defaults:
@@ -1109,9 +1113,13 @@ Loads a draft GGUF with the target model's load settings,
 replacing any draft. `options` takes `progressCallback`, `signal`, `useCache`
 and `force`, as `loadModelFromUrl()` does. Resolves to `{ architecture,
 strategy? }`: the GGUF's `general.architecture` and the recognized block draft
-strategy. Plain DFlash reports `draft-dflash` and a DSpark draft reports
-`draft-dspark`. DFlash2, LiliCorr, and unrecognized DFlash variants reject with
-a diagnostic naming the unsupported variant. An EAGLE3 or DFlash draft built
+strategy. Plain DFlash reports `draft-dflash`, a DSpark draft reports
+`draft-dspark` and a DFlash2 draft reports `draft-dflash2`. LiliCorr and
+unrecognized DFlash variants reject with a diagnostic naming the unsupported
+variant. A DFlash, DSpark or DFlash2 draft rejects when its
+`tokenizer.ggml.mask_token_id` (or its tokenizer's default) does not name a
+token of the draft's vocabulary, and of the loaded model's vocabulary when the
+draft has no token embeddings of its own. An EAGLE3 or DFlash draft built
 for a different hidden size than the loaded model's rejects, naming both sizes.
 Loading a new target model unloads the draft. When the bridge restores the
 remembered target on a replacement worker or during main-thread fallback, it
@@ -1155,8 +1163,8 @@ is still current.
 unloadDraftModel(): Promise<void>
 ```
 
-Frees the draft model. `draft-simple`, `draft-eagle3`, `draft-dflash` and
-`draft-dspark` then reject until a draft is loaded again.
+Frees the draft model. `draft-simple`, `draft-eagle3`, `draft-dflash`,
+`draft-dspark` and `draft-dflash2` then reject until a draft is loaded again.
 
 ## Tokenization and chat templates
 
