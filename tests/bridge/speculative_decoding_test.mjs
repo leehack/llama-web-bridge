@@ -782,7 +782,7 @@ const CASES = [
       String.raw`"try {[ \t\r\n]*mtmd_tokenizer tokenizer\\(ctx, text, bitmaps, n_bitmaps\\)"`,
       String.raw`"try {[ \t\r\n]*mtmd_tokenizer tokenizer\\(ctx, parts, n_parts, add_special\\)"`,
       String.raw`"try {[ \t\r\n]*return mtmd_encode_chunk_impl\\(ctx, chunk, ctx->output\\)"`,
-      String.raw`"try {[ \t\r\n]*ctx->output\\.release_buffer\\(\\);[ \t\r\n]*return mtmd_encode_impl\\(ctx, image_tokens, ctx->output\\)"`,
+      String.raw`"try {[ \t\r\n]*ctx->output\\.release_buffer\\(\\)[;][ \t\r\n]*return mtmd_encode_impl\\(ctx, image_tokens, ctx->output\\)"`,
       String.raw`"try {[ \t\r\n]*return mtmd_gen_audio_process_impl\\(ctx, state, inp, out\\)"`,
       String.raw`"try {[ \t\r\n]*const int32_t ret = mtmd_batch_encode_impl\\(batch\\)")`,
     ]) {
