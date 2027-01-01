@@ -288,10 +288,10 @@ llamadart_enable_projector_load_unwind(mtmd.cpp
     "int32_t add_media\\(std::vector<const mtmd_bitmap \\*> & bitmaps\\) {"
     "try {[ \t\r\n]*mtmd_tokenizer tokenizer\\(ctx, text, bitmaps, n_bitmaps\\)"
     "try {[ \t\r\n]*mtmd_tokenizer tokenizer\\(ctx, parts, n_parts, add_special\\)"
-    "try {[ \t\r\n]*return mtmd_encode_chunk_impl\\(ctx, chunk, ctx->out_embd\\)"
-    "try {[ \t\r\n]*return mtmd_encode_impl\\(ctx, image_tokens, ctx->out_embd\\)"
+    "try {[ \t\r\n]*return mtmd_encode_chunk_impl\\(ctx, chunk, ctx->output\\)"
+    "try {[ \t\r\n]*ctx->output\\.release_buffer\\(\\);[ \t\r\n]*return mtmd_encode_impl\\(ctx, image_tokens, ctx->output\\)"
     "try {[ \t\r\n]*return mtmd_gen_audio_process_impl\\(ctx, state, inp, out\\)"
-    "try {[ \t\r\n]*return mtmd_batch_encode_impl\\(batch\\)")
+    "try {[ \t\r\n]*const int32_t ret = mtmd_batch_encode_impl\\(batch\\)")
 llamadart_enable_projector_load_unwind(mtmd-model.cpp
     "mtmd_models mtmd_model_load\\(const char \\* fname, const mtmd_model_params & params, ggml_backend_buffer_type_t buft\\) {"
     "auto load = \\[&\\]\\(mtmd_modality modality\\) {"

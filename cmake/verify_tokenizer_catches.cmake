@@ -20,7 +20,8 @@ llamadart_check_tokenizer_catches(llama-vocab.cpp
     "} catch (const std::exception & e) {"
     "} catch (const std::out_of_range & /*e*/) {")
 
-# The UTF-8 decoder recovers. The regex handler logs and rethrows a failure.
+# The UTF-8 decoder repairs invalid input. The pre-tokenizer engine builds
+# its patterns when the vocabulary loads and lets construction errors propagate.
 llamadart_check_tokenizer_catches(unicode.cpp
-    "catch (const std::invalid_argument & /*ex*/) {"
-    "} catch (std::regex_error & e) {")
+    "catch (const std::invalid_argument & /*ex*/) {")
+llamadart_check_tokenizer_catches(llama-vocab-regex.cpp)
