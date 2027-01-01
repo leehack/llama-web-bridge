@@ -435,7 +435,7 @@ test('the carried buffer limit patch clamps maxBufferSize on every core and appl
   const entry = entries[2];
   assert.equal(entry?.target, 'ggml-webgpu');
   assert.equal(entry.tracking, 'https://github.com/leehack/llama-web-bridge/issues/448');
-  assert.match(entry.upstream, /^https:\/\/github\.com\/ggml-org\/llama\.cpp\/blob\/7b923e60af99239b876f33c192b736623ab573cf\/ggml\/src\/ggml-webgpu\/ggml-webgpu\.cpp#L4718-L4722$/);
+  assert.match(entry.upstream, /^https:\/\/github\.com\/ggml-org\/llama\.cpp\/blob\/f1abd29bce8675f9c57a8d970e8a520b37f87b2a\/ggml\/src\/ggml-webgpu\/ggml-webgpu\.cpp#L4888-L4892$/);
   verifyReleaseLinks(patchDir);
 
   const added = readFileSync(path.join(patchDir, files[2]), 'utf8')

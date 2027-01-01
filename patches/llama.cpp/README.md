@@ -40,10 +40,10 @@ works without the carry before removing it. The release candidate already
 records the bridge source commit containing the series and the exact
 upstream commit it built.
 
-## llama.cpp v1.2.0
+## llama.cpp v1.3.0
 
-All six carries apply unchanged to v1.2.0
-(`7b923e60af99239b876f33c192b736623ab573cf`). The source links in
+Patches 0001–0006 apply unchanged to v1.3.0
+(`f1abd29bce8675f9c57a8d970e8a520b37f87b2a`). The source links in
 `series.json` point to the affected paths in that release.
 The Asyncify verifier accounts for the new upstream call paths without an additional carry.
 

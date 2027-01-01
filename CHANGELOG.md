@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Update the Web inference cores to llama.cpp v1.3.0 and use its automatic flash-attention fallback to preserve state restore with flash attention disabled.
+
 ## v0.1.117 - 2026-12-28
 
 - Run DFlash2 block drafts with the `draft-dflash2` strategy in direct and worker runtimes. LiliCorr drafts still reject (#350).

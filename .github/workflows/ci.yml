@@ -121,7 +121,7 @@ jobs:
       - name: Clone llama.cpp source
         run: |
           git clone --depth 1 --branch "$LLAMA_CPP_TAG" https://github.com/ggml-org/llama.cpp.git third_party/llama_cpp
-          test "$(git -C third_party/llama_cpp rev-parse HEAD)" = 7b923e60af99239b876f33c192b736623ab573cf
+          test "$(git -C third_party/llama_cpp rev-parse HEAD)" = f1abd29bce8675f9c57a8d970e8a520b37f87b2a
 
       - name: Resolve compiler cache identity
         id: compiler-cache
