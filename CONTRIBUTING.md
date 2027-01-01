@@ -488,7 +488,8 @@ worker runtimes. The `auto-fa-fallback` case also hides `subgroup_id` so auto
 flash attention resolves to disabled, checks that the recreate log fires once,
 verifies greedy output parity against explicit `flashAttention: 0`, and
 verifies that a state saved under `flashAttention: 0` restores cleanly under
-`auto` (carried patch `0007`). Two more cases override `maxBufferSize` to
+`auto` (llama.cpp [#26460](https://github.com/ggml-org/llama.cpp/pull/26460)).
+Two more cases override `maxBufferSize` to
 4,294,967,296, as Chromium 141 reports it, and to 4,294,967,292, as later
 Chromium builds do. The first may not create more storage buffers than the
 second (wasm32 cores wrap the larger limit to 0 without carried patch `0006`,

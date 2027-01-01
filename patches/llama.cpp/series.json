@@ -43,14 +43,6 @@
       "upstream": "https://github.com/ggml-org/llama.cpp/blob/f1abd29bce8675f9c57a8d970e8a520b37f87b2a/ggml/src/ggml-webgpu/ggml-webgpu.cpp#L4888-L4892",
       "wasm_marker": "WebGPU buffer size limit",
       "upstream_fix": "static size_t ggml_backend_webgpu_buffer_type_get_max_size(ggml_backend_buffer_type_t buft) {\n    ggml_backend_webgpu_device_context * dev_ctx =\n        static_cast<ggml_backend_webgpu_device_context *>(buft->device->context);\n    return std::min<uint64_t>(dev_ctx->webgpu_global_ctx->capabilities.limits.maxBufferSize, SIZE_MAX & ~static_cast<size_t>(3));\n}\n"
-    },
-    {
-      "file": "0007-auto-fa-recreate-kv-cache.patch",
-      "target": "llama",
-      "tracking": "https://github.com/leehack/llama-web-bridge/issues/484",
-      "upstream": "https://github.com/ggml-org/llama.cpp/pull/26460",
-      "wasm_marker": "flash attention disabled, recreating the memory with transposed V",
-      "upstream_fix": "bool llama_context::resolve_fused_ops(const llama_memory_context_i * mctx, uint32_t n_seqs)"
     }
   ]
 }
