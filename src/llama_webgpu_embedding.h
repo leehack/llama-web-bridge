@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <new>
 #include <string>
 #include <vector>
 
@@ -96,6 +97,15 @@ inline int embed_text_parts(llama_context * ctx, llama_model * model,
 }
 
 #if LLAMADART_WEBGPU_HAS_MIXED_EMBEDDINGS
+// The projector can allocate a host copy of device output on readback.
+extern "C" __attribute__((noinline)) inline const float * llamadart_webgpu_read_media_embedding(mtmd_context * projector) {
+  try {
+    return mtmd_get_output_embd(projector);
+  } catch (const std::bad_alloc &) {
+    return nullptr;
+  }
+}
+
 inline bool supports_mixed_embeddings(llama_context * ctx, llama_model * model, mtmd_context * projector) {
   return supports_pooled_embeddings(ctx, model) &&
       projector && !mtmd_decode_use_mrope(projector) &&
@@ -151,7 +161,7 @@ inline int embed_mixed_parts(llama_context * ctx, llama_model * model,
       if (!tokens || !append(tokens, nullptr, n)) return -25;
     } else {
       if (mtmd_encode_chunk(projector, chunk) != 0) return -25;
-      const float * encoded = mtmd_get_output_embd(projector);
+      const float * encoded = llamadart_webgpu_read_media_embedding(projector);
       if (!encoded || n > SIZE_MAX / size_t(width)) return -25;
       // add_embd copies each row before the next mtmd encode reuses its buffer.
       if (!append(nullptr, encoded, n)) return -25;

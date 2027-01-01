@@ -197,6 +197,7 @@ try {
       await new Promise((resolve) => setTimeout(resolve, 100));
       result.disabledRecreateLogs = autoFaRecreateLogs;
       result.disabledBackend = disabledBridge.getBackendName();
+      result.disabledBackends = disabledBridge.getModelMetadata()['llamadart.webgpu.backends'];
       promptTokens = await settle(disabledBridge.tokenize(prompt, true));
       window.__smokeStage = 'complete-disabled';
       result.disabledOutput = await completeWith(disabledBridge);
@@ -244,6 +245,7 @@ try {
   }
   result.backend = bridge.getBackendName();
   const metadata = bridge.getModelMetadata();
+  result.backends = metadata['llamadart.webgpu.backends'];
   result.coreVariant = metadata['llamadart.webgpu.core_variant'] ?? null;
   result.execution = metadata['llamadart.webgpu.execution'] ?? null;
   result.workerFallbackReason = metadata['llamadart.webgpu.worker_fallback_reason'] ?? null;
@@ -270,7 +272,8 @@ export function validateRun(run) {
   check(result.deviceErrors?.length === 0, `device errors: ${result.deviceErrors?.slice(0, 3).join(' | ')}`);
   if (result.ok !== true) return failures;
   check(result.coreVariant === memoryMode, `loaded the ${result.coreVariant} core`);
-  check(result.backend.includes('WebGPU'), `GPU is not active: ${result.backend}`);
+  check(result.backend === 'WebGPU, CPU', `unexpected backend label: ${result.backend}`);
+  check(result.backends === 'WebGPU,CPU', `unexpected backend metadata: ${result.backends}`);
   check(result.execution === (runtimeMode === 'worker' ? 'worker' : 'main-thread'), `ran as ${result.execution}`);
   check(!result.workerFallbackReason, `worker fell back: ${result.workerFallbackReason}`);
   check(result.outputs[0].length > 0, 'empty completion');
@@ -288,7 +291,8 @@ export function validateRun(run) {
     check(result.autoFaRecreateLogs === 0, `unexpected auto FA recreate log when Flash Attention enabled: ${result.autoFaRecreateLogs}`);
   }
   if (featureConfig.checkAutoFaFallback) {
-    check(Boolean(result.disabledBackend?.includes('WebGPU')), `disabled baseline GPU is not active: ${result.disabledBackend}`);
+    check(result.disabledBackend === 'WebGPU, CPU', `unexpected disabled backend label: ${result.disabledBackend}`);
+    check(result.disabledBackends === 'WebGPU,CPU', `unexpected disabled backend metadata: ${result.disabledBackends}`);
     check(result.disabledRecreateLogs === 0, `expected 0 disabled FA recreate logs, got ${result.disabledRecreateLogs}`);
     check(result.disabledStateBytes > 0, 'disabled baseline saved empty state');
     check(Boolean(result.disabledOutput?.length > 0), 'disabled baseline returned empty completion');

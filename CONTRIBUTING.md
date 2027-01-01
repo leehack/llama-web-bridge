@@ -224,6 +224,13 @@ patterns: the async imports, the dispatchers treated
 as async, the families that must stay instrumented, and one reviewed target set
 per indirect call the removed code can make.
 
+Graph construction, vocabulary, tokenizer sessions and grammar stay
+instrumented. The verifier treats generic backend allocation and free as
+potential suspension points, including the calls that graph construction
+can now reach. The CPU compute thread is still removed. CMake checks that
+the MoE internal operations have null CPU callbacks, because Binaryen can
+fold the callback operand away before the binary audit checks the callers.
+
 Re-audit after editing the list, bumping llama.cpp or Emscripten, adding an
 async import, or adding code to a removed family. CI runs the same check on
 every built core and every candidate build, so a pin bump that makes a
@@ -488,7 +495,8 @@ worker runtimes. The `auto-fa-fallback` case also hides `subgroup_id` so auto
 flash attention resolves to disabled, checks that the recreate log fires once,
 verifies greedy output parity against explicit `flashAttention: 0`, and
 verifies that a state saved under `flashAttention: 0` restores cleanly under
-`auto` (carried patch `0007`). Two more cases override `maxBufferSize` to
+`auto` (llama.cpp [#26460](https://github.com/ggml-org/llama.cpp/pull/26460)).
+Two more cases override `maxBufferSize` to
 4,294,967,296, as Chromium 141 reports it, and to 4,294,967,292, as later
 Chromium builds do. The first may not create more storage buffers than the
 second (wasm32 cores wrap the larger limit to 0 without carried patch `0006`,

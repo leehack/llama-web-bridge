@@ -257,7 +257,7 @@ const nativeJobs = ['build-core', 'build-sd-core', ...smokeJobs];
   assert.doesNotMatch(clone, /matrix\.upstream/);
   assert.match(
     clone,
-    /test "\$\(git -C third_party\/llama_cpp rev-parse HEAD\)" = 7b923e60af99239b876f33c192b736623ab573cf\b/,
+    /test "\$\(git -C third_party\/llama_cpp rev-parse HEAD\)" = f1abd29bce8675f9c57a8d970e8a520b37f87b2a\b/,
   );
   const resolver = build.steps.find((step) => step.name === 'Resolve llama.cpp pin').run;
   assert.match(resolver, /llama_cpp.version/);
