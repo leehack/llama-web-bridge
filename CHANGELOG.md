@@ -3,6 +3,8 @@
 ## Unreleased
 
 - Update the Web inference cores to llama.cpp v1.3.0 and use its automatic flash-attention fallback to preserve state restore with flash attention disabled.
+- Keep Asyncify enabled during graph construction, tokenization and grammar parsing.
+- Match the model's tokenizer for literal markers after a space, such as ` </s>`. This can change Qwen3 reranker scores for inputs containing those markers.
 
 ## v0.1.117 - 2026-12-28
 

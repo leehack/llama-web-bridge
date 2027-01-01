@@ -67,6 +67,7 @@ add_subdirectory("${LLAMA_CPP_DIR}" "${CMAKE_BINARY_DIR}/llama_cpp")
 include(cmake/embedding_mode_reserve.cmake)
 include(cmake/llama_cpp_patches.cmake)
 include(cmake/asyncify_remove.cmake)
+include(cmake/verify_moe_custom_ops.cmake)
 llamadart_apply_llama_cpp_patches("${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/patches/llama.cpp")
 
 include(CheckCXXSourceCompiles)

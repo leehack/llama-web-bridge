@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { FORBIDDEN_REMOVALS, INDIRECT_AUDITS, RETAINED } from '../../scripts/build/asyncify_audit_config.mjs';
+import { FORBIDDEN_REMOVALS, INDIRECT_AUDITS, NEVER_CALLED, RETAINED } from '../../scripts/build/asyncify_audit_config.mjs';
 import {
   analyze, parseLinkLog, parseRemovePatterns, parseWat, wildcardMatch,
 } from '../../scripts/build/verify_asyncify_remove.mjs';
@@ -44,7 +44,14 @@ const overlaps = (left, right) => FILLS.some((fill) => (
   wildcardMatch(left, right.replaceAll('*', fill)) || wildcardMatch(right, left.replaceAll('*', fill))));
 const forbiddenOverlap = (pattern) => FORBIDDEN_REMOVALS.find((forbidden) => overlaps(pattern, forbidden));
 
+
+const restoredFamilies = [
+  'llama_model_*::build_arch_graph*', 'llama_model_*::graph::*', 'llm_graph_context::*',
+  'llm_build_*', 'llama_vocab*', 'llm_tokenizer_*', 'llama_grammar*',
+];
+
 test('no pattern overlaps a dispatcher, a retained family or a forbidden prefix', () => {
+  for (const family of restoredFamilies) assert.ok(RETAINED.includes(family), `${family} must stay instrumented`);
   for (const family of RETAINED) assert.ok(FORBIDDEN_REMOVALS.includes(family), `${family} is not forbidden`);
   for (const { pattern } of entries) {
     assert.equal(forbiddenOverlap(pattern), undefined, `${pattern} overlaps ${forbiddenOverlap(pattern)}`);
@@ -56,7 +63,7 @@ test('the forbidden list rejects exact names and prefixes of async-reaching code
     'llama_sampler_sample', 'llama_sampler_*', 'llama_decode', 'llama_encode', 'llama_process', 'gguf_init_from_file',
     'ggml_backend_tensor_get', 'ggml_backend_sched_*', 'llama_kv_cache*', 'llama_kv_cache_context::apply',
     'llama_memory_hybrid::init_batch', 'common_speculative_init', 'mtmd_graph_qwen2vl::build()', 'llama_model_qwen3::load_arch_tensors*',
-    'llama_context::decode*', 'emscripten_futex_wait', 'ggml_webgpu_*', 'wuffs_base__io_buffer__compact', 'fread', 'read',
+    ...restoredFamilies, 'llama_context::decode*', 'emscripten_futex_wait', 'ggml_webgpu_*', 'wuffs_base__io_buffer__compact', 'fread', 'read',
   ]) {
     assert.ok(forbiddenOverlap(pattern), `${pattern} must be rejected`);
   }
@@ -419,4 +426,94 @@ test('verifier demands an audit for a computed invoke_* and follows its targets'
   const audit = { id: 'invoke-target', kind: 'invoke', sig: '', in: ['entry'], targets: ['target'] };
   const errors = await verify(functions, ['entry'], { audits: [audit] }, ['$target'], [INVOKE_IMPORT]);
   assert.match(errors.join('\n'), /entry calls target, which reaches an async root: target -> slow/);
+});
+
+test('the internal custom-op audit permits only the reviewed host builders', async () => {
+  const internal = NEVER_CALLED.find(({ id }) => id === 'internal-custom-ops-only');
+  const qualified = (name) => `"llama_moe_cache::impl::${name}() const"`;
+  const functions = [
+    ['entry', '(nop)'],
+    ['ggml_custom_4d', '(nop)'],
+    ['ggml_custom_inplace', '(nop)'],
+    [qualified('build_host_call'), '(call $ggml_custom_4d)'],
+    [qualified('build_host_add'), '(call $ggml_custom_inplace)'],
+  ];
+  const config = { neverCalled: [internal] };
+  assert.deepEqual(await verify(functions, ['entry'], config), []);
+  for (const name of ['build_host_other', 'build_host_call_extra']) {
+    const extra = [...functions, [qualified(name), '(call $ggml_custom_4d)']];
+    assert.match((await verify(extra, ['entry'], config)).join('\n'),
+      new RegExp(`internal-custom-ops-only: .*::${name}.* calls ggml_custom_4d`));
+  }
+  assert.match((await verify(functions, ['entry'], config, ['$ggml_custom_4d'])).join('\n'),
+    /internal-custom-ops-only.*ggml_custom_4d/);
+});
+
+test('the memory64 CPU custom audits require the reviewed call slots', async () => {
+  const caller = 'ggml_graph_compute_thread';
+  const target = 'ggml_compute_forward_internal_saxpy';
+  const other = 'ggml_compute_forward_top_k_rows';
+  const param = '(param i64 i64)';
+  const table = ` (elem $0 (i64.const 1) $${target} $${other})`;
+  const verifyCpuSlot = async (id, args, index) => {
+    const audit = INDIRECT_AUDITS.find((entry) => entry.id === id);
+    const sig = `(param ${args.map(() => 'i64').join(' ')})`;
+    const module = await parseWat([
+      '(module',
+      ' (table $0 i64 3 3 funcref)',
+      ` (type $0 (func ${sig}))`,
+      ` (type $1 (func ${param}))`,
+      ' (type $2 (func))',
+      ' (import "env" "slow" (func $slow (type $2)))',
+      table,
+      ` (func $${target} (type $1) (param $0 i64) (param $1 i64) (nop))`,
+      ` (func $${other} (type $1) (param $0 i64) (param $1 i64) (nop))`,
+      ` (func $${caller} (type $0) ${args.map((_, i) => `(param $${i} i64)`).join(' ')}`,
+      '  (call_indirect $0 (type $0)',
+      ...args.map((arg) => `   (local.get $${arg})`),
+      `   ${index}`,
+      '  )',
+      ' )',
+      ')',
+    ]);
+    assert.equal(module.wide, true);
+    return analyze(module, [{ pattern: caller }], { ...SYNTHETIC_CONFIG, audits: [audit], neverCalled: NEVER_CALLED }).errors;
+  };
+  assert.deepEqual(await verifyCpuSlot('cpu-custom-op', [0, 1, 2, 3], '(local.get $0)'), []);
+  assert.deepEqual(await verifyCpuSlot('cpu-internal-op', [0, 1], '(local.get $0)'), []);
+  assert.deepEqual(await verifyCpuSlot('cpu-map-custom-op', [0, 1], '(i64.load offset=84 align=4 (local.get $0))'), []);
+  assert.match((await verifyCpuSlot('cpu-custom-op', [0, 1, 2, 3], '(i64.load offset=16 (local.get $0))')).join('\n'),
+    /unreviewed call_indirect .* index load@16\(L\)/);
+});
+
+test('CMake verifies the callback on every MoE internal custom op', (t) => {
+  const probe = spawnSync('cmake', ['--version']);
+  if (probe.error || probe.status !== 0) {
+    t.skip('cmake is not installed');
+    return;
+  }
+  assert.match(cmake, /^include\(cmake\/asyncify_remove\.cmake\)\ninclude\(cmake\/verify_moe_custom_ops\.cmake\)$/m);
+  const dir = mkdtempSync(path.join(tmpdir(), 'moe-custom-ops-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(path.join(dir, 'src'));
+  const file = path.join(dir, 'src/llama-moe-cache.cpp');
+  const ids = ['cache_assign', 'host_call', 'host_add', 'cache_book', 'cache_fill'];
+  const run = (nonNull) => {
+    const source = ids.map((id) => {
+      const call = id === 'host_call' ? 'ggml_custom_4d' : 'ggml_custom_inplace';
+      const callback = id === nonNull ? 'serve_fn' : 'nullptr';
+      return `${call}(ctx, args, ${callback}, 1, const_cast<char *>("ggml_internal_${id}"));`;
+    }).join('\n');
+    writeFileSync(file, source);
+    return spawnSync('cmake', [`-DLLAMA_CPP_DIR=${dir}`, '-P', path.join(root.pathname, 'cmake/verify_moe_custom_ops.cmake')], {
+      encoding: 'utf8',
+    });
+  };
+  const clean = run();
+  assert.equal(clean.status, 0, clean.stderr);
+  for (const id of ['host_call', 'host_add']) {
+    const mutated = run(id);
+    assert.equal(mutated.status, 1, mutated.stderr);
+    assert.match(mutated.stderr, /Re-audit the MoE custom-op callback/);
+  }
 });

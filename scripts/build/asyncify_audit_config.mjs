@@ -26,6 +26,8 @@ export const BOUNDARIES = [
 
 // Families that must keep their Asyncify instrumentation.
 export const RETAINED = [
+  'llama_model_*::build_arch_graph*', 'llama_model_*::graph::*', 'llm_graph_context::*', 'llm_build_*',
+  'llama_vocab*', 'llm_tokenizer_*', 'llama_grammar*',
   'common_speculative*', 'llama_model_*::load_arch_tensors*', 'mtmd_graph_*', 'llama_sampler_*', 'llm_graph_input_*',
   'wuffs_*', 'ma_*', 'pre_wgsl::*', 'gguf_*', 'llama_kv_*', 'llama_memory*', 'ggml_backend_cpu_*',
   'std::__2::__shared_weak_count::__release_weak()', '_emscripten_thread_exit', 'emscripten_futex_wait',
@@ -52,10 +54,6 @@ export const FORBIDDEN_REMOVALS = [
   'emscripten_proxy_*', 'emscripten_promise_*', 'wasmfs::*::read*', 'wasmfs::*::pread*',
 ];
 
-const GRAPH_CODE = [
-  'llama_model_*::build_arch_graph*', 'llama_model_*::graph*', 'llm_build_*', 'llm_graph_context::*', 'llm_graph_result::*',
-];
-
 // One entry per kind of indirect call (`call_indirect`, or the `invoke_*`
 // trampolines that wrap one) the removed code can make. `in` names the
 // functions that make it, `sig` and `index` narrow it (`index` summarizes the
@@ -63,30 +61,9 @@ const GRAPH_CODE = [
 // pointer held in a local), and `targets` is the reviewed set of callees; the
 // verifier then walks those targets as well. `family: true` widens one entry
 // over every signature for library code whose dispatch is a closed class
-// hierarchy (libc++ regex, std::function, wasmfs files). `requires` ties an
+// hierarchy (std::function, wasmfs files). `requires` ties an
 // entry to a NEVER_CALLED guard when the reason is "nothing installs this".
 export const INDIRECT_AUDITS = [
-  {
-    id: 'graph-owned-objects', kind: 'call_indirect', sig: '(param i32)', index: 'load@4(load@0(L))',
-    in: [...GRAPH_CODE, 'std::__2::vector<std::__2::unique_ptr<llm_graph_input_i*', 'std::__2::unique_ptr<llm_graph_input_i*'],
-    targets: [
-      'llm_graph_input_*::~llm_graph_input_*()*', 'llm_graph_result::~llm_graph_result()*',
-      'llm_graph_context::~llm_graph_context()*', 'llama_model_*::graph*::~graph*',
-    ],
-    reason: 'Graph code deletes graph objects and graph inputs through their virtual destructors.',
-  },
-  {
-    id: 'rope-params', kind: 'call_indirect', sig: '(param i32 i32 i32 i32)', index: 'load@*(load@0(L))',
-    in: ['llm_graph_context::build_rope*', 'llama_model::get_rope_params_indexer*'],
-    targets: ['llama_model*::get_rope_params*'],
-    reason: 'build_rope reads the architecture RoPE parameters through the virtual llama_model::get_rope_params*.',
-  },
-  {
-    id: 'graph-callback', kind: 'call_indirect', sig: '(param i32 i32 i32 i32 i32)', index: 'load@24(load@0(L))',
-    in: ['std::__2::function<void (llama_ubatch const&, ggml_tensor*, char const*, int)>::operator()*'],
-    targets: ['std::__2::__function::__func<llama_context::graph_get_cb() const::$_0,*::operator()(*'],
-    reason: 'The only llm_graph_cb value is llama_context::graph_get_cb, which names tensors and assigns them to a scheduler backend.',
-  },
   {
     id: 'cpu-vec-dot', kind: 'call_indirect', sig: '(param i32 i32 i32 i32 i32 i32 i32 i32)', index: 'L',
     in: ['ggml_graph_compute_thread', 'ggml_compute_forward_*'],
@@ -112,18 +89,18 @@ export const INDIRECT_AUDITS = [
     reason: 'The only CPU extra buffer type in these cores is the repack buffer; its traits run the repack kernels.',
   },
   {
-    id: 'cpu-custom-op', kind: 'call_indirect', sig: '(param i32 i32 i32 i32)', index: 'L',
+    id: 'cpu-custom-op', kind: 'call_indirect', sig: '(param i32 i32 i32 i32)', index: 'L', index64: 'L',
     in: ['ggml_graph_compute_thread'], targets: [], requires: ['internal-custom-ops-only'],
     reason: 'A GGML_OP_CUSTOM node calls a function pointer only when its builder passed one, and every builder in the module passes NULL (an internal op).',
   },
   {
-    id: 'cpu-internal-op', kind: 'call_indirect', sig: '(param i32 i32)', index: 'L',
+    id: 'cpu-internal-op', kind: 'call_indirect', sig: '(param i32 i32)', index: 'L', index64: 'L',
     in: ['ggml_graph_compute_thread'],
     targets: ['ggml_compute_forward_internal_saxpy*', 'ggml_compute_forward_top_k_rows*'],
     reason: 'A GGML_OP_CUSTOM node without a function pointer runs the ggml_internal_ops entry named by its userdata; both entries are CPU kernels.',
   },
   {
-    id: 'cpu-map-custom-op', kind: 'call_indirect', in: ['ggml_graph_compute_thread'], index: 'load@60(L)',
+    id: 'cpu-map-custom-op', kind: 'call_indirect', in: ['ggml_graph_compute_thread'], index: 'load@60(L)', index64: 'load@84(align=4L)',
     targets: [], requires: ['no-map-custom-ops'],
     reason: 'GGML_OP_MAP_CUSTOM1-3 nodes exist only when ggml_map_custom1-3 runs, and nothing in the module calls them.',
   },
@@ -134,50 +111,6 @@ export const INDIRECT_AUDITS = [
     reason: 'The bridge installs should_abort_callback as the only llama_context abort callback.',
   },
 
-  {
-    id: 'graph-backend-queries', kind: 'call_indirect', sig: '(param i32 i32) (result i32)', index: 'load@36(L)',
-    in: ['ggml_backend_supports_op'],
-    targets: ['ggml_backend_cpu_device_supports_op*', 'ggml_backend_webgpu_device_supports_op*'],
-    reason: 'ggml_backend_supports_op asks a CPU or WebGPU device whether it runs an op; neither answer touches the GPU queue.',
-  },
-  {
-    id: 'moe-cache-offload-op', kind: 'call_indirect', sig: '(param i32 i32) (result i32)', index: 'L',
-    in: ['llama_moe_cache::impl::offloads*'], targets: [], requires: ['no-device-offload-op'],
-    reason: 'offloads() inlines ggml_backend_offload_op, which calls the device offload_op only when one is set; the CPU, WebGPU and meta devices leave it null.',
-  },
-  {
-    id: 'device-type', kind: 'call_indirect', sig: '(param i32) (result i32)', index: 'load@12(L)',
-    in: ['ggml_backend_dev_type'], targets: ['ggml_backend_*_device_get_type*'],
-    reason: 'Device get_type callbacks return a constant. Binaryen folds the CPU and WebGPU ones into other constant functions, so only the meta device callback keeps its name.',
-  },
-  {
-    id: 'cpu-proc-address', kind: 'call_indirect', sig: '(param i32 i32) (result i32)', index: 'L',
-    in: ['ggml_backend_reg_get_proc_address'], targets: ['ggml_backend_cpu_get_proc_address*'],
-    reason: 'Only the CPU registration installs get_proc_address; it compares the name and returns a function address.',
-  },
-  {
-    id: 'moe-cache-cpu-extra-bufts', kind: 'call_indirect', sig: '(param i32) (result i32)', index: 'L',
-    in: ['(anonymous namespace)::llama_moe_cache_is_cpu_weight*'], targets: ['ggml_backend_cpu_device_get_extra_buffers_type*'],
-    reason: 'is_cpu_weight inlines llama_moe_cache_is_cpu_extra_buft, which calls the "ggml_backend_dev_get_extra_bufts" entry of the CPU registration.',
-  },
-  {
-    id: 'buffer-is-host', kind: 'call_indirect', sig: '(param i32) (result i32)', index: 'L',
-    in: ['ggml_backend_buffer_is_host', 'ggml_backend_buft_is_host'],
-    targets: ['ggml_backend_meta_buffer_type_is_host*'],
-    reason: 'Only the meta buffer type installs an is_host callback; the CPU and WebGPU buffer types leave it null.',
-  },
-  {
-    id: 'memory-context-queries', kind: 'call_indirect', sig: '(param i32) (result i32)', index: 'load@16(load@0(L))',
-    in: ['llama_memory_recurrent_context::get_rs_in_place*'],
-    targets: ['llama_*context::get_ubatch*'],
-    reason: 'get_rs_in_place reads the current ubatch through the virtual llama_memory_context_i::get_ubatch.',
-  },
-  {
-    id: 'kv-context-position', kind: 'call_indirect', sig: '(param i32 i32) (result i32)', index: 'load@52(load@0(L))',
-    in: ['llama_kv_cache_msa_context::get_n_pos*', 'llama_kv_cache*::seq_pos_max*', 'llama_memory_*::seq_pos_max*'],
-    targets: ['llama_kv_cache*::seq_pos_max*', 'llama_memory_*::seq_pos_max*'],
-    reason: 'get_n_pos asks the cache for the highest position of each sequence through llama_memory_i::seq_pos_max.',
-  },
   {
     id: 'log-callback', kind: 'call_indirect', sig: '(param i32 i32 i32)', index: 'load@0(#*)',
     in: ['ggml_log_internal', 'llama_log_internal*', 'mtmd_log_internal*', 'mtmd_helper_logger::log*'],
@@ -228,15 +161,9 @@ export const INDIRECT_AUDITS = [
     reason: 'ggml_abort calls g_abort_callback only after ggml_set_abort_callback, which nothing calls.',
   },
   {
-    id: 'libcxx-regex', kind: 'call_indirect', family: true, index: 'load@*(load@0(L))',
-    in: ['*regex*', '*__bracket_expression*', '*std::__2::__wrap_iter*', 'std::__2::locale::__imp::*', 'std::__2::__*<char>::__exec(*', 'std::__2::__*<wchar_t>::__exec(*'],
-    targets: ['std::__2::ctype<*>::do_*', 'std::__2::collate<*>::do_*', 'std::__2::__*<char>::__exec(*', 'std::__2::__*<wchar_t>::__exec(*', 'std::__2::__*<char>::__exec_split(*', 'std::__2::__empty_state<*>::~__empty_state()*', 'std::__2::__loop<*>::~__loop()*'],
-    reason: 'libc++ regex dispatches only through its own node, facet and shared-count virtuals.',
-  },
-  {
     id: 'owned-object-destructors', kind: 'call_indirect', family: true, sig: '(param i32)', index: 'load@*(load@0(L))',
     in: [
-      '*::~*', 'std::__2::__shared_ptr_*::__on_zero_shared*', 'llama_vocab::impl::tokenize*', 'llama_grammar_init_impl*', 'unicode_regex_split*',
+      '*::~*', 'std::__2::__shared_ptr_*::__on_zero_shared*',
       'std::__2::shared_ptr*', 'void std::__2::shared_ptr*', 'std::__2::unique_ptr*', 'std::__2::__shared_weak_count::__release_weak*',
       'nlohmann::*', '*nlohmann::json_abi_v3_12_0::*', 'std::__2::__function::__value_func*',
     ],
@@ -252,7 +179,7 @@ export const INDIRECT_AUDITS = [
   {
     id: 'std-function-calls', kind: 'call_indirect', family: true, index: 'load@24(load@0(L))',
     index64: 'load@48(load@0(L))',
-    in: ['std::__2::function<*', 'std::__2::__function::__value_func<*>::operator()(*', 'llm_graph_context::build_rs*', 'emscripten::ProxyingQueue::runWithCtx*'],
+    in: ['std::__2::function<*', 'std::__2::__function::__value_func<*>::operator()(*', 'emscripten::ProxyingQueue::runWithCtx*'],
     targets: ['std::__2::__function::__func<*>::operator()(*'],
     reason: 'Calling a std::function runs operator() of the __func wrapper stored in it (vtable slot 6); every wrapper of a matching signature is checked for async reach.',
   },
@@ -272,11 +199,6 @@ export const INDIRECT_AUDITS = [
     in: ['std::__2::error_code::message*', 'std::__2::(anonymous namespace)::make_error_str*'],
     targets: ['std::__2::__*_category::message(*'],
     reason: 'Error categories build their message text in memory.',
-  },
-  {
-    id: 'cpu-extra-supports-op', kind: 'call_indirect', sig: '(param i32 i32 i32) (result i32)', index: 'load@8(load@0(L))',
-    in: ['ggml_backend_cpu_device_supports_op*'], targets: ['ggml::cpu::repack::extra_buffer_type::supports_op*'],
-    reason: 'The repack extra buffer type is the only CPU extra buffer type; its supports_op only inspects tensors.',
   },
   {
     id: 'cpu-extra-get-traits', kind: 'call_indirect', sig: '(param i32 i32) (result i32)', index: 'load@12(load@0(L))',
@@ -302,18 +224,8 @@ export const INDIRECT_AUDITS = [
     reason: 'A std::function destructor calls destroy on an inline target and destroy_deallocate on a heap target, selecting the vtable slot at run time. A one-parameter virtual call through a run-time offset (a pointer to member function) would share the shape; none exists in the closure today, and the verifier would still follow these targets only.',
   },
   {
-    id: 'tokenizer-sessions', kind: 'invoke', sig: '(param i32 i32 i32)',
-    in: ['llama_vocab::impl::tokenize*'], targets: ['llm_tokenizer_*_session::tokenize(*'],
-    reason: 'llama_vocab::impl::tokenize hands the text to the tokenizer session of the vocabulary type.',
-  },
-  {
     id: 'terminate-handler', kind: 'invoke', sig: '', in: ['std::terminate*'], targets: ['abort'], requires: ['no-terminate-handler'],
     reason: 'No code installs a terminate handler, so std::terminate calls abort.',
-  },
-  {
-    id: 'locale-once', kind: 'invoke', sig: '(param i32)', in: ['std::__2::__call_once*'],
-    targets: ['void std::__2::__call_once_proxy*locale::id::__get()*'],
-    reason: 'Removed code reaches call_once only through std::locale::id::__get.',
   },
   {
     id: 'proxy-tasks', absentOk: true, kind: 'call_indirect', sig: '(param i32)', index: ['L', 'load@4(L)'],
@@ -373,11 +285,6 @@ export const EDGE_SUMMARIES = [
     targets: ['ggml_backend_cpu_reg_get_device*'],
     reason: 'The repack buffer type asks the CPU registry, never the WebGPU one, for its device.',
   },
-  {
-    id: 'moe-cache-cpu-device', caller: ['(anonymous namespace)::llama_moe_cache_is_cpu_weight*'], callee: 'ggml_backend_dev_by_type',
-    targets: ['ggml_backend_dev_type'], requires: ['model-load-builds-registry'],
-    reason: 'ggml_backend_dev_by_type constructs the function-local backend registry on first use, which waits for the WebGPU adapter. is_cpu_weight reaches it only for an expert tensor of a loaded model, and llama_model_load_from_file_impl has called ggml_backend_reg_count() before it loads a tensor, so the registry exists and the call only reads each device type.',
-  },
 ];
 export const CLOSED_WORLD = [];
 // Direct calls a reason relies on, as a chain of caller -> callee patterns.
@@ -389,11 +296,12 @@ export const REQUIRED_CALLS = [
 ];
 export const NEVER_CALLED = [
   {
-    // Builders of internal ops: each passes fun == NULL and the op name as userdata (ggml.h, "Internal ops").
+    // Each builder passes a null fun. The host-call service address lives in the extra op parameters, outside the CPU callback slot.
     id: 'internal-custom-ops-only', callees: ['ggml_custom_4d', 'ggml_custom_inplace'],
     allowedCallers: [
       'llama_moe_cache::impl::build_assign*', 'llama_moe_cache::impl::build_book*', 'llama_moe_cache::impl::init_dev*',
       'llm_graph_context::build_moe_ffn*', 'qsa_top_k_rows*',
+      'llama_moe_cache::impl::build_host_call(*', 'llama_moe_cache::impl::build_host_add(*',
     ],
   },
   { id: 'no-map-custom-ops', callees: ['ggml_map_custom*'], allowedCallers: [] },

@@ -20,23 +20,6 @@ macro(llamadart_asyncify_remove pattern)
     list(APPEND LLAMADART_ASYNCIFY_REMOVE_PATTERNS "${pattern}")
 endmacro()
 
-# Graph construction records ggml ops on a no_alloc context. Its virtual calls
-# reach only the RoPE parameter getters, memory-context getters, the graph
-# callback that names tensors, std::function wrappers and destructors that free
-# memory; it never allocates or reads a backend buffer. Its custom nodes are
-# internal ops, which carry an op name and no callback.
-llamadart_asyncify_remove("llama_model_*::build_arch_graph*")
-# Per-architecture graph classes: layer builders and their input classes make
-# the same calls as build_arch_graph.
-llamadart_asyncify_remove("llama_model_*::graph::*")
-# Shared builder helpers (attention, FFN, MoE, recurrent state) only call ggml_*
-# op constructors, the graph callback and the cache getters named above. The
-# MoE cache lookup also reads device types and supported ops from the backend
-# registry, which model load has already constructed.
-llamadart_asyncify_remove("llm_graph_context::*")
-# Legacy per-architecture builders have the same shape as the graph classes.
-llamadart_asyncify_remove("llm_build_*")
-
 # The CPU compute thread dispatches only to ggml_compute_forward_*, the
 # ggml_vec_dot_* and row-conversion kernels, the internal-op kernels, the
 # repack traits and the abort callback; no op reads or writes a backend buffer.
@@ -47,16 +30,8 @@ llamadart_asyncify_remove("ggml_compute_forward_*")
 # Quantization kernels fill memory-resident blocks and call no backend.
 llamadart_asyncify_remove("quantize_*")
 
-# Vocabulary lookups work on in-memory tables; the one virtual call is the
-# tokenizer session of the vocabulary type.
-llamadart_asyncify_remove("llama_vocab*")
-# BPE, SPM, UGM, WPM, RWKV and PLaMo2 tokenizers split text in memory and
-# reach libc++ regex, locale and shared_ptr internals only.
-llamadart_asyncify_remove("llm_tokenizer_*")
-# Unicode tables and the regex splitter work on strings and heap vectors.
+# Unicode tables and fast splitters work on strings and heap vectors.
 llamadart_asyncify_remove("unicode_*")
-# Grammar parsing and rule stacks work on in-memory rule vectors.
-llamadart_asyncify_remove("llama_grammar*")
 # JSON parse and serialize touch strings and heap containers; the only
 # callbacks are the output adapter and the reasoning-budget parser lambda.
 llamadart_asyncify_remove("nlohmann::*")
