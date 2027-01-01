@@ -188,7 +188,10 @@ The scripts below live in `scripts/smoke/` unless a different path is shown.
   `mtmd_tokenizer::add_media`, so a rejected image or audio input is an error
   instead of an abort and frees its bitmap copy, and `gguf_init_from_file`,
   applied to `ggml/src/gguf.cpp` with carried patch `0003`, which closes the
-  GGUF file when the header parser throws. Configuration fails when their
+  GGUF file when the header parser throws. It also names
+  `llamadart_webgpu_read_media_embedding`, applied to `llama_webgpu_core.cpp`,
+  so a failed host copy of a GPU projector's output is an embedding error
+  instead of an abort. Configuration fails when their
   source markers change, and the `llamadart_projector_unwind_symbols`
   (`-DFILTER=mtmd`) and `llamadart_gguf_unwind_symbols`
   (`-DFILTER=gguf_init_from_file`, never a bare `gguf`, which also selects the

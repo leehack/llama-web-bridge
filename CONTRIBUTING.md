@@ -228,7 +228,7 @@ Graph construction, vocabulary, tokenizer sessions and grammar stay
 instrumented. The verifier treats generic backend allocation and free as
 potential suspension points, including the calls that graph construction
 can now reach. The CPU compute thread is still removed. CMake checks that
-the MoE internal operations have null CPU callbacks, because Binaryen can
+the MoE and QSA internal operations have null CPU callbacks, because Binaryen can
 fold the callback operand away before the binary audit checks the callers.
 
 Re-audit after editing the list, bumping llama.cpp or Emscripten, adding an
