@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.1.118 - 2027-01-01
+
 - Update the Web inference cores to llama.cpp v1.3.0. Its upstream fallback preserves the flash-attention state restore behavior shipped in v0.1.114. Raw inference Wasm files are about 8% larger than v0.1.117.
 - Keep Asyncify enabled during graph construction, tokenization and grammar parsing.
 - Update tokenization for GPT-4o, Tekken, AFMoE, SuperBPE, Tiny Aya, Laguna, DeepSeek LLM, Youtu and Granite multilingual embedding. Qwen3 reranker scores can also change for inputs containing literal markers after a space, such as ` </s>`.
