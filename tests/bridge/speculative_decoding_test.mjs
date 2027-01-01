@@ -670,6 +670,7 @@ const CASES = [
       ...speculativeWrappers,
       'llamadart_webgpu_state_set_data',
       'llamadart_webgpu_state_read_file',
+      'llamadart_webgpu_read_media_embedding',
       'llama_init_from_model',
       '_ZN13llama_contextC2ERK11llama_model20llama_context_params',
       '_ZN13llama_context13sched_reserveEv',

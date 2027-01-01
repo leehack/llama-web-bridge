@@ -19,6 +19,7 @@ const source = String.raw`
 #include <cstdint>
 #include <vector>
 #include <string>
+#include <new>
 using llama_token = int;
 using llama_pos = int;
 enum llama_pooling_type { LLAMA_POOLING_TYPE_NONE, LLAMA_POOLING_TYPE_MEAN, LLAMA_POOLING_TYPE_RANK, LLAMA_POOLING_TYPE_CLS, LLAMA_POOLING_TYPE_LAST };
@@ -75,7 +76,7 @@ size_t mtmd_input_chunk_get_n_tokens(const mtmd_input_chunk * c) { return c->n; 
 int mtmd_input_chunk_get_type(const mtmd_input_chunk * c) { return c->type; }
 const int * mtmd_input_chunk_get_tokens_text(const mtmd_input_chunk * c,size_t * n) { *n=c->n; return fail==3?nullptr:c->tokens.data(); }
 int mtmd_encode_chunk(mtmd_context *,const mtmd_input_chunk * c) { ++encoded; for(auto & v:reused) v=c->value; return fail==4?1:0; }
-const float * mtmd_get_output_embd(mtmd_context *) { return fail==5?nullptr:reused; }
+const float * mtmd_get_output_embd(mtmd_context *) { if(fail==19) throw std::bad_alloc(); return fail==5?nullptr:reused; }
 llama_vocab * llama_model_get_vocab(llama_model *) { static llama_vocab v; return &v; }
 int llama_tokenize(const llama_vocab *, const char *, size_t, int * out, size_t, bool special, bool parse) {
   assert(special && parse); if(fail==6) return 1; if(fail==18) return INT32_MIN; if(!out) return -2;
@@ -194,6 +195,7 @@ int main() {
   huge=true; run(-23); assert(encoded==0 && processed==0); huge=false;
   for(int f=1;f<=14;++f) { fail=f; run(-25, f!=6 && f!=7); } fail=0;
   fail=16; run(-25,false); fail=0;
+  fail=19; run(-25,true); fail=0;
   for(int f:{13,14,17,18}) { fail=f; run(-25,false); } fail=0;
   c.ubatch=1; run(-23,false); assert(processed==0); c.ubatch=16;
   run(3); assert(processed==1); // recovery after every failed path
@@ -237,7 +239,7 @@ test('mixed native batch guards, copied media, output width, one process and cle
     execFileSync(process.env.CXX || 'c++', ['-std=c++17', '-I', dir, '-I', repoRoot,
       path.join(dir, 'test.cpp'), '-o', path.join(dir, 'test')]);
     const output = execFileSync(path.join(dir, 'test'), { encoding: 'utf8' });
-    assert.match(output, /61 native cases passed/);
+    assert.match(output, /62 native cases passed/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -486,16 +486,16 @@ test('the memory64 CPU custom audits require the reviewed call slots', async () 
     /unreviewed call_indirect .* index load@16\(L\)/);
 });
 
-test('CMake verifies the callback on every MoE internal custom op', (t) => {
+test('CMake verifies the callback on every MoE and QSA internal custom op', (t) => {
   const probe = spawnSync('cmake', ['--version']);
   if (probe.error || probe.status !== 0) {
     t.skip('cmake is not installed');
     return;
   }
-  assert.match(cmake, /^include\(cmake\/asyncify_remove\.cmake\)\ninclude\(cmake\/verify_moe_custom_ops\.cmake\)$/m);
+  assert.match(cmake, /^include\(cmake\/asyncify_remove\.cmake\)\ninclude\(cmake\/verify_internal_custom_ops\.cmake\)$/m);
   const dir = mkdtempSync(path.join(tmpdir(), 'moe-custom-ops-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  mkdirSync(path.join(dir, 'src'));
+  mkdirSync(path.join(dir, 'src/models'), { recursive: true });
   const file = path.join(dir, 'src/llama-moe-cache.cpp');
   const ids = ['cache_assign', 'host_call', 'host_add', 'cache_book', 'cache_fill'];
   const run = (nonNull) => {
@@ -505,7 +505,10 @@ test('CMake verifies the callback on every MoE internal custom op', (t) => {
       return `${call}(ctx, args, ${callback}, 1, const_cast<char *>("ggml_internal_${id}"));`;
     }).join('\n');
     writeFileSync(file, source);
-    return spawnSync('cmake', [`-DLLAMA_CPP_DIR=${dir}`, '-P', path.join(root.pathname, 'cmake/verify_moe_custom_ops.cmake')], {
+    const qsaCallback = nonNull === 'top_k_rows' ? 'serve_rows' : 'nullptr';
+    writeFileSync(path.join(dir, 'src/models/qwen4exp.cpp'),
+      `ggml_custom_4d(ctx, args, ${qsaCallback}, GGML_N_TASKS_MAX, const_cast<char *>("ggml_internal_top_k_rows"));`);
+    return spawnSync('cmake', [`-DLLAMA_CPP_DIR=${dir}`, '-P', path.join(root.pathname, 'cmake/verify_internal_custom_ops.cmake')], {
       encoding: 'utf8',
     });
   };
@@ -516,4 +519,7 @@ test('CMake verifies the callback on every MoE internal custom op', (t) => {
     assert.equal(mutated.status, 1, mutated.stderr);
     assert.match(mutated.stderr, /Re-audit the MoE custom-op callback/);
   }
+  const qsa = run('top_k_rows');
+  assert.equal(qsa.status, 1, qsa.stderr);
+  assert.match(qsa.stderr, /Re-audit the QSA custom-op callback/);
 });

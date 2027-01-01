@@ -25,7 +25,8 @@ const passing = (subgroup, overrides = {}) => ({
   autoFaRecreateLogs: 0,
   flashAttnEnabled: true,
   coreVariant: 'wasm32',
-  backend: 'WebGPU (Prototype bridge)',
+  backend: 'WebGPU, CPU',
+  backends: 'WebGPU,CPU',
   execution: 'worker',
   workerFallbackReason: null,
   ...overrides,
@@ -33,7 +34,8 @@ const passing = (subgroup, overrides = {}) => ({
 const autoFaPassing = (overrides = {}) => passing(0, {
   autoFaRecreateLogs: 1,
   flashAttnEnabled: false,
-  disabledBackend: 'WebGPU (Prototype bridge)',
+  disabledBackend: 'WebGPU, CPU',
+  disabledBackends: 'WebGPU,CPU',
   disabledRecreateLogs: 0,
   disabledStateBytes: 1024,
   disabledOutput: 'Paris',
@@ -63,7 +65,7 @@ test('auto FA fallback requires exactly one recreate log, parity, and disabled-s
   assert.match(run('auto-fa-fallback', autoFaPassing({ autoFaRecreateLogs: 0 }))[0], /expected 1 auto FA recreate log, got 0/);
   assert.match(run('auto-fa-fallback', autoFaPassing({ autoFaRecreateLogs: 2 }))[0], /expected 1 auto FA recreate log, got 2/);
   assert.match(run('auto-fa-fallback', autoFaPassing({ disabledRecreateLogs: 1 }))[0], /expected 0 disabled FA recreate logs, got 1/);
-  assert.match(run('auto-fa-fallback', autoFaPassing({ disabledBackend: 'WASM (Prototype bridge)' }))[0], /disabled baseline GPU is not active/);
+  assert.match(run('auto-fa-fallback', autoFaPassing({ disabledBackend: 'WASM (Prototype bridge)' }))[0], /unexpected disabled backend label/);
   assert.match(run('auto-fa-fallback', autoFaPassing({ disabledStateBytes: 0 }))[0], /disabled baseline saved empty state/);
   assert.match(run('auto-fa-fallback', autoFaPassing({ disabledOutput: '' }))[0], /disabled baseline returned empty completion/);
   assert.match(run('auto-fa-fallback', autoFaPassing({ disabledOutput: 'Lyon' }))[0], /auto completion differs from explicit disabled completion/);
@@ -77,8 +79,21 @@ test('auto FA fallback requires exactly one recreate log, parity, and disabled-s
 
 test('device errors, a CPU fallback and a missing adapter feature fail', () => {
   assert.match(run('native', { ...passing(1), deviceErrors: ['bad shader'] })[0], /device errors/);
-  assert.match(run('native', { ...passing(1), backend: 'WASM (Prototype bridge)' })[0], /GPU is not active/);
+  assert.match(run('native', { ...passing(1), backend: 'WASM (Prototype bridge)' })[0], /unexpected backend label/);
   assert.match(run('native', { ...passing(1), adapterSubgroups: false })[0], /lacks the subgroups feature/);
+});
+
+test('direct and worker smoke reject numbered WebGPU backend labels', () => {
+  for (const runtimeMode of ['direct', 'worker']) {
+    const result = passing(2, {
+      execution: runtimeMode === 'direct' ? 'main-thread' : 'worker',
+      backend: 'WebGPU (WebGPU0), CPU',
+      backends: 'WebGPU (WebGPU0),CPU',
+    });
+    const failures = validateRun({ featureCase: 'native', runtimeMode, memoryMode: 'wasm32', result });
+    assert.match(failures[0], /unexpected backend label/);
+    assert.match(failures[1], /unexpected backend metadata/);
+  }
 });
 
 test('the buffer limit cases require the overridden limit to reach the core', () => {
@@ -86,7 +101,7 @@ test('the buffer limit cases require the overridden limit to reach the core', ()
   assert.deepEqual(run('max-buffer-4g-minus-4', passing(2)), []);
   assert.match(run('max-buffer-4g', passing(2))[0], /did not report maxBufferSize 4294967296/);
   assert.match(run('max-buffer-4g', { ...passing(2), limits: [] })[0], /did not report maxBufferSize 4294967296/);
-  assert.match(run('max-buffer-4g', { ...passing(2, { limits: [4294967296] }), backend: 'WASM (Prototype bridge)' })[0], /GPU is not active/);
+  assert.match(run('max-buffer-4g', { ...passing(2, { limits: [4294967296] }), backend: 'WASM (Prototype bridge)' })[0], /unexpected backend label/);
 });
 
 test('the cases pin what each one overrides', () => {

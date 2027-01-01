@@ -27,7 +27,9 @@ std::vector<std::string> collect_backend_labels() {
       if (reg_name != nullptr && std::strlen(reg_name) > 0) {
         const std::string reg_str = reg_name;
         const std::string dev_str = dev_name;
-        if (to_lower(reg_str) == to_lower(dev_str)) {
+        // Preserve the public label when upstream numbers the sole browser device.
+        if ((reg_str == "WebGPU" && dev_str == "WebGPU0") ||
+            to_lower(reg_str) == to_lower(dev_str)) {
           label = reg_str;
         } else {
           label = reg_str + " (" + dev_str + ")";
